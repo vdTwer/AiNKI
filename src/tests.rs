@@ -1335,6 +1335,63 @@ mod http {
     }
 
     #[tokio::test]
+    async fn a_new_card_shows_its_answer_with_got_it() {
+        let app = app().await;
+        let a = user(&app, "kolja").await;
+        let deck = app.create_deck(&a, "Spanish", "", None).await.unwrap();
+        let card = app
+            .create_card(&a, deck.id, NewCard::new("el perro", "the dog"))
+            .await
+            .unwrap();
+        let cookie = login_cookie(&app, "kolja").await;
+        let get = |path: &str| {
+            send(
+                &app,
+                Request::get(path)
+                    .header(header::COOKIE, cookie.clone())
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+
+        let page = text(get("/study").await).await;
+        assert!(
+            page.contains("first-look")
+                && page.contains("the dog")
+                && page.contains("Got it"),
+            "{page}"
+        );
+        assert!(!page.contains(r#"name="rating""#), "no rating buttons");
+
+        let body = format!(
+            "card={}&reps=0&t={}&look=1&think_ms=900",
+            card.id,
+            now() - 3
+        );
+        assert_eq!(
+            location(&submit(&app, &cookie, "/study/answer", &body).await),
+            "/study"
+        );
+        let logged: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM review_log")
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+        assert_eq!(logged, 0);
+
+        // Back for its first test: the front alone, then the usual buttons.
+        let page = text(get("/study").await).await;
+        assert!(
+            !page.contains("first-look") && page.contains(r#"name="rating""#),
+            "{page}"
+        );
+        // A second Got it (a double submit) changes nothing.
+        assert_eq!(
+            location(&submit(&app, &cookie, "/study/answer", &body).await),
+            "/study"
+        );
+    }
+
+    #[tokio::test]
     async fn the_browser_timing_is_kept_with_the_answer() {
         let app = app().await;
         let a = user(&app, "kolja").await;
