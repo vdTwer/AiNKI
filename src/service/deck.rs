@@ -82,6 +82,8 @@ struct StateCount {
     deck_id: i64,
     state: CardState,
     suspended: bool,
+    /// New cards after their first look, which are learned like learning ones.
+    looked: bool,
     cnt: i64,
     due_now: i64,
     /// Due within the learn-ahead window.
@@ -125,6 +127,7 @@ impl DeckSummary {
                 continue;
             }
             match r.state {
+                CardState::New if r.looked => s.learning_due += r.due_soon,
                 CardState::New => s.new += r.cnt,
                 // Studying learns ahead, so these count as due too;
                 // otherwise a left session reads "all done" while
@@ -135,6 +138,8 @@ impl DeckSummary {
                 CardState::Review => s.review_due += r.due_now,
             }
         }
+        // New cards looked at today and not yet rated come as rows of their
+        // own, also of state New: introduced today either way.
         for d in done.iter().filter(|d| d.deck_id == s.deck.id) {
             match d.state_before {
                 CardState::New => s.new_done_today += d.cnt,
@@ -225,9 +230,9 @@ impl App {
             .collect();
         let clock = access.user.clock();
         let rows: Vec<StateCount> = sqlx::query_as(
-            "SELECT deck_id, state, suspended, COUNT(*) AS cnt, SUM(due <= ?) AS due_now,
-                    SUM(due <= ?) AS due_soon
-             FROM cards WHERE user_id = ? GROUP BY deck_id, state, suspended",
+            "SELECT deck_id, state, suspended, first_look_at IS NOT NULL AS looked, COUNT(*) AS cnt,
+                    SUM(due <= ?) AS due_now, SUM(due <= ?) AS due_soon
+             FROM cards WHERE user_id = ? GROUP BY deck_id, state, suspended, looked",
         )
         .bind(clock.now)
         .bind(clock.now + LEARN_AHEAD_SECS)
@@ -237,8 +242,14 @@ impl App {
         let done: Vec<DoneToday> = sqlx::query_as(
             "SELECT deck_id, state_before, COUNT(DISTINCT card_id) AS cnt FROM review_log
              WHERE user_id = ? AND reviewed_at >= ? AND rating > 0 AND source != 'import'
-             GROUP BY deck_id, state_before",
+             GROUP BY deck_id, state_before
+             UNION ALL
+             SELECT deck_id, 0, COUNT(*) FROM cards
+             WHERE user_id = ? AND state = 0 AND first_look_at >= ?
+             GROUP BY deck_id",
         )
+        .bind(access.user_id())
+        .bind(clock.start_of_today())
         .bind(access.user_id())
         .bind(clock.start_of_today())
         .fetch_all(&self.db)
@@ -291,20 +302,24 @@ impl App {
             deck_id: i64,
             state: CardState,
             due: i64,
-            last_rating: i64,
+            looked: bool,
+            last_rating: Option<i64>,
         }
         let touched: Vec<Touched> = sqlx::query_as(
-            "SELECT c.deck_id, c.state, c.due,
+            "SELECT c.deck_id, c.state, c.due, c.first_look_at IS NOT NULL AS looked,
                 (SELECT r.rating FROM review_log r
                  WHERE r.card_id = c.id AND r.reviewed_at >= ? AND r.rating > 0 AND r.source != 'import'
                  ORDER BY r.reviewed_at DESC, r.id DESC LIMIT 1) AS last_rating
              FROM cards c
              WHERE c.user_id = ? AND c.suspended = 0 AND c.id IN (
                 SELECT card_id FROM review_log
-                WHERE user_id = ? AND reviewed_at >= ? AND rating > 0 AND source != 'import')",
+                WHERE user_id = ? AND reviewed_at >= ? AND rating > 0 AND source != 'import'
+                UNION SELECT id FROM cards WHERE user_id = ? AND state = 0 AND first_look_at >= ?)",
         )
         .bind(clock.start_of_today())
         .bind(access.user_id())
+        .bind(access.user_id())
+        .bind(clock.start_of_today())
         .bind(access.user_id())
         .bind(clock.start_of_today())
         .fetch_all(&self.db)
@@ -316,16 +331,22 @@ impl App {
             .filter(|t| summaries.iter().any(|s| s.deck.id == t.deck_id))
         {
             total += 1;
-            match t.state {
-                CardState::Learning | CardState::Relearning => {
-                    if t.due <= clock.now + LEARN_AHEAD_SECS {
-                        touched_due_now += 1;
-                    }
-                    if t.last_rating != Rating::Again as i64 {
-                        done += 1;
-                    }
+            // A new card after its first look is half done, like one
+            // being learned whose last answer was right.
+            let learning =
+                matches!(t.state, CardState::Learning | CardState::Relearning)
+                    || (t.state == CardState::New
+                        && t.looked
+                        && t.last_rating.is_none());
+            if learning {
+                if t.due <= clock.now + LEARN_AHEAD_SECS {
+                    touched_due_now += 1;
                 }
-                _ => done += 2,
+                if t.last_rating != Some(Rating::Again as i64) {
+                    done += 1;
+                }
+            } else {
+                done += 2;
             }
         }
         let waiting: i64 = summaries.iter().map(DeckSummary::due_total).sum();

@@ -21,6 +21,7 @@ use crate::{
 mod anki;
 mod card_types;
 mod concurrency;
+mod first_look;
 mod merge;
 mod upgrade;
 

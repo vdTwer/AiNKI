@@ -40,6 +40,9 @@ pub struct Card {
     /// the built-in kinds.
     #[serde(default)]
     pub type_id: Option<i64>,
+    /// When the card was first shown with its answer, while still new.
+    /// See `App::look_card`.
+    pub first_look_at: Option<i64>,
 }
 
 /// Every column of a card as one JSON object, for reading many cards in one
@@ -50,7 +53,8 @@ pub(crate) const CARD_JSON: &str = "json_object('id', id, 'user_id', user_id, 'd
     'back', back, 'front_image', front_image, 'back_image', back_image, 'state', state, 'step', step,
     'stability', stability, 'difficulty', difficulty, 'due', due, 'last_review', last_review, 'reps', reps,
     'lapses', lapses, 'suspended', suspended, 'position', position, 'created_by', created_by,
-    'created_at', created_at, 'updated_at', updated_at, 'multi', multi, 'type_id', type_id)";
+    'created_at', created_at, 'updated_at', updated_at, 'multi', multi, 'type_id', type_id,
+    'first_look_at', first_look_at)";
 
 /// A card state as stored, a number (the API writes it as a word).
 fn stored_state<'de, D: serde::Deserializer<'de>>(
@@ -91,6 +95,11 @@ impl Card {
         self.state
     }
 
+    /// A new card never shown yet: it comes with its answer and "Got it".
+    pub fn first_look(&self) -> bool {
+        self.state == CardState::New && self.first_look_at.is_none()
+    }
+
     /// JSON shape used by the MCP API.
     pub fn to_json(&self, clock: &Clock, decay: f32) -> Value {
         let state = self.card_state();
@@ -119,6 +128,7 @@ impl Card {
             "created_by": self.created_by,
             "multi": self.multi.map(Split::as_str),
             "is_list": self.multi.is_some(),
+            "first_look": self.first_look(),
         })
     }
 }
@@ -446,7 +456,7 @@ impl App {
         let card = self.card(access, id).await?;
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
         sqlx::query(
-            "UPDATE cards SET state = 0, step = 0, stability = NULL, difficulty = NULL, due = 0,
+            "UPDATE cards SET state = 0, step = 0, stability = NULL, difficulty = NULL, due = 0, first_look_at = NULL,
                 last_review = NULL, reps = 0, lapses = 0, updated_at = ? WHERE id = ? AND user_id = ?",
         )
         .bind(now())
