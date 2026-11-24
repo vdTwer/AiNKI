@@ -16,6 +16,7 @@ async function threeCards(seed: Seed) {
     ['el gato', 'the cat'],
     ['la casa', 'the house'],
   ]);
+  seed.looked(deck);
   return deck;
 }
 
@@ -122,6 +123,7 @@ test('undo brings the last card back, answer showing', async ({ page, seed, acco
 test('Again brings the card back in the same session', async ({ page, seed }) => {
   const deck = await seed.deck('One');
   await seed.card(deck, 'only card', 'answer');
+  seed.looked(deck);
   await page.goto('/study');
   await showAnswer(page).click();
   await answers(page).getByRole('button', { name: /again/i }).click();
@@ -197,6 +199,7 @@ const near = (got: number | null, want: number) => expect(Math.abs((got ?? -1e9)
 test('each answer carries its timing, and time in another tab is kept apart', async ({ page, seed, account }) => {
   const deck = await seed.deck('One');
   await seed.cards(deck, [['el perro', 'the dog'], ['el gato', 'the cat']]);
+  seed.looked(deck);
   // Time stands still and moves only when the test says so.
   const start = new Date('2026-11-20T10:00:00Z');
   await page.clock.install({ time: start });
@@ -239,6 +242,7 @@ test('each answer carries its timing, and time in another tab is kept apart', as
 test('a pause covers the card, and its time is kept apart', async ({ page, seed, account }) => {
   const deck = await seed.deck('One');
   await seed.cards(deck, [['el perro', 'the dog']]);
+  seed.looked(deck);
   const start = new Date('2026-11-20T10:00:00Z');
   await page.clock.install({ time: start });
   await page.clock.pauseAt(start);
@@ -387,4 +391,45 @@ test('with the sure check, S is still Sure and N the scratchpad', async ({ page,
   await page.keyboard.press('Escape');
   await page.keyboard.press('s');
   await expect(back(page)).toBeVisible();
+
+test('a new card comes first with its answer, and Got it rates nothing', async ({ page, seed, account }) => {
+  const deck = await seed.deck('Fresh');
+  await seed.cards(deck, [['el perro', 'the dog'], ['el gato', 'the cat']]);
+  await page.goto('/study');
+  await markWindow(page);
+  const gotIt = page.locator('main .study.first-look').getByRole('button', { name: /got it/i });
+
+  // Front and back at once, one button, no ratings.
+  await expect(back(page)).toBeVisible();
+  await expect(showAnswer(page)).toHaveCount(0);
+  await expect(page.locator('main .study button[name=rating]')).toHaveCount(0);
+  const first = (await front(page).innerText()).trim();
+  await gotIt.click();
+
+  // Enter presses Got it as well.
+  await expect(front(page)).not.toHaveText(first);
+  await expect(back(page)).toBeVisible();
+  await page.keyboard.press('Enter');
+
+  // Then each comes back for its first test: the front alone.
+  await expect(page.locator('main .study.first-look')).toHaveCount(0);
+  await expect(back(page)).toBeHidden();
+  await expect(showAnswer(page)).toBeVisible();
+  await expectSameWindow(page);
+  expect(sql('SELECT 1 FROM review_log WHERE user_id = ?', account.id)).toHaveLength(0);
+
+  // The first test is rated from new.
+  await page.keyboard.press(' ');
+  await page.keyboard.press(' ');
+  await expect.poll(() => sql<{ state_before: number }>('SELECT state_before FROM review_log WHERE user_id = ?', account.id)).toEqual([{ state_before: 0 }]);
+});
+
+test('a multicard\'s first look shows every item, none to tap', async ({ page, seed }) => {
+  const deck = await seed.deck('Lists');
+  await seed.card(deck, 'Primary colours', '- red\n- yellow\n- blue', { multi: 'list' });
+  await page.goto('/study');
+  await expect(page.locator('main .study.first-look .face.back li')).toHaveCount(3);
+  await expect(page.locator('main .study input[type=checkbox]')).toHaveCount(0);
+  await page.keyboard.press(' ');
+  await expect(page.locator('main form.list-answer')).toBeVisible();
 });
