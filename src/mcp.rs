@@ -61,7 +61,9 @@ stays and is shown with the answer. Such cards have a multi field and an items a
 
 Quizzing the user (needs a token that can review):
 1. get_next_card returns the next due card, front and back.
-2. Show the user ONLY the front. Wait for their answer.
+   If the card has first_look true, it is new and the user has never seen it: show front AND back together, \
+then call answer_card with rating 'seen'. That rates nothing; the card comes back later for its first test.
+2. Otherwise show the user ONLY the front. Wait for their answer.
 3. Compare with the back, tell them the answer, then call answer_card with rating 'good' if they \
 recalled it, 'again' if they did not. ('hard' and 'easy' exist but two buttons is the default.)
    For a multicard, get_next_card marks each item asked or not. Show the front, and if some items are not \
@@ -392,12 +394,14 @@ pub enum RatingParam {
     Hard,
     Good,
     Easy,
+    /// A new card's first look: the user has read front and back. Rates nothing.
+    Seen,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub struct AnswerParams {
     pub card_id: i64,
-    /// 'good' if the user recalled the answer, 'again' if not. Leave out for multicards when giving missed.
+    /// 'good' if the user recalled the answer, 'again' if not; 'seen' after a first look. Leave out for multicards when giving missed.
     pub rating: Option<RatingParam>,
     /// List cards only: numbers of the asked items the user missed (as in card.items). [] means all recalled.
     pub missed: Option<Vec<i64>>,
@@ -907,6 +911,18 @@ impl AinkiMcp {
                     RatingParam::Hard => Rating::Hard,
                     RatingParam::Good => Rating::Good,
                     RatingParam::Easy => Rating::Easy,
+                    RatingParam::Seen => {
+                        let card = self
+                            .app
+                            .look_card(&a, p.card_id, None)
+                            .await
+                            .map_err(err)?;
+                        return out(json!({
+                            "card_id": card.id,
+                            "seen": true,
+                            "message": "First look recorded, nothing rated. The card comes back later for its first test.",
+                        }));
+                    }
                 };
                 self.app
                     .answer_card(&a, p.card_id, rating, None, None)
