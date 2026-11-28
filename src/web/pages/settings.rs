@@ -26,8 +26,9 @@ pub(crate) async fn settings_page(
             ul.list.links {
                 @for (href, name, sub) in [
                     ("/presets", "Presets", "How much to remember, daily limits"),
-                    ("/access", "Agent access", "Connect Claude and other agents"),
+                    ("/access", "Connected apps", "Claude, the Firefox extension and other apps"),
                     ("/import", "Import", "From Anki or a CSV file"),
+                    ("/settings/types", "Card types", "Bring your own, like chess"),
                     ("/invites", "Invite someone", "One person a week"),
                 ] {
                     li { a.row href=(href) { span.grow { span { (name) } span.sub.muted.small { (sub) } } span.chev aria-hidden="true" { "›" } } }
