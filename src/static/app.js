@@ -74,30 +74,23 @@
   // Files: every file field takes a dropped (or pasted) file the same
   // way. The first file that fits goes into the input as if it had been
   // picked, so the field's own change handler shows it.
-  // Card form: while you write, the server says which ways the back can be
-  // learned item by item (only those are offered), and Preview shows the
-  // card as it will be studied. Both use the server's Markdown, so what you
-  // see is what you get.
-  var multiPick = document.querySelector('.card-form .multi-pick');
+  // Card form: while you write, Preview shows the card as it will be
+  // studied (a back that marks parts {{like this}} is a cloze). It uses the
+  // server's Markdown, so what you see is what you get.
   var previewBox = document.querySelector('.card-form .card-preview');
   var previewToggle = document.querySelector('.card-form .preview-toggle');
   var frontText = document.getElementById('front');
   var backText = document.getElementById('back');
-  if (multiPick && previewBox && previewToggle && frontText && backText) {
+  if (previewBox && previewToggle && frontText && backText) {
     var sheet = previewBox.previousElementSibling;
     // The coach's hints while writing: a long list, or a card like this one.
     var hintBox = document.querySelector('.card-form .write-hints');
     var previewing = false;
-    var picked = multiPick.querySelector('input[name=multi]:checked:not([value=""])') !== null;
     var asked = 0;
-    var chosen = function () {
-      var r = multiPick.querySelector('input[name=multi]:checked');
-      return r ? r.value : '';
-    };
     var refresh = function () {
       var n = ++asked;
-      var body = new URLSearchParams({ front: frontText.value, back: backText.value, multi: chosen() });
-      var editing = multiPick.closest('form').getAttribute('data-card');
+      var body = new URLSearchParams({ front: frontText.value, back: backText.value });
+      var editing = backText.closest('form').getAttribute('data-card');
       if (editing) body.append('card', editing);
       fetch('/cards/preview', {
         method: 'POST',
@@ -109,23 +102,6 @@
         return r.json();
       }).then(function (v) {
         if (n !== asked) return;
-        var any = false;
-        Array.prototype.forEach.call(multiPick.querySelectorAll('[data-split]'), function (label) {
-          var input = label.querySelector('input');
-          var ok = v.splits.indexOf(label.getAttribute('data-split')) >= 0;
-          // A choice already made stays visible; saving says what's wrong.
-          label.hidden = !ok && !input.checked;
-          any = any || !label.hidden;
-        });
-        multiPick.hidden = !any;
-        // Marking words means learning them one by one: picked for you
-        // until you pick something yourself.
-        var marked = multiPick.querySelector('[data-split=marked] input');
-        if (marked && !picked && v.splits.indexOf('marked') >= 0 && !marked.checked) {
-          marked.checked = true;
-          refresh();
-          return;
-        }
         previewBox.innerHTML = v.html;
         setup(previewBox);
         if (hintBox && typeof v.hints === 'string') hintBox.innerHTML = v.hints;
@@ -138,7 +114,6 @@
     };
     frontText.addEventListener('input', later);
     backText.addEventListener('input', later);
-    multiPick.addEventListener('change', function () { picked = true; refresh(); });
     // Ctrl/Cmd+M marks the selected words on the back, or unmarks them.
     backText.addEventListener('keydown', function (e) {
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.key.toLowerCase() !== 'm') return;

@@ -170,7 +170,8 @@ struct NewCardBody {
     front: String,
     #[serde(default)]
     back: String,
-    /// marked, list, sections or parts
+    /// Older way to make a cloze: marked, list, sections or parts. A
+    /// list, sections or parts are marked on the back.
     multi: Option<Split>,
     /// From `POST /api/v1/images`.
     front_image_id: Option<String>,
@@ -183,11 +184,14 @@ async fn create_card(
     Path(id): Path<i64>,
     Json(c): Json<NewCardBody>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
+    let back = match c.multi {
+        Some(how) => crate::multi::as_cloze(&c.back, how)?,
+        None => c.back,
+    };
     let new = NewCard {
-        multi: c.multi,
         front_image: c.front_image_id,
         back_image: c.back_image_id,
-        ..NewCard::new(&c.front, &c.back)
+        ..NewCard::new(&c.front, &back)
     };
     let card = app.create_card(&a, id, new).await?;
     Ok((StatusCode::CREATED, Json(app.card_json(&a, &card, false).await?)))

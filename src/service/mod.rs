@@ -17,7 +17,7 @@ use crate::{
     auth::{Access, Actor},
     error::{AppError, Result},
     markdown,
-    multi::{Missed, Split},
+    multi::Missed,
     now, num, presets,
     scheduler::{self, CardSched, CardState, Clock, Rating, SchedConfig},
 };

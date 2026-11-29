@@ -8,7 +8,7 @@ import { png } from '../support/files.ts';
 async function wellUsed(seed: Seed, userId: number) {
   const deck = await seed.deck('Languages::Spanish');
   const ids = await seed.cards(deck, [['el perro', 'the dog'], ['el gato', 'the cat'], ['la casa', 'the house']]);
-  const list = await seed.card(deck, 'Three verbs', '- ser\n- estar\n- ir', { multi: 'list' });
+  const list = await seed.card(deck, 'Three verbs', '- {{ser}}\n- {{estar}}\n- {{ir}}');
   const other = await seed.deck('History');
   await seed.card(other, 'Hastings', '1066');
   const now = Math.floor(Date.now() / 1000);

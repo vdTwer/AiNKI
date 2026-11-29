@@ -51,11 +51,13 @@ test.describe('logged in from v1', () => {
     expect(img.status()).toBe(200);
   });
 
-  test('the list card kept its items and their memory', async ({ page }) => {
+  test('the list card became a cloze and kept its items and their memory', async ({ page }) => {
     const items = sql<{ text: string; reps: number }>('SELECT text, reps FROM card_items WHERE card_id = ? ORDER BY position', state.listCardId);
     expect(items.map((i) => i.text)).toEqual(['ser', 'estar', 'ir']);
+    const [card] = sql<{ back: string; cloze: number }>('SELECT back, cloze FROM cards WHERE id = ?', state.listCardId);
+    expect(card).toEqual({ back: '- {{ser}}\n- {{estar}}\n- {{ir}}', cloze: 1 });
     await page.goto(`/cards/${state.listCardId}`);
-    await expect(page.locator('input[name=multi][value=list]')).toBeChecked();
+    await expect(page.locator('main h2', { hasText: 'Parts' })).toBeVisible();
   });
 
   test('a v1 account old enough can invite at once', async ({ page }) => {

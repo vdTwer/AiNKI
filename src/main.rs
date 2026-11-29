@@ -215,13 +215,35 @@ async fn open_db(config: &Config) -> anyhow::Result<SqlitePool> {
     .busy_timeout(std::time::Duration::from_secs(10));
     let pool =
         SqlitePoolOptions::new().max_connections(8).connect_with(opts).await?;
-    sqlx::migrate!("./migrations").run(&pool).await?;
+    migrate(&pool).await?;
     // Table statistics for the query planner. Deck filters bind their ids
     // as one JSON array, whose size the planner can't guess; without
     // statistics it walks all of a user's cards instead of the queue index.
     // Cheap: SQLite only analyzes tables that changed a lot.
     sqlx::query("PRAGMA optimize=0x10002").execute(&pool).await?;
     Ok(pool)
+}
+
+/// Every migration, with the one step that needs Rust in between: the
+/// migrations up to clozes, then every multicard written as a cloze, then
+/// the rest (which drop what clozes replaced).
+pub(crate) async fn migrate(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
+    let all = sqlx::migrate!("./migrations");
+    let before = sqlx::migrate::Migrator {
+        migrations: all
+            .migrations
+            .iter()
+            .filter(|m| m.version <= multi::BEFORE_CLOZES)
+            .cloned()
+            .collect(),
+        // A database already past clozes has applied what this one lacks.
+        ignore_missing: true,
+        ..sqlx::migrate!("./migrations")
+    };
+    before.run(pool).await?;
+    multi::write_multicards_as_clozes(pool).await?;
+    all.run(pool).await?;
+    Ok(())
 }
 
 /// Used by the Docker HEALTHCHECK; the slim image has no curl.
@@ -263,7 +285,7 @@ async fn main() -> anyhow::Result<()> {
     }
     let db = open_db(&config).await?;
     let app = Arc::new(App::new(db, config));
-    app.resplit_multicards().await?;
+    app.resync_clozes().await?;
 
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         [] | ["serve"] => serve(app).await,

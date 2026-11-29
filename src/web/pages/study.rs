@@ -207,9 +207,9 @@ pub(crate) async fn study_card(
         Some(card.id),
         leech,
     );
-    // A multicard asks its items in its own body, with the reveal and the
+    // A cloze asks its parts in its own body, with the reveal and the
     // answers inside; a plain card shows its faces and the buttons below.
-    let body = if let Some(how) = card.multi {
+    let body = if card.cloze {
         let extras = StudyExtras {
             reveal_inside: if reveal_form {
                 html! {}
@@ -222,7 +222,6 @@ pub(crate) async fn study_card(
         };
         let multi = multi_study(
             card,
-            how,
             &app.card_items(card).await?,
             q_deck,
             shown,
@@ -557,43 +556,28 @@ pub(crate) fn marked_skeleton(back: &str, asked: &[bool]) -> Markup {
     })
 }
 
-/// The back still marks exactly the stored items.
-fn marked_fits(card: &Card, how: Split, items: &[multi::CardItem]) -> bool {
-    how == Split::Marked
-        && multi::items(&card.back, how).is_some_and(|i| i.len() == items.len())
+/// The back still marks exactly the stored items (it always does after a
+/// save).
+fn marked_fits(card: &Card, items: &[multi::CardItem]) -> bool {
+    multi::items(&card.back, Split::Marked)
+        .is_some_and(|i| i.len() == items.len())
 }
 
-/// A multicard's back for its stored items: marked segments in place when
-/// the back still marks exactly those, else rows (see [`multi_back`]).
+/// A cloze's back for its stored items: marked parts in place when the
+/// back still marks exactly those, else the items alone as rows (see
+/// [`multi_back`]).
 pub(crate) fn multi_answer(
     card: &Card,
-    how: Split,
     items: &[multi::CardItem],
     asked: &[bool],
     tap: bool,
 ) -> Markup {
-    if marked_fits(card, how, items) {
+    if marked_fits(card, items) {
         return marked_back(&card.back, asked, tap);
     }
-    multi_back(&pieces_for(card, how, items), asked, tap)
-}
-
-/// The back's pieces for its stored items. Should the back no longer split
-/// into those (it always does after a save), the items alone are shown.
-pub(crate) fn pieces_for(
-    card: &Card,
-    how: Split,
-    items: &[multi::CardItem],
-) -> Vec<Piece> {
-    match multi::split(&card.back, how) {
-        Some(p)
-            if p.iter().filter(|p| matches!(p, Piece::Item(_))).count()
-                == items.len() =>
-        {
-            p
-        }
-        _ => items.iter().map(|i| Piece::Item(i.text.clone())).collect(),
-    }
+    let pieces: Vec<Piece> =
+        items.iter().map(|i| Piece::Item(i.text.clone())).collect();
+    multi_back(&pieces, asked, tap)
 }
 
 /// A multicard: the front (with the items you already know while
@@ -602,7 +586,6 @@ pub(crate) fn pieces_for(
 /// without JavaScript.
 pub(crate) fn multi_study(
     card: &Card,
-    how: Split,
     items: &[multi::CardItem],
     q_deck: Option<i64>,
     shown: &Shown,
@@ -627,7 +610,7 @@ pub(crate) fn multi_study(
             div.card-area {
                 (state_tag(card.card_state()))
                 section.face.front { (face(&card.front, card.front_image.as_deref())) }
-                @if !known.is_empty() && marked_fits(card, how, items) {
+                @if !known.is_empty() && marked_fits(card, items) {
                     @if !revealed {
                         div.skeleton { (marked_skeleton(&card.back, &asked)) }
                     }
@@ -643,7 +626,7 @@ pub(crate) fn multi_study(
                     (extras.echo)
                     @if let Some(img) = &card.back_image { img src=(format!("/media/{img}")) alt=""; }
                     p.list-how { "Tap the ones you remembered." }
-                    (multi_answer(card, how, items, &asked, true))
+                    (multi_answer(card, items, &asked, true))
                 }
             }
             (extras.reveal_inside)

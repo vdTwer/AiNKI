@@ -234,8 +234,8 @@ impl App {
                 "this card was already answered".into(),
             ));
         }
-        if card.multi.is_some() {
-            // A plain rating on a multicard: Again missed every asked item,
+        if card.cloze {
+            // A plain rating on a cloze: Again missed every asked item,
             // anything else remembered them all.
             let missed = if rating == Rating::Again {
                 Missed::All
@@ -305,9 +305,9 @@ impl App {
     ) -> Result<AnswerResult> {
         access.require_review()?;
         let card = self.card(access, card_id).await?;
-        if card.multi.is_none() {
+        if !card.cloze {
             return Err(AppError::bad(
-                "this card is not learned item by item; answer it with a rating",
+                "this card is no cloze; answer it with a rating",
             ));
         }
         if let Some(reps) = expected_reps

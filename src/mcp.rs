@@ -321,16 +321,21 @@ pub struct NewCard {
     pub front_image_id: Option<String>,
     /// Image id from `upload_image` to show on the back.
     pub back_image_id: Option<String>,
-    /// Learn the back item by item, split this way (needs at least two items).
+    /// Older way to make a cloze; mark parts {{like this}} instead. 'list',
+    /// 'sections' or 'parts' marks those on the back.
     pub multi: Option<Split>,
-    /// Same as multi: 'list' (older name).
+    /// Same as multi 'list' (older name).
     #[serde(default)]
     pub list: bool,
 }
 
 impl NewCard {
-    fn split(&self) -> Option<Split> {
-        self.multi.or_else(|| self.list.then_some(Split::List))
+    /// The back, with the parts an older call named marked.
+    fn back(&self) -> Result<String, String> {
+        match self.multi.or_else(|| self.list.then_some(Split::List)) {
+            Some(how) => crate::multi::as_cloze(&self.back, how).map_err(err),
+            None => Ok(self.back.clone()),
+        }
     }
 }
 
@@ -355,7 +360,8 @@ pub struct UpdateCardParams {
     pub back_image_id: Option<String>,
     /// Move the card to this deck.
     pub deck_id: Option<i64>,
-    /// Learn the back item by item: 'marked', 'list', 'sections' or 'parts'; 'none' makes it a plain card again.
+    /// Older way to make a cloze; mark parts {{like this}} instead. 'list', 'sections' or 'parts' marks
+    /// those on the back; 'none' takes the marks out, a plain card again.
     pub multi: Option<String>,
     /// true is multi 'list', false is 'none' (older name).
     pub list: Option<bool>,
@@ -706,6 +712,13 @@ impl AinkiMcp {
         let mut ids = Vec::new();
         let mut errors = Vec::new();
         for (i, c) in p.cards.into_iter().enumerate() {
+            let back = match c.back() {
+                Ok(b) => b,
+                Err(e) => {
+                    errors.push(json!({ "index": i, "error": e }));
+                    continue;
+                }
+            };
             match self
                 .app
                 .create_card(
@@ -714,8 +727,7 @@ impl AinkiMcp {
                     crate::service::NewCard {
                         front_image: c.front_image_id.clone(),
                         back_image: c.back_image_id.clone(),
-                        multi: c.split(),
-                        ..crate::service::NewCard::new(&c.front, &c.back)
+                        ..crate::service::NewCard::new(&c.front, &back)
                     },
                 )
                 .await
@@ -738,20 +750,38 @@ impl AinkiMcp {
         Extension(parts): Extension<Parts>,
     ) -> ToolResult {
         let a = access(&parts)?;
+        // Older calls say how to split the back: it is marked (or its
+        // marks taken out) before it is saved.
+        let how = match (p.multi.as_deref(), p.list) {
+            (Some("none"), _) | (None, Some(false)) => Some(None),
+            (Some(m), _) => Some(Some(Split::parse(m).ok_or(
+                "multi is 'marked', 'list', 'sections', 'parts' or 'none'",
+            )?)),
+            (None, Some(true)) => Some(Some(Split::List)),
+            (None, None) => None,
+        };
+        let back = match (how, p.back) {
+            (None, back) => back,
+            (Some(how), back) => {
+                let back = match back {
+                    Some(b) => b,
+                    None => {
+                        self.app.card(&a, p.card_id).await.map_err(err)?.back
+                    }
+                };
+                Some(match how {
+                    Some(how) => {
+                        crate::multi::as_cloze(&back, how).map_err(err)?
+                    }
+                    None => crate::multi::unmark(&back),
+                })
+            }
+        };
         let input = CardInput {
             front: p.front,
-            back: p.back,
+            back,
             front_image: image_patch(p.front_image_id),
             back_image: image_patch(p.back_image_id),
-            multi: match (p.multi.as_deref(), p.list) {
-                (Some("none"), _) => Patch::Set(None),
-                (Some(m), _) => Patch::Set(Some(Split::parse(m).ok_or(
-                    "multi is 'marked', 'list', 'sections', 'parts' or 'none'",
-                )?)),
-                (None, l) => l.map_or(Patch::Keep, |l| {
-                    Patch::Set(l.then_some(Split::List))
-                }),
-            },
         };
         let mut card =
             self.app.update_card(&a, p.card_id, input).await.map_err(err)?;

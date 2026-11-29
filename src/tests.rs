@@ -126,37 +126,23 @@ async fn a_learning_card_studied_ahead_still_counts_as_due() {
 }
 
 #[tokio::test]
-async fn list_cards_remember_each_item() {
+async fn clozes_remember_each_part() {
     let app = app().await;
     let a = user(&app, "kolja").await;
     let deck = app.create_deck(&a, "Literary Studies", "", None).await.unwrap();
-    // Item by item needs a numbered list.
-    assert!(
-        app.create_card(
-            &a,
-            deck.id,
-            NewCard {
-                multi: Some(crate::multi::Split::List),
-                ..NewCard::new("q", "just text")
-            }
-        )
-        .await
-        .is_err()
-    );
-    let back =
-        "Cohen:\n1. Cultural body\n2. Always escapes\n3. Category crisis";
-    let card = app
-        .create_card(
-            &a,
-            deck.id,
-            NewCard {
-                multi: Some(crate::multi::Split::List),
-                ..NewCard::new("Theses on monsters?", back)
-            },
-        )
+    // A back that marks nothing is a plain card.
+    let plain = app
+        .create_card(&a, deck.id, NewCard::new("q", "just text"))
         .await
         .unwrap();
-    assert_eq!(card.multi, Some(crate::multi::Split::List));
+    assert!(!plain.cloze);
+    assert!(app.card_items(&plain).await.unwrap().is_empty());
+    let back = "Cohen:\n1. {{Cultural body}}\n2. {{Always escapes}}\n3. {{Category crisis}}";
+    let card = app
+        .create_card(&a, deck.id, NewCard::new("Theses on monsters?", back))
+        .await
+        .unwrap();
+    assert!(card.cloze);
     assert_eq!(card.card_state(), CardState::New);
     let items = app.card_items(&card).await.unwrap();
     assert_eq!(
@@ -201,40 +187,61 @@ async fn list_cards_remember_each_item() {
     let items = app.card_items(&card).await.unwrap();
     assert_eq!(items.iter().map(|i| i.reps).collect::<Vec<_>>(), [1, 1, 1]);
 
-    // Editing keeps the memory of items that stay; a new one starts fresh.
-    let edited = format!("{back}\n4. Gates of difference");
+    // Editing keeps the memory of parts that stay; a new one starts fresh.
+    let edited = format!("{back}\n4. {{{{Gates of difference}}}}");
     let card = app
         .update_card(
             &a,
             card.id,
-            CardInput { back: Some(edited), ..Default::default() },
+            CardInput { back: Some(edited.clone()), ..Default::default() },
         )
         .await
         .unwrap();
     let items = app.card_items(&card).await.unwrap();
     assert_eq!(items.iter().map(|i| i.reps).collect::<Vec<_>>(), [1, 1, 1, 0]);
-    // A plain rating counts for every asked item.
+    // A plain rating counts for every asked part.
     app.answer_card(&a, card.id, Rating::Again, None, None).await.unwrap();
 
-    // Switching it off makes a plain card that keeps its schedule.
+    // Taking the marks out makes a plain card that keeps its schedule.
     let card = app
         .update_card(
             &a,
             card.id,
             CardInput {
-                multi: crate::service::Patch::Set(None),
+                back: Some(crate::multi::unmark(&edited)),
                 ..Default::default()
             },
         )
         .await
         .unwrap();
-    assert!(card.multi.is_none());
+    assert!(!card.cloze);
+    assert!(card.back.contains("4. Gates of difference"));
     assert!(app.card_items(&card).await.unwrap().is_empty());
     assert_ne!(card.card_state(), CardState::New);
 }
 
 #[tokio::test]
-async fn a_studied_card_turned_into_a_list_keeps_its_memory() {
+async fn one_marked_part_makes_a_cloze() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let deck = app.create_deck(&a, "Geo", "", None).await.unwrap();
+    let card = app
+        .create_card(
+            &a,
+            deck.id,
+            NewCard::new("Capital of France?", "It is {{Paris}}."),
+        )
+        .await
+        .unwrap();
+    assert!(card.cloze);
+    let r = app.answer_list(&a, card.id, vec![], None, Some(0)).await.unwrap();
+    let items = app.card_items(&r.card).await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].reps, 1);
+}
+
+#[tokio::test]
+async fn a_studied_card_turned_into_a_cloze_keeps_its_memory() {
     let app = app().await;
     let a = user(&app, "kolja").await;
     let deck = app.create_deck(&a, "Math", "", None).await.unwrap();
@@ -254,46 +261,41 @@ async fn a_studied_card_turned_into_a_list_keeps_its_memory() {
         .await
         .unwrap()
         .card;
-    let list = app
+    let cloze = app
         .update_card(
             &a,
             card.id,
             CardInput {
-                multi: crate::service::Patch::Set(Some(
-                    crate::multi::Split::List,
-                )),
+                back: Some(
+                    "1. {{Scalar multiplication}}\n2. {{Addition}}".into(),
+                ),
                 ..Default::default()
             },
         )
         .await
         .unwrap();
-    assert_eq!(list.due, card.due);
-    assert_eq!(list.card_state(), card.card_state());
-    let items = app.card_items(&list).await.unwrap();
+    assert!(cloze.cloze);
+    assert_eq!(cloze.due, card.due);
+    assert_eq!(cloze.card_state(), card.card_state());
+    let items = app.card_items(&cloze).await.unwrap();
     assert!(
         items
             .iter()
             .all(|i| i.stability == card.stability && i.due == card.due)
     );
-    // A list in review asks for every item.
-    assert_eq!(crate::multi::asked(&list, &items, now()), [true, true]);
+    // A cloze in review asks for every part.
+    assert_eq!(crate::multi::asked(&cloze, &items, now()), [true, true]);
 }
 
 #[tokio::test]
-async fn old_list_cards_are_split_again_and_keep_their_memory() {
+async fn clozes_are_matched_again_and_keep_their_memory() {
     let app = app().await;
     let a = user(&app, "kolja").await;
     let deck = app.create_deck(&a, "Lit", "", None).await.unwrap();
-    let back = "1. Cultural body\n2. Always escapes\n\nRemark: Cohen, 1996";
+    let back =
+        "1. {{Cultural body}}\n2. {{Always escapes}}\n\nRemark: Cohen, 1996";
     let card = app
-        .create_card(
-            &a,
-            deck.id,
-            NewCard {
-                multi: Some(crate::multi::Split::List),
-                ..NewCard::new("Theses?", back)
-            },
-        )
+        .create_card(&a, deck.id, NewCard::new("Theses?", back))
         .await
         .unwrap();
     let card =
@@ -304,7 +306,7 @@ async fn old_list_cards_are_split_again_and_keep_their_memory() {
         .await
         .unwrap();
     sqlx::query("PRAGMA user_version = 0").execute(&app.db).await.unwrap();
-    app.resplit_multicards().await.unwrap();
+    app.resync_clozes().await.unwrap();
     let items = app.card_items(&card).await.unwrap();
     assert_eq!(
         items.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(),
@@ -2084,16 +2086,16 @@ mod http {
     }
 
     #[tokio::test]
-    async fn list_cards_through_the_website() {
+    async fn clozes_through_the_website() {
         let app = app().await;
         let a = user(&app, "kolja").await;
         let deck =
             app.create_deck(&a, "Literary Studies", "", None).await.unwrap();
         let cookie = login_cookie(&app, "kolja").await;
         let d = deck.id.to_string();
-        let back = "1. Cultural body\n2. Always escapes\n3. Category crisis";
+        let back = "1. {{Cultural body}}\n2. {{Always escapes}}\n3. {{Category crisis}}";
 
-        // The choice is only on the page once the back can be split.
+        // Marking parts is all it takes: there is nothing to pick.
         let res = send(
             &app,
             Request::get("/cards/new")
@@ -2102,21 +2104,12 @@ mod http {
                 .unwrap(),
         )
         .await;
-        assert!(
-            text(res)
-                .await
-                .contains(r#"<fieldset class="line multi-pick" hidden>"#)
-        );
+        assert!(!text(res).await.contains("multi-pick"));
         let res = submit_multipart(
             &app,
             &cookie,
             "/cards/new",
-            &[
-                ("deck", &d),
-                ("front", "Theses?"),
-                ("back", back),
-                ("multi", "list"),
-            ],
+            &[("deck", &d), ("front", "Theses?"), ("back", back)],
         )
         .await;
         assert_eq!(res.status(), StatusCode::SEE_OTHER);
@@ -2128,7 +2121,7 @@ mod http {
             .await
             .unwrap();
         let card = &cards[0];
-        assert_eq!(card.multi, Some(crate::multi::Split::List));
+        assert!(card.cloze);
         let res = send(
             &app,
             Request::get(format!("/cards/{}", card.id))
@@ -2138,12 +2131,10 @@ mod http {
         )
         .await;
         let html = text(res).await;
-        assert!(html.contains(
-            r#"<input type="radio" name="multi" value="list" checked>"#
-        ));
+        assert!(html.contains("<h2>Parts</h2>"));
         assert!(html.contains("Always escapes"));
 
-        // Studying: one row per item, one Done.
+        // Studying: every part to tap where it stands, one Done.
         let res = send(
             &app,
             Request::get("/study")
@@ -2187,25 +2178,24 @@ mod http {
     }
 
     #[tokio::test]
-    async fn a_multicard_keeps_what_is_not_an_item() {
+    async fn a_cloze_keeps_what_is_not_marked() {
         let app = app().await;
         let a = user(&app, "kolja").await;
         let deck = app.create_deck(&a, "English", "", None).await.unwrap();
         let cookie = login_cookie(&app, "kolja").await;
-        let back = "will\n    - decisions made at the moment of speaking: That looks heavy. I'll give you a hand.\n    \
-            - guesses and opinions about the future: I think I'll make it on time.\n\nbe going to\n    \
-            - intentions planned beforehand: We're going to have a barbecue.\n\n\
+        let back = "will\n    - {{decisions made at the moment of speaking: That looks heavy. I'll give you a hand.}}\n    \
+            - {{guesses and opinions about the future: I think I'll make it on time.}}\n\nbe going to\n    \
+            - {{intentions planned beforehand: We're going to have a barbecue.}}\n\n\
             ⚠️ Remark: will is for spontaneous decisions.";
 
-        // The preview offers the list and shows the card as it is studied.
-        let body =
-            format!("front=Future+simple&multi=list&back={}", urlencode(back));
+        // The preview shows the card as it is studied.
+        let body = format!("front=Future+simple&back={}", urlencode(back));
         let res = submit(&app, &cookie, "/cards/preview", &body).await;
         let v: serde_json::Value =
             serde_json::from_str(&text(res).await).unwrap();
-        assert_eq!(v["splits"], serde_json::json!(["list"]));
         let html = v["html"].as_str().unwrap();
         assert!(html.contains("<p>be going to</p>"));
+        assert!(html.contains(r#"<span class="seg shown">"#));
         assert!(!html.contains("name=\"recalled\""));
 
         let d = deck.id.to_string();
@@ -2213,12 +2203,7 @@ mod http {
             &app,
             &cookie,
             "/cards/new",
-            &[
-                ("deck", &d),
-                ("front", "Future simple?"),
-                ("back", back),
-                ("multi", "list"),
-            ],
+            &[("deck", &d), ("front", "Future simple?"), ("back", back)],
         )
         .await;
         let (cards, _) = app
@@ -2230,7 +2215,7 @@ mod http {
             .unwrap();
         let card = &cards[0];
         // The pasted indent became a real list.
-        assert!(card.back.contains("\n- guesses"));
+        assert!(card.back.contains("\n- {{guesses"));
         assert_eq!(app.card_items(card).await.unwrap().len(), 3);
         let res = send(
             &app,
@@ -2253,7 +2238,6 @@ mod http {
                 r#"<input type="checkbox" name="recalled" value="2">"#
             )
         );
-        assert_eq!(html.matches(r#"<ol class="list-items">"#).count(), 2);
     }
 
     /// Call an MCP tool with a token and return its structured result.

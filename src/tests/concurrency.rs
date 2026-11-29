@@ -3,9 +3,9 @@
 //! can't show what happens when two writers meet.
 
 use super::*;
-use crate::multi::Split;
 
 const BACK: &str = "- one\n- two\n- three";
+const CLOZE: &str = "- {{one}}\n- {{two}}\n- {{three}}";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn writers_at_the_same_time_never_fail() {
@@ -34,16 +34,9 @@ async fn writers_at_the_same_time_never_fail() {
         tasks.push(tokio::spawn(async move {
             let mut failures = Vec::new();
             for n in 0..25 {
-                let multi = (n % 2 == 0).then_some(Split::List);
+                let back = if n % 2 == 0 { CLOZE } else { BACK };
                 if let Err(e) = app
-                    .create_card(
-                        &a,
-                        deck,
-                        NewCard {
-                            multi,
-                            ..NewCard::new(&format!("q{n}"), BACK)
-                        },
-                    )
+                    .create_card(&a, deck, NewCard::new(&format!("q{n}"), back))
                     .await
                 {
                     failures.push(format!("{e:?}"));
