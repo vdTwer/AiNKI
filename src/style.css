@@ -439,9 +439,9 @@
   /* Clozes: the back as written, each marked part a word to
      tap when you remembered it. */
   .marked {
-    line-height: 1.75;
+    line-height: 1.5;
     & :is(p, ul, ol) { margin: 0 0 .9rem; &:last-child { margin-bottom: 0; } }
-    & li + li { margin-top: .45rem; }
+    & li + li { margin-top: .35rem; }
     & .seg { padding: .12em .45em; border-radius: .45em; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
     & .seg.shown { background: var(--soft); }
     & .seg.known { padding: 0; }
@@ -499,6 +499,8 @@
     & .hint-gaps i { width: 1.5rem; height: .5rem; border-radius: .25rem; background: color-mix(in oklab, var(--faint) 30%, var(--bg)); }
   }
   .study.revealed details.hint { display: none; }
+  /* The one line of instructions over a cloze's answer: UI, not card text. */
+  .study .face p.list-how { font: 400 .8125rem / 1.5 var(--sans); color: var(--faint); letter-spacing: 0; }
   .skeleton { margin-top: 1.5rem; font-size: 1.25rem; color: color-mix(in oklab, var(--ink) 86%, var(--bg)); }
   .study.revealed .skeleton { display: none; }
 
