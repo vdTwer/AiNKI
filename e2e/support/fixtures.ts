@@ -109,10 +109,16 @@ export class Seed {
 }
 
 /** Errors the page threw or logged: every test fails on any of them. */
+const ABORTED_FONT = /downloadable font: download failed .*status=2152398850\b/;
+
 function watchErrors(page: Page, errors: string[]) {
   page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));
   page.on('console', (m) => {
-    if (m.type() === 'error') errors.push(`console: ${m.text()}`);
+    // Firefox reports a font download cut off because its document went
+    // away (a card type frame redrawn, a page left) as an error with status
+    // NS_BINDING_ABORTED (2152398850). Nothing failed; a font that really
+    // fails to load still shows up with another status.
+    if (m.type() === 'error' && !ABORTED_FONT.test(m.text())) errors.push(`console: ${m.text()}`);
   });
 }
 
