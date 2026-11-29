@@ -479,10 +479,14 @@ pub(crate) fn multi_back(
 }
 
 /// A back with marked segments, rendered as it is written with every
-/// segment drawn by `segment` (its number and words). The marks become
-/// placeholders before the Markdown is rendered, so segments sit where they
-/// were written, inside sentences and list items alike.
-fn marked_with(back: &str, segment: impl Fn(usize, &str) -> Markup) -> Markup {
+/// segment drawn by `segment` (its number, words, and whether it stands as
+/// a block of its own). The marks become placeholders before the Markdown
+/// is rendered, so segments sit where they were written, inside sentences,
+/// list items and as whole paragraphs or sections alike.
+fn marked_with(
+    back: &str,
+    segment: impl Fn(usize, &str, bool) -> Markup,
+) -> Markup {
     let src = markdown::tidy(back);
     let marks = multi::marks(&src);
     let hole = |n: usize| format!("\u{E000}{n}\u{E001}");
@@ -496,7 +500,14 @@ fn marked_with(back: &str, segment: impl Fn(usize, &str) -> Markup) -> Markup {
     text.push_str(src.get(at..).unwrap_or(""));
     let mut html = markdown::render(&text);
     for (n, (_, words)) in marks.iter().enumerate() {
-        html = html.replace(&hole(n), &segment(n, words).into_string());
+        // A mark alone in its paragraph is a block: drawn in the
+        // paragraph's place, so its own paragraphs don't nest in one.
+        let alone = format!("<p>{}</p>", hole(n));
+        html = if html.contains(&alone) {
+            html.replace(&alone, &segment(n, words, true).into_string())
+        } else {
+            html.replace(&hole(n), &segment(n, words, false).into_string())
+        };
     }
     html! { div.md.marked { (PreEscaped(html)) } }
 }
@@ -505,19 +516,28 @@ fn marked_with(back: &str, segment: impl Fn(usize, &str) -> Markup) -> Markup {
 /// you remembered it (when `tap`; the editor's preview only shows them),
 /// the others plain, as known.
 pub(crate) fn marked_back(back: &str, asked: &[bool], tap: bool) -> Markup {
-    marked_with(back, |n, words| {
-        if !tap {
-            html! { span.seg.shown { (item_md(words)) } }
+    marked_with(back, |n, words, block| {
+        let md = if block {
+            PreEscaped(markdown::render(words))
+        } else {
+            item_md(words)
+        };
+        if !tap && block {
+            html! { div.seg.shown.block { (md) } }
+        } else if !tap {
+            html! { span.seg.shown { (md) } }
         } else if asked.get(n).copied().unwrap_or(true) {
             html! {
-                label.seg data-key=[(n < 9).then(|| (n + 1).to_string())] {
+                label.seg.block[block] data-key=[(n < 9).then(|| (n + 1).to_string())] {
                     input type="hidden" name="asked" value=(n);
                     input type="checkbox" name="recalled" value=(n);
-                    (item_md(words))
+                    (md)
                 }
             }
+        } else if block {
+            html! { div.seg.known.block { (md) } }
         } else {
-            html! { span.seg.known { (item_md(words)) } }
+            html! { span.seg.known { (md) } }
         }
     })
 }
@@ -526,9 +546,11 @@ pub(crate) fn marked_back(back: &str, asked: &[bool], tap: bool) -> Markup {
 /// know in place, and a gap for each segment you are asked again. Every
 /// gap is as wide as the others, so none hints at its answer's length.
 pub(crate) fn marked_skeleton(back: &str, asked: &[bool]) -> Markup {
-    marked_with(back, |n, words| {
+    marked_with(back, |n, words, block| {
         if asked.get(n).copied().unwrap_or(true) {
             html! { span.seg.gap aria-label="a part to recall" {} }
+        } else if block {
+            html! { div.seg.known.block { (PreEscaped(markdown::render(words))) } }
         } else {
             html! { span.seg.known { (item_md(words)) } }
         }
@@ -1006,5 +1028,22 @@ pub(crate) fn catch_up_note(user: &User, overdue: i64) -> Markup {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marks_alone_in_a_paragraph_are_blocks() {
+        let html = marked_back("{{## One\n\nfirst}}\n\nBoth {{x}}.", &[], true)
+            .into_string();
+        // The block takes the paragraph's place: no <p> around it.
+        assert!(!html.contains("<p><label"), "{html}");
+        assert!(html.contains(r#"<label class="seg block""#), "{html}");
+        assert!(html.contains("<h2>One</h2>"), "{html}");
+        // An inline mark stays in its sentence.
+        assert!(html.contains(r#"<p>Both <label class="seg""#), "{html}");
     }
 }

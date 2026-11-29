@@ -460,6 +460,9 @@
       &:has(input:focus-visible) { outline: 2px solid var(--accent); }
       &:has(input:checked) { background: var(--fill); color: var(--on-fill); outline-color: transparent; }
     }
+    /* A part of whole paragraphs or a section: a box of its own. */
+    & .seg.block { display: block; padding: .4em .7em; margin: 0 0 .9rem; &:last-child { margin-bottom: 0; } }
+    & .seg.known.block { padding: 0; }
     /* A part to recall again: a gap, always as wide, so its width gives
        nothing away. */
     & .seg.gap {

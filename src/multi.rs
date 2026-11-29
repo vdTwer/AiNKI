@@ -232,9 +232,10 @@ pub fn marks(src: &str) -> Vec<(Range<usize>, String)> {
             at = open + 2;
             continue;
         }
+        let blocks = inner.contains("\n\n");
         if inner.contains("{{")
-            || inner.contains("\n\n")
             || inner.trim().is_empty()
+            || (blocks && !fills_lines(src, open, close + 2))
         {
             at = open + 2;
             continue;
@@ -243,6 +244,23 @@ pub fn marks(src: &str) -> Vec<(Range<usize>, String)> {
         at = close + 2;
     }
     out
+}
+
+/// A mark fills whole lines when only a list marker (or nothing) stands
+/// before its `{{` and nothing after its `}}`. Only such a mark may run
+/// across blank lines: it holds whole blocks (paragraphs, a section), while
+/// a stray pair of braces in running text never swallows half the back.
+fn fills_lines(src: &str, open: usize, close: usize) -> bool {
+    let line_start = src[..open].rfind('\n').map_or(0, |i| i + 1);
+    let before = src[line_start..open].trim();
+    let digits = before.bytes().take_while(u8::is_ascii_digit).count();
+    let marker = before.is_empty()
+        || matches!(before, "-" | "*" | "+")
+        || (digits > 0
+            && digits + 1 == before.len()
+            && before.ends_with(['.', ')']));
+    let after = src[close..].split('\n').next().unwrap_or("");
+    marker && after.trim().is_empty()
 }
 
 /// One item per heading of the highest level used at the top of the back,
@@ -1011,6 +1029,32 @@ mod tests {
         assert_eq!(texts("{{a}}{{b}}", Split::Marked), ["a", "b"]);
         // Marked comes first: it is what you meant when you marked words.
         assert_eq!(splits("- {{a}}\n- {{b}}"), [Split::Marked, Split::List]);
+    }
+
+    #[test]
+    fn marks_filling_lines_may_hold_blocks() {
+        // A mark that fills its lines may hold paragraphs or a section.
+        assert_eq!(
+            texts("{{## One\n\nfirst}}\n\n{{## Two\n\nsecond}}", Split::Marked),
+            ["## One\n\nfirst", "## Two\n\nsecond"]
+        );
+        assert_eq!(
+            texts("- {{a\n\n  more}}\n- {{b}}", Split::Marked),
+            ["a\n\n  more", "b"]
+        );
+        assert_eq!(
+            texts("1. {{a\n\n   more}}\n2. {{b}}", Split::Marked),
+            ["a\n\n   more", "b"]
+        );
+        // In running text it may not: the pair is left as text.
+        assert_eq!(
+            texts("x {{a\n\nb}} {{c}} {{d}}", Split::Marked),
+            ["c", "d"]
+        );
+        assert_eq!(
+            texts("{{a\n\nb}} y {{c}} {{d}}", Split::Marked),
+            ["c", "d"]
+        );
     }
 
     #[test]
