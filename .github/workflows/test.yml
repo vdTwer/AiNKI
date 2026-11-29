@@ -5,6 +5,7 @@
 #   perf     page speed budgets for a heavy user, in release mode
 #   e2e      Playwright in Chromium and Firefox, desktop, simple look and phone
 #   upgrade  seeds data with the v1 binary, then checks it with this one
+#   docker   builds the production image and starts it with docker compose
 name: Test
 
 on:
@@ -123,3 +124,25 @@ jobs:
       - name: Check with this version
         working-directory: e2e
         run: npm run upgrade:v2
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      # The same Dockerfile the server builds, so a file missing from the
+      # build context fails here instead of in the deploy.
+      - name: Build the image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          tags: ainki:latest
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Start it like production and wait until healthy
+        run: docker compose up -d --no-build --wait --wait-timeout 60
+      - name: Show the logs
+        if: always()
+        run: docker compose logs
