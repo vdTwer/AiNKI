@@ -162,3 +162,18 @@ test('relearning marked words: the known ones stay, the missed ones are gaps', a
   // Only the missed word is asked again.
   await expect(page.locator('main .face.back label.seg')).toHaveText(['bad']);
 });
+
+test('the hint says how many parts are asked, only when asked for', async ({ page, seed }) => {
+  const deck = await seed.deck('Life');
+  await seed.card(deck, 'What is life?', 'Both {{good}} and {{bad}}, often at the {{same time}}.');
+  await page.goto('/study');
+  const hint = page.locator('main details.hint');
+  await expect(hint.locator('summary')).toHaveText('Hint');
+  await expect(hint.locator('.hint-text')).toBeHidden();
+  await page.keyboard.press('h');
+  await expect(hint.locator('.hint-text')).toHaveText('three parts');
+  await expect(hint.locator('.hint-gaps i')).toHaveCount(3);
+  // The answer says it all; the hint steps back.
+  await page.keyboard.press(' ');
+  await expect(hint).toBeHidden();
+});

@@ -580,6 +580,24 @@ pub(crate) fn cloze_answer(
     parts_as_rows(&pieces, asked, tap)
 }
 
+/// How many parts a cloze asks, as a hint kept closed until asked for (H):
+/// a short gap for each part, as the relearning skeleton draws them, and
+/// the count in words. A plain `<details>`, so it opens without
+/// JavaScript too.
+pub(crate) fn blanks_hint(n: usize) -> Markup {
+    html! {
+        details.hint {
+            summary data-key="h" { "Hint" }
+            p.hint-text {
+                span.hint-gaps aria-hidden="true" {
+                    @for _ in 0..n.min(12) { i {} }
+                }
+                (format::count_words(num::usize_i64(n), "part"))
+            }
+        }
+    }
+}
+
 /// A cloze: the front (with the items you already know while
 /// relearning), then the whole back with every item as a row to tap when
 /// you remembered it, and one Done. It is all one form, so it also works
@@ -610,6 +628,9 @@ pub(crate) fn cloze_study(
             div.card-area {
                 (state_tag(card.card_state()))
                 section.face.front { (face(&card.front, card.front_image.as_deref())) }
+                @if known.is_empty() && !revealed {
+                    (blanks_hint(n_asked))
+                }
                 @if !known.is_empty() && marked_fits(card, items) {
                     @if !revealed {
                         div.skeleton { (marked_skeleton(&card.back, &asked)) }
@@ -1028,5 +1049,15 @@ mod tests {
         assert!(html.contains("<h2>One</h2>"), "{html}");
         // An inline mark stays in its sentence.
         assert!(html.contains(r#"<p>Both <label class="seg""#), "{html}");
+    }
+
+    #[test]
+    fn the_hint_counts_the_parts_in_words() {
+        let html = blanks_hint(3).into_string();
+        assert!(html.starts_with(r#"<details class="hint">"#), "{html}");
+        assert!(html.contains(r#"<summary data-key="h">Hint</summary>"#));
+        assert_eq!(html.matches("<i></i>").count(), 3);
+        assert!(html.contains("three parts"));
+        assert!(blanks_hint(1).into_string().contains("one part<"));
     }
 }

@@ -476,6 +476,29 @@
       background: color-mix(in oklab, var(--faint) 18%, var(--bg));
     }
   }
+  /* A cloze's hint: closed, one faint word under the question; open, a
+     short gap per part (as the skeleton draws them) and the count. */
+  details.hint {
+    margin-top: 1.25rem;
+    font-size: .8125rem;
+    color: var(--faint);
+    & summary {
+      display: inline-flex;
+      align-items: center;
+      min-height: 2rem;
+      color: inherit;
+      list-style: none;
+      cursor: pointer;
+      &::-webkit-details-marker { display: none; }
+      &:hover { color: var(--ink); }
+      &:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+    }
+    &[open] summary { display: none; }
+    & .hint-text { display: flex; align-items: center; gap: .6rem; min-height: 2rem; margin: 0; color: var(--muted); }
+    & .hint-gaps { display: inline-flex; gap: .3rem; }
+    & .hint-gaps i { width: 1.5rem; height: .5rem; border-radius: .25rem; background: color-mix(in oklab, var(--faint) 30%, var(--bg)); }
+  }
+  .study.revealed details.hint { display: none; }
   .skeleton { margin-top: 1.5rem; font-size: 1.25rem; color: color-mix(in oklab, var(--ink) 86%, var(--bg)); }
   .study.revealed .skeleton { display: none; }
 

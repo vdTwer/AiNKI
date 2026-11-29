@@ -676,7 +676,7 @@
     // Enter and space on a focused link or button do what it says.
     if ((e.key === ' ' || e.key === 'Enter') && (tag === 'A' || tag === 'BUTTON') && !e.target.matches('.reveal a.show')) return;
     var k = e.key === 'Enter' ? 'enter' : e.key.toLowerCase();
-    if (!/^([ 1-9su+]|enter)$/.test(k)) return;
+    if (!/^([ 1-9suh+]|enter)$/.test(k)) return;
     var visible = function (sel) {
       var els = document.querySelectorAll('main ' + sel);
       for (var i = 0; i < els.length; i++) if (!els[i].closest('[hidden]')) return els[i];

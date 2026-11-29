@@ -677,7 +677,13 @@ fn key_sheet() -> Markup {
                 ("Enter", "Check a typed answer"),
             ],
         ),
-        ("Clozes", &[("1 – 9", "Mark a part as remembered")]),
+        (
+            "Clozes",
+            &[
+                ("H", "Show how many parts are asked"),
+                ("1 – 9", "Mark a part as remembered"),
+            ],
+        ),
         (
             "Anywhere",
             &[
