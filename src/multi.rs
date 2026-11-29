@@ -132,6 +132,68 @@ pub fn items(back: &str, how: Split) -> Option<Vec<String>> {
     })
 }
 
+/// The back with the items of `how` marked `{{like this}}`, so it asks
+/// the same items as a cloze: the way older multicards were split, written
+/// out. Each item is marked where it stands; should that not ask the same
+/// items again, the back is written anew, its texts as paragraphs and every
+/// item a marked block. `None` when the back doesn't split this way.
+pub fn mark(back: &str, how: Split) -> Option<String> {
+    let src = markdown::tidy(back);
+    let want: Vec<String> = items(&src, how)?.iter().map(|t| key(t)).collect();
+    let asks_the_same = |b: &str| {
+        items(b, Split::Marked).is_some_and(|got| {
+            got.iter().map(|t| key(t)).collect::<Vec<_>>() == want
+        })
+    };
+    if how == Split::Marked {
+        return Some(src);
+    }
+    let spans: Vec<Range<usize>> = match how {
+        Split::List => list_items(&src)
+            .into_iter()
+            .map(|(r, _)| item_body(&src, r))
+            .collect(),
+        Split::Sections => sections(&src),
+        Split::Parts => parts(&src),
+        Split::Marked => vec![],
+    }
+    .into_iter()
+    .map(|(r, text)| {
+        let lead = src[r.start..].len() - src[r.start..].trim_start().len();
+        let start = r.start + lead;
+        start..start + text.len()
+    })
+    .collect();
+    let mut out = src.clone();
+    for r in spans.iter().rev() {
+        out.insert_str(r.end, "}}");
+        out.insert_str(r.start, "{{");
+    }
+    if asks_the_same(&out) {
+        return Some(out);
+    }
+    let anew = split(&src, how)?
+        .into_iter()
+        .map(|p| match p {
+            Piece::Text(t) => t,
+            Piece::Item(t) => format!("{{{{{t}}}}}"),
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    asks_the_same(&anew).then_some(anew)
+}
+
+/// A list item's own text in the source, without its marker: its range,
+/// and the text as written there (trimmed, lines keeping their indent).
+fn item_body(src: &str, range: Range<usize>) -> (Range<usize>, String) {
+    let raw = &src[range.clone()];
+    let digits = raw.bytes().take_while(u8::is_ascii_digit).count();
+    let marker = if digits > 0 { digits + 1 } else { 1 };
+    let start = range.start + marker.min(raw.len());
+    let body = src[start..range.end].trim();
+    (start..range.end, body.to_string())
+}
+
 /// The splits this back allows.
 pub fn splits(back: &str) -> Vec<Split> {
     Split::ALL.into_iter().filter(|&k| split(back, k).is_some()).collect()
@@ -1029,6 +1091,59 @@ mod tests {
         assert_eq!(texts("{{a}}{{b}}", Split::Marked), ["a", "b"]);
         // Marked comes first: it is what you meant when you marked words.
         assert_eq!(splits("- {{a}}\n- {{b}}"), [Split::Marked, Split::List]);
+    }
+
+    /// Kolja's own list cards, as they are.
+    const LISTS: [&str; 6] = [
+        "- To perform the tricks of a juggler; \n- to handle or deal with usually several things at one time",
+        "- Key terms in textbooks. \n- Headings\n\n*Not* for emphasis in running text.",
+        "Tell stories: \n- ballad, \n- epic. \n\nExpress feelings: \n- sonnet, \n- ode.",
+        "1. the **duration** of an activity: *I've been learning.*\n2. a repeated effort\n3. an activity that **may not be finished**: *Who's been drinking?*\n  Compare: *Who's drunk?* (it's all gone)\n\nCommon with *wait, rain, work*",
+        "1. Activities happening *now*.\n1. Mild surprise or irritation.\n1. Conversational simple future",
+        "Verbs that convey:\n1. Cognition \"Verbs of the mind\"\n2. Relation\n3. A use of the senses\n\n*Static verbs* don't usually take the progressive.",
+    ];
+
+    fn keys(back: &str, how: Split) -> Vec<String> {
+        texts(back, how).iter().map(|t| key(t)).collect()
+    }
+
+    #[test]
+    fn lists_become_marked_items() {
+        assert_eq!(
+            mark("- a\n- b c\n\nAfter.", Split::List).unwrap(),
+            "- {{a}}\n- {{b c}}\n\nAfter."
+        );
+        assert_eq!(
+            mark("1. a\n2. b\n   - sub", Split::List).unwrap(),
+            "1. {{a}}\n2. {{b\n   - sub}}"
+        );
+        for back in LISTS {
+            let marked = mark(back, Split::List).unwrap();
+            assert_eq!(keys(&marked, Split::Marked), keys(back, Split::List));
+            // The words around the items stay as they were.
+            assert_eq!(marked.replace("{{", "").replace("}}", ""), back.trim());
+        }
+        // A loose list's items hold paragraphs.
+        let loose = "- a\n\n  more a\n\n- b";
+        assert_eq!(
+            keys(&mark(loose, Split::List).unwrap(), Split::Marked),
+            keys(loose, Split::List)
+        );
+    }
+
+    #[test]
+    fn sections_and_parts_become_marked_blocks() {
+        let back = "Intro\n\n## One\n\nfirst\n\n## Two\nsecond";
+        assert_eq!(
+            mark(back, Split::Sections).unwrap(),
+            "Intro\n\n{{## One\n\nfirst}}\n\n{{## Two\nsecond}}"
+        );
+        let back = "first\n\n---\n\nsecond\n\nmore";
+        assert_eq!(
+            mark(back, Split::Parts).unwrap(),
+            "{{first}}\n\n---\n\n{{second\n\nmore}}"
+        );
+        assert_eq!(mark("just text", Split::List), None);
     }
 
     #[test]
