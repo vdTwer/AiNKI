@@ -10,8 +10,8 @@ Ready to try it? Jump to the [installation instructions](#installation).
 
 ### Cards and decks
 
-- Cards are a front and a back. Each side is Markdown plus one optional image, with no note types, templates or cloze syntax to learn.
-- Multicards turn a back with several things to recall into separate items: the items of its lists, its sections under headings, or its parts between `---` lines. After the reveal you tap what you remembered, every item gets its own schedule, and the next round asks only for what you missed.
+- Cards are a front and a back. Each side is Markdown plus one optional image, with no note types or templates to learn.
+- Clozes turn a back with several things to recall into separate parts: mark each one `{{like this}}` (or select it and press Ctrl M), whether a few words in a sentence, a list item, or a whole paragraph or section. After the reveal you tap what you remembered, every part gets its own schedule, and the next round asks only for what you missed.
 - Decks can be paused, which rests all their cards until you resume, or archived, which also takes them off Home, Stats and the coach. Cards you suspended by hand stay suspended when a deck comes back.
 - Two or more decks merge into a new one. You choose whether the cards keep their review progress and whether the old decks go.
 - Decks can be shared by handle (`name#1234`). The other person gets their own copy with fresh progress.
@@ -225,7 +225,7 @@ A small JSON API for scripts. It only creates and reads; there is no edit or del
 | `POST` | `/api/v1/decks` | `{ "name", "description"?, "preset_id"? }` |
 | `GET` | `/api/v1/decks/{id}` | |
 | `GET` | `/api/v1/decks/{id}/cards` | `?query=&state=&limit=&offset=` |
-| `POST` | `/api/v1/decks/{id}/cards` | `{ "front", "back"?, "multi"?, "front_image_id"?, "back_image_id"? }` (`multi`: `marked`, `list`, `sections` or `parts`) |
+| `POST` | `/api/v1/decks/{id}/cards` | `{ "front", "back"?, "front_image_id"?, "back_image_id"? }` (a back that marks parts `{{like this}}` makes a cloze; the older `"multi": "list"`, `"sections"` or `"parts"` still works and marks those for you) |
 | `GET` | `/api/v1/cards/{id}` | |
 | `POST` | `/api/v1/images` | the image file itself (PNG, JPEG, GIF or WebP, up to 15 MB); answers `{ "image_id", "width", "height" }` |
 

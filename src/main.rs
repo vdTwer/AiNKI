@@ -14,6 +14,7 @@ mod advice;
 mod api;
 mod auth;
 mod breaks;
+mod cloze;
 mod coach;
 mod error;
 mod format;
@@ -25,7 +26,6 @@ mod markdown;
 mod mcp;
 mod media;
 mod merge;
-mod multi;
 mod num;
 mod oauth;
 mod outlook;
@@ -233,7 +233,7 @@ pub(crate) async fn migrate(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
         migrations: all
             .migrations
             .iter()
-            .filter(|m| m.version <= multi::BEFORE_CLOZES)
+            .filter(|m| m.version <= cloze::BEFORE_CLOZES)
             .cloned()
             .collect(),
         // A database already past clozes has applied what this one lacks.
@@ -241,7 +241,7 @@ pub(crate) async fn migrate(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
         ..sqlx::migrate!("./migrations")
     };
     before.run(pool).await?;
-    multi::write_multicards_as_clozes(pool).await?;
+    cloze::write_multicards_as_clozes(pool).await?;
     all.run(pool).await?;
     Ok(())
 }

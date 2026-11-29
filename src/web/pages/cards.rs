@@ -163,7 +163,7 @@ pub(crate) async fn write_hints(
     back: &str,
     except: Option<i64>,
 ) -> Result<Vec<WriteHint>, AppError> {
-    let cloze = multi::split(back, Split::Marked).is_some();
+    let cloze = cloze::split(back, Split::Marked).is_some();
     let mut out: Vec<WriteHint> = coach::write_hints(back, cloze)
         .into_iter()
         .map(|text| WriteHint { text, href: None })
@@ -529,7 +529,7 @@ fn typed_edit_form(
 
 fn card_schedule(
     card: &Card,
-    items: &[crate::multi::CardItem],
+    items: &[crate::cloze::CardItem],
     decay: f32,
     clock: &scheduler::Clock,
 ) -> Markup {
@@ -548,7 +548,7 @@ fn card_schedule(
             ol.item-recall {
                 @for i in items {
                     li {
-                        span.text { (multi::title(&i.text)) }
+                        span.text { (cloze::title(&i.text)) }
                         span.chance {
                             @match scheduler::retrievability(&i.sched(), decay, clock) {
                                 Some(r) => (format::percent(Some(f64::from(r)))),
@@ -720,7 +720,7 @@ pub(crate) async fn card_action(
                 }
                 "learn-items" => {
                     let card = app.card(&access, id).await?;
-                    let back = multi::as_cloze(&card.back, Split::List)?;
+                    let back = cloze::as_cloze(&card.back, Split::List)?;
                     app.update_card(&access, id, CardInput { back: Some(back), ..Default::default() }).await?;
                     "Now a cloze: each list item is marked, you mark what you remembered, and each keeps its own schedule."
                 }
@@ -740,7 +740,7 @@ pub(crate) async fn card_action(
 
 /// The card being written as it will look when studied.
 pub(crate) fn card_preview(front: &str, back: &str) -> Markup {
-    let cloze = multi::split(back, Split::Marked).is_some();
+    let cloze = cloze::split(back, Split::Marked).is_some();
     html! {
         section.face.front { (face(front, None)) }
         hr.divider;
@@ -763,7 +763,7 @@ pub(crate) struct PreviewForm {
 }
 
 /// For the card form while you write: how the card will look, and which
-/// ways the back can be learned item by item.
+/// coach's hints.
 pub(crate) async fn card_preview_json(
     State(app): State<AppState>,
     user: WebUser,

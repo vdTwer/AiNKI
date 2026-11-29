@@ -9,9 +9,9 @@ use crate::web::*;
 /// Whether the back offers a split into cards: at least two items, marked
 /// or listed.
 pub(crate) fn splittable(card: &Card) -> bool {
-    multi::splits(&card.back)
+    cloze::splits(&card.back)
         .into_iter()
-        .any(|how| multi::items(&card.back, how).is_some_and(|i| i.len() >= 2))
+        .any(|how| cloze::items(&card.back, how).is_some_and(|i| i.len() >= 2))
 }
 
 /// What the coach noticed about a card, each with what can be done. The
@@ -106,12 +106,12 @@ pub(crate) async fn attention_page(
 /// original front. Without items, the card itself and an empty one.
 pub(crate) fn split_drafts(
     card: &Card,
-    items: &[multi::CardItem],
+    items: &[cloze::CardItem],
 ) -> Vec<(String, String)> {
     let texts: Vec<String> = if items.is_empty() {
-        multi::splits(&card.back)
+        cloze::splits(&card.back)
             .into_iter()
-            .filter_map(|how| multi::items(&card.back, how))
+            .filter_map(|how| cloze::items(&card.back, how))
             .find(|i| i.len() >= 2)
             .unwrap_or_default()
     } else {

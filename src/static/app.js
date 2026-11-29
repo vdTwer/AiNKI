@@ -684,7 +684,7 @@
     };
     var key = function (c) { return visible('[data-key="' + c + '"]'); };
     // Enter is Again (or Continue after a timeout) once the answer shows,
-    // and like space before that and on a multicard's Done.
+    // and like space before that and on a cloze's Done.
     var el = k === 'enter' ? visible('button.again') || key(' ')
       : key(k) || (k === ' ' ? key('3') : null);
     if (!el && !/^([ 1-9]|enter)$/.test(k)) return;

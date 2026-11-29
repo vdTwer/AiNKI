@@ -292,7 +292,7 @@ impl App {
     ///
     /// - `Forbidden` if the token may not submit reviews.
     /// - `NotFound` if the card isn't the user's or lies outside the token's decks.
-    /// - `BadRequest` if the card is no multicard.
+    /// - `BadRequest` if the card is no cloze.
     /// - `Conflict` if the card was answered since it was shown.
     /// - `Internal` if the database fails or the FSRS parameters are broken.
     pub async fn answer_list(

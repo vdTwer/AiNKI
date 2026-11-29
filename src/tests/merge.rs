@@ -176,7 +176,7 @@ async fn keeping_progress_copies_the_schedule_of_cards_and_items() {
     };
     assert_eq!(sched(copy), sched(&original));
     let items = app.card_items(copy).await.unwrap();
-    let item_sched = |i: &crate::multi::CardItem| {
+    let item_sched = |i: &crate::cloze::CardItem| {
         (
             i.position,
             i.text.clone(),

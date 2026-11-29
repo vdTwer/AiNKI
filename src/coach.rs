@@ -15,8 +15,8 @@ use sqlx::types::Json;
 use crate::{
     App,
     auth::Access,
+    cloze::{self, Split},
     error::{AppError, Result},
-    multi::{self, Split},
     now, num,
     scheduler::CardState,
     service::{CARD_JSON, Card, id_list},
@@ -91,7 +91,7 @@ pub struct Flag {
     pub kind: Kind,
     /// What was noticed, in a sentence.
     pub reason: String,
-    /// For a leech on a multicard: the item (from 0) that keeps slipping.
+    /// For a leech on a cloze: the part (from 0) that keeps slipping.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub item: Option<usize>,
     /// For a duplicate: the other card.
@@ -153,7 +153,7 @@ fn near_duplicate(a: &str, b: &str) -> bool {
 
 /// How many list items the back has (0 when it has no list of two or more).
 pub fn list_items(back: &str) -> usize {
-    multi::items(back, Split::List).map_or(0, |i| i.len())
+    cloze::items(back, Split::List).map_or(0, |i| i.len())
 }
 
 fn is_leech(lapses: i64, stability: Option<f64>, state: CardState) -> bool {
@@ -171,8 +171,8 @@ fn back_again(kind: Kind, dismissed_at: Option<i64>, lapses: i64) -> bool {
     }
 }
 
-/// The leech flag of a plain card, or of a multicard's weakest item.
-fn leech_flag(card: &Card, items: &[multi::CardItem]) -> Option<Flag> {
+/// The leech flag of a plain card, or of a cloze's weakest part.
+fn leech_flag(card: &Card, items: &[cloze::CardItem]) -> Option<Flag> {
     if card.cloze {
         let (n, item) = items
             .iter()
@@ -182,9 +182,9 @@ fn leech_flag(card: &Card, items: &[multi::CardItem]) -> Option<Flag> {
         return Some(Flag {
             kind: Kind::Leech,
             reason: format!(
-                "Item {} (\"{}\") was forgotten {} times and still doesn't stay.",
+                "Part {} (\"{}\") was forgotten {} times and still doesn't stay.",
                 n + 1,
-                short(multi::title(&item.text), 40),
+                short(cloze::title(&item.text), 40),
                 item.lapses
             ),
             item: Some(n),
@@ -652,7 +652,7 @@ fn duplicate_flag(other: i64) -> Flag {
 }
 
 /// The lapse count a flag is judged by: the flagged item's, or the card's.
-fn lapses_for(card: &Card, items: &[multi::CardItem], flag: &Flag) -> i64 {
+fn lapses_for(card: &Card, items: &[cloze::CardItem], flag: &Flag) -> i64 {
     match flag.item.and_then(|n| items.get(n)) {
         Some(i) => i.lapses,
         None => card.lapses,

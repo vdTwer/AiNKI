@@ -289,7 +289,7 @@ impl App {
 
     /// Today's answers on the website (the last twelve hours), oldest first,
     /// each with its card's usual front time from the last `RECOVERY_DAYS`.
-    /// Multicards and timed-out answers count as work but measure nothing:
+    /// Clozes and timed-out answers count as work but measure nothing:
     /// their times mean something else.
     async fn break_steps(&self, access: &Access) -> Result<Vec<breaks::Step>> {
         #[derive(sqlx::FromRow)]

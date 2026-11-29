@@ -423,7 +423,8 @@
   .pause-cover { text-align: center; }
   .timeout-note { color: var(--muted); }
 
-  /* Multicards: tick what you remembered. */
+  /* A cloze's parts as rows (a back that no longer marks them): tick
+     what you remembered. */
   ol.list-items {
     list-style: none;
     padding: 0;
@@ -435,7 +436,7 @@
     & label.item:has(input:checked) .text { text-decoration: line-through; }
   }
 
-  /* Marked multicards: the back as written, each marked part a word to
+  /* Clozes: the back as written, each marked part a word to
      tap when you remembered it. */
   .marked {
     line-height: 1.75;

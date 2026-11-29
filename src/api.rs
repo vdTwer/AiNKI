@@ -19,8 +19,8 @@ use serde_json::{Value, json};
 use crate::{
     AppState,
     auth::Access,
+    cloze::Split,
     error::AppError,
-    multi::Split,
     service::{CardFilter, NewCard},
 };
 
@@ -185,7 +185,7 @@ async fn create_card(
     Json(c): Json<NewCardBody>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let back = match c.multi {
-        Some(how) => crate::multi::as_cloze(&c.back, how)?,
+        Some(how) => crate::cloze::as_cloze(&c.back, how)?,
         None => c.back,
     };
     let new = NewCard {

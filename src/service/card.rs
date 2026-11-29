@@ -34,7 +34,7 @@ pub struct Card {
     pub created_at: i64,
     pub updated_at: i64,
     /// Its back marks parts to recall, `{{like this}}`, each with its own
-    /// memory (see `multi`). Kept by the server, never set directly.
+    /// memory (see `cloze`). Kept by the server, never set directly.
     #[serde(deserialize_with = "stored_bool")]
     pub cloze: bool,
     /// The brought card type it was written with, see `types`; `None` for
@@ -495,7 +495,7 @@ impl App {
             .collect())
     }
 
-    /// A card as JSON with its scheduling state; multicards carry their
+    /// A card as JSON with its scheduling state; clozes carry their
     /// items, and on a study turn (`studying`) which of them are asked.
     ///
     /// # Errors
@@ -515,11 +515,11 @@ impl App {
         if card.cloze {
             let items = self.card_items(card).await?;
             let asked =
-                studying.then(|| crate::multi::asked(card, &items, clock.now));
+                studying.then(|| crate::cloze::asked(card, &items, clock.now));
             if let Some(o) = v.as_object_mut() {
                 o.insert(
                     "items".into(),
-                    json!(crate::multi::items_json(
+                    json!(crate::cloze::items_json(
                         &items,
                         asked.as_deref(),
                         &clock,

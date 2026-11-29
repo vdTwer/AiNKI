@@ -28,7 +28,7 @@ use crate::{
 };
 
 /// Raised whenever splitting changes, so stored items are matched to the
-/// backs again on the next start (see [`App::resplit_multicards`]).
+/// backs again on the next start (see [`App::resync_clozes`]).
 const SPLIT_VERSION: i64 = 2;
 
 /// How a back is split into items: the parts it marks, or how multicards
@@ -78,7 +78,7 @@ impl Split {
     }
 }
 
-/// A piece of a multicard's back, in order: text shown as it is, or an
+/// A piece of a cloze's back, in order: text shown as it is, or an
 /// item to recall. Both are Markdown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Piece {
@@ -572,7 +572,7 @@ impl App {
     ) -> Result<AnswerResult> {
         let mut items = self.card_items(card).await?;
         if items.is_empty() {
-            return Err(AppError::bad("this multicard has no items"));
+            return Err(AppError::bad("this cloze has no parts"));
         }
         let clock = access.user.clock();
         let asked = asked(card, &items, clock.now);

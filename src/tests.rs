@@ -149,7 +149,7 @@ async fn clozes_remember_each_part() {
         items.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(),
         ["Cultural body", "Always escapes", "Category crisis"]
     );
-    assert_eq!(crate::multi::asked(&card, &items, now()), [true, true, true]);
+    assert_eq!(crate::cloze::asked(&card, &items, now()), [true, true, true]);
 
     // 1 of 3: the second and third were missed.
     let r =
@@ -160,7 +160,7 @@ async fn clozes_remember_each_part() {
     assert!(items.iter().all(|i| i.reps == 1));
     assert!(items[1].due < items[0].due);
     // Next time only the missed ones are asked; the other shows as known.
-    let asked = crate::multi::asked(&card, &items, now());
+    let asked = crate::cloze::asked(&card, &items, now());
     assert_eq!(asked, [false, true, true]);
     assert!(
         app.answer_list(&a, card.id, vec![0], None, Some(card.reps))
@@ -208,7 +208,7 @@ async fn clozes_remember_each_part() {
             &a,
             card.id,
             CardInput {
-                back: Some(crate::multi::unmark(&edited)),
+                back: Some(crate::cloze::unmark(&edited)),
                 ..Default::default()
             },
         )
@@ -284,7 +284,7 @@ async fn a_studied_card_turned_into_a_cloze_keeps_its_memory() {
             .all(|i| i.stability == card.stability && i.due == card.due)
     );
     // A cloze in review asks for every part.
-    assert_eq!(crate::multi::asked(&cloze, &items, now()), [true, true]);
+    assert_eq!(crate::cloze::asked(&cloze, &items, now()), [true, true]);
 }
 
 #[tokio::test]

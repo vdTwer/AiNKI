@@ -34,7 +34,7 @@ impl Shown {
 
 /// What a card's study page adds around the card itself.
 pub(crate) struct StudyExtras {
-    /// The plain "Show answer" link, inside a multicard's form; empty when
+    /// The plain "Show answer" link, inside a cloze's form; empty when
     /// the reveal is a form of its own (typed answers, the sure check).
     pub(crate) reveal_inside: Markup,
     pub(crate) sure_field: Markup,
@@ -220,14 +220,14 @@ pub(crate) async fn study_card(
             echo,
             timed_out,
         };
-        let multi = multi_study(
+        let cloze = cloze_study(
             card,
             &app.card_items(card).await?,
             q_deck,
             shown,
             &extras,
         );
-        html! { (multi) (timer) @if reveal_form { (reveal) } (timeout) (foot) }
+        html! { (cloze) (timer) @if reveal_form { (reveal) } (timeout) (foot) }
     } else if let Some(b) = &brought {
         // What the learner did in the frame goes with the rating.
         let fields = html! { (sure_field) input.response-field type="hidden" name="response"; };
@@ -421,10 +421,10 @@ pub(crate) fn item_md(text: &str) -> Markup {
     PreEscaped(inner.unwrap_or(t).to_string())
 }
 
-/// A multicard's back as it is studied: everything on it in order, every
-/// item a row. Asked items are rows to tap when you remembered them (when
+/// A cloze's parts as rows, for a back that no longer marks its stored
+/// items: everything in order, every item a row. Asked items are rows to tap when you remembered them (when
 /// `tap`; the editor's preview only shows them), the others show as known.
-pub(crate) fn multi_back(
+pub(crate) fn parts_as_rows(
     pieces: &[Piece],
     asked: &[bool],
     tap: bool,
@@ -487,7 +487,7 @@ fn marked_with(
     segment: impl Fn(usize, &str, bool) -> Markup,
 ) -> Markup {
     let src = markdown::tidy(back);
-    let marks = multi::marks(&src);
+    let marks = cloze::marks(&src);
     let hole = |n: usize| format!("\u{E000}{n}\u{E001}");
     let mut text = String::with_capacity(src.len());
     let mut at = 0;
@@ -558,17 +558,17 @@ pub(crate) fn marked_skeleton(back: &str, asked: &[bool]) -> Markup {
 
 /// The back still marks exactly the stored items (it always does after a
 /// save).
-fn marked_fits(card: &Card, items: &[multi::CardItem]) -> bool {
-    multi::items(&card.back, Split::Marked)
+fn marked_fits(card: &Card, items: &[cloze::CardItem]) -> bool {
+    cloze::items(&card.back, Split::Marked)
         .is_some_and(|i| i.len() == items.len())
 }
 
 /// A cloze's back for its stored items: marked parts in place when the
 /// back still marks exactly those, else the items alone as rows (see
-/// [`multi_back`]).
-pub(crate) fn multi_answer(
+/// [`parts_as_rows`]).
+pub(crate) fn cloze_answer(
     card: &Card,
-    items: &[multi::CardItem],
+    items: &[cloze::CardItem],
     asked: &[bool],
     tap: bool,
 ) -> Markup {
@@ -577,24 +577,24 @@ pub(crate) fn multi_answer(
     }
     let pieces: Vec<Piece> =
         items.iter().map(|i| Piece::Item(i.text.clone())).collect();
-    multi_back(&pieces, asked, tap)
+    parts_as_rows(&pieces, asked, tap)
 }
 
-/// A multicard: the front (with the items you already know while
+/// A cloze: the front (with the items you already know while
 /// relearning), then the whole back with every item as a row to tap when
 /// you remembered it, and one Done. It is all one form, so it also works
 /// without JavaScript.
-pub(crate) fn multi_study(
+pub(crate) fn cloze_study(
     card: &Card,
-    items: &[multi::CardItem],
+    items: &[cloze::CardItem],
     q_deck: Option<i64>,
     shown: &Shown,
     extras: &StudyExtras,
 ) -> Markup {
     let revealed = shown.revealed;
-    let asked = multi::asked(card, items, now());
+    let asked = cloze::asked(card, items, now());
     let n_asked = asked.iter().filter(|a| **a).count();
-    let known: Vec<&multi::CardItem> = items
+    let known: Vec<&cloze::CardItem> = items
         .iter()
         .zip(&asked)
         .filter(|(_, a)| !**a)
@@ -617,7 +617,7 @@ pub(crate) fn multi_study(
                 } @else if !known.is_empty() {
                     div.list-known {
                         p.known-label { "You know" }
-                        ul { @for i in &known { li { (item_md(multi::title(&i.text))) } } }
+                        ul { @for i in &known { li { (item_md(cloze::title(&i.text))) } } }
                         p.more { "and " (n_asked) " more?" }
                     }
                 }
@@ -626,7 +626,7 @@ pub(crate) fn multi_study(
                     (extras.echo)
                     @if let Some(img) = &card.back_image { img src=(format!("/media/{img}")) alt=""; }
                     p.list-how { "Tap the ones you remembered." }
-                    (multi_answer(card, items, &asked, true))
+                    (cloze_answer(card, items, &asked, true))
                 }
             }
             (extras.reveal_inside)
@@ -903,7 +903,7 @@ pub(crate) async fn study_answer(
         _ => None,
     };
     let answered = match f.rating {
-        // A timeout misses a multicard's asked items all at once too.
+        // A timeout misses a cloze's asked parts all at once too.
         _ if timed_out => {
             app.answer_card(
                 &access,

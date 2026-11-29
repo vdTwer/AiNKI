@@ -9,7 +9,7 @@ AiNKI is one Rust binary. `src/service/` holds everything a user can do; the web
 - `src/scheduler.rs`: the card lifecycle around FSRS (learning steps, day boundaries, fuzz, exam caps).
 - `src/tuning.rs`: the optimizer, per-preset parameters, the monthly run, workload simulation and calibration.
 - `src/presets.rs`: the built-in presets and why they look the way they do.
-- `src/multi.rs`: multicards, learned item by item.
+- `src/cloze.rs`: clozes, learned part by part (and how older multicards became clozes).
 - `src/study.rs`: quiet hours, breaks, catch-up mode and the sure check.
 - `src/breaks.rs`: when a study break is due, learned from each user's own rhythm.
 - `src/outlook.rs`: the coming week's forecast: how many cards each day will ask for.

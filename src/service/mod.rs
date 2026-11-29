@@ -15,10 +15,9 @@ use sqlx::types::Json;
 use crate::{
     App,
     auth::{Access, Actor},
+    cloze::Missed,
     error::{AppError, Result},
-    markdown,
-    multi::Missed,
-    now, num, presets,
+    markdown, now, num, presets,
     scheduler::{self, CardSched, CardState, Clock, Rating, SchedConfig},
 };
 

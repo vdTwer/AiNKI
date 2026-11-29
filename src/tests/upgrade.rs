@@ -541,7 +541,7 @@ async fn every_multicard_becomes_a_cloze_and_keeps_its_items() {
         migrations: Cow::Owned(
             all.migrations
                 .iter()
-                .filter(|m| m.version <= crate::multi::BEFORE_CLOZES)
+                .filter(|m| m.version <= crate::cloze::BEFORE_CLOZES)
                 .cloned()
                 .collect(),
         ),
