@@ -1,6 +1,7 @@
 # Deploys main to production over SSH on every push (or by hand from the
-# Actions tab). The testing branch is not deployed: it is pulled and run on
-# local machines.
+# Actions tab). It runs no tests itself: main only takes pull requests whose
+# checks in test.yml all passed (ruleset "Checks pass"). The testing branch
+# is not deployed: it is pulled and run on local machines.
 #
 # Settings > Environments > production holds where and how to deploy:
 #   secrets:   SSH_HOST, SSH_USER, SSH_PRIVATE_KEY, SSH_KNOWN_HOSTS
@@ -46,18 +47,20 @@ jobs:
           SSH_PORT: ${{ vars.SSH_PORT || '22' }}
           DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
           BRANCH: main
+          # The pushed commit, not whatever main points to by now.
+          COMMIT: ${{ github.sha }}
         run: |
           test -n "$DEPLOY_PATH" || { echo "::error::DEPLOY_PATH is not set for this environment"; exit 1; }
           ssh -i ~/.ssh/deploy_key -p "$SSH_PORT" \
               -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
               "$SSH_USER@$SSH_HOST" \
-              "bash -s -- $(printf '%q %q' "$DEPLOY_PATH" "$BRANCH")" <<'SCRIPT'
+              "bash -s -- $(printf '%q %q %q' "$DEPLOY_PATH" "$BRANCH" "$COMMIT")" <<'SCRIPT'
           set -euo pipefail
           cd "${1/#\~/$HOME}"
           git fetch --prune origin "$2"
           git checkout "$2"
           # Fails instead of overwriting if the server copy has local commits.
-          git merge --ff-only "origin/$2"
+          git merge --ff-only "$3"
           echo "Deploying $(git log -1 --format='%h %s')"
           # Build first: if it fails, the running container stays up.
           AINKI_BUILD="$(git log -1 --format='%h, %cd' --date=format:'%Y-%m-%d %H:%M')" docker compose build
