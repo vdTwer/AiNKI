@@ -1,4 +1,7 @@
-# Runs every test on pushes and pull requests. It never deploys.
+# Runs every test on pull requests (and by hand from the Actions tab). It
+# never deploys. Every job is a required check on main (ruleset "Checks
+# pass"), so a pull request merges only once all of them pass; main itself is
+# not tested again, and deploy.yml ships it as soon as it lands.
 #
 #   lint     rustfmt and clippy; any warning fails
 #   rust     cargo test (unit, HTTP, MCP, Anki import, migration checks)
@@ -9,8 +12,6 @@
 name: Test
 
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
 
