@@ -96,7 +96,7 @@ pub(crate) fn add_head(current: &str, title: &str, notice: Markup) -> Markup {
             }
         }
         (notice)
-        h1 { (title) }
+        h1.sr-only[current == "card"] { (title) }
     }
 }
 
@@ -116,7 +116,7 @@ pub(crate) fn face_field(
     html! {
         div.face-edit data-face=(side) {
             label.face-label for=(side) { (title) }
-            textarea id=(side) name=(side) rows="3" placeholder=(placeholder) autofocus[autofocus] { (text) }
+            textarea id=(side) name=(side) rows=(if side == "front" { "1" } else { "3" }) placeholder=(placeholder) autofocus[autofocus] { (text) }
             @if let Some(img) = image {
                 div.face-image.current {
                     img.thumb src=(format!("/media/{img}")) alt=(format!("{title} image"));
@@ -127,11 +127,11 @@ pub(crate) fn face_field(
                 img alt="";
                 button.link type="button" data-clear-image { "Remove" }
             }
-            label.file.attach {
-
-                span.attach-text { @if image.is_some() { "Replace image" } @else { "Add image" } }
-                " " span.muted.optional { "(optional)" }
-                input type="file" name=(format!("{side}_image")) accept="image/*";
+            p.face-tools {
+                label.file.attach {
+                    span.attach-text { @if image.is_some() { "Replace image" } @else { "Add image" } }
+                    input type="file" name=(format!("{side}_image")) accept="image/*";
+                }
             }
         }
     }
@@ -203,12 +203,13 @@ pub(crate) fn card_form(
     submit: &str,
     allow_new_deck: bool,
     hints: &[WriteHint],
+    added_today: Option<i64>,
 ) -> Markup {
     let new_selected = allow_new_deck && (decks.is_empty() || c.deck.is_none());
     html! {
         form.card-form method="post" action=(action) enctype="multipart/form-data" data-card=[c.id] {
             div.deck-line {
-                label.deck-pick { span.deck-label { "Deck" }
+                label.deck-pick { span.deck-label { "Into" }
                     span.select {
                         select name="deck" required data-new-deck-select=(NEW_DECK) {
                             @for d in decks { option value=(d.id) selected[!new_selected && Some(d.id) == c.deck] { (deck_plain(&d.name)) } }
@@ -247,13 +248,16 @@ pub(crate) fn card_form(
                 }
             }
             div.sheet.card-preview hidden {}
+            p.face-tools.preview-row {
+                button.link.preview-toggle type="button" hidden { "Preview" }
+                span.faint { "Markdown works. Paste or drop an image." }
+            }
             div.write-hints aria-live="polite" { (hint_lines(hints)) }
-            div.form-foot {
-                p.muted.small {
-                    "Text supports Markdown: **bold**, *italic*, lists, # headings, `code`. Mark parts to learn one by one: {{like this}} (Ctrl M)."
-                    " " button.link.preview-toggle type="button" hidden { "Preview" }
-                }
-                button.btn.primary.wide type="submit" { (submit) span.key.submit-key hidden { "Ctrl ⏎" } }
+            div.form-foot.add-foot {
+                button.btn.primary type="submit" title="Mark parts to learn one by one with {{like this}} (Ctrl M)." { (submit) }
+                span.submit-key hidden { "Ctrl + Enter" }
+                span.grow {}
+                @if let Some(n) = added_today { @if n > 0 { span.added { "Added " (n) " today" } } }
             }
         }
     }
@@ -274,6 +278,7 @@ pub(crate) fn card_new_view(
     c: &CardDraft,
     msg: Option<&str>,
     error: Option<&str>,
+    added_today: i64,
 ) -> Markup {
     layout_in(
         Nav::Add,
@@ -283,7 +288,7 @@ pub(crate) fn card_new_view(
             (add_head("card", "Add card", flash(msg)))
             (type_pick(types, None, c.deck))
             (form_error(error))
-            (card_form("/cards/new", decks, c, "Add card", true, &[]))
+            (card_form("/cards/new", decks, c, "Add card", true, &[], Some(added_today)))
         },
     )
 }
@@ -320,8 +325,17 @@ pub(crate) async fn card_new_page(
         back_image: &None,
         multi: None,
     };
-    Ok(card_new_view(&user.0, &types, &decks, &draft, msg.as_deref(), None)
-        .into_response())
+    let added = app.cards_added_today(&access).await?;
+    Ok(card_new_view(
+        &user.0,
+        &types,
+        &decks,
+        &draft,
+        msg.as_deref(),
+        None,
+        added,
+    )
+    .into_response())
 }
 
 /// A picked image can't be put back into a form; say so with the problem.
@@ -401,6 +415,7 @@ pub(crate) async fn card_create(
                 &draft,
                 None,
                 Some(&msg),
+                app.cards_added_today(&access).await?,
             )))
         }
     }
@@ -515,7 +530,7 @@ pub(crate) async fn card_view(
             @if let Some(t) = &typed {
                 (typed_edit_form(&decks, &card, t, sent, from))
             } @else {
-                (card_form(&format!("/cards/{id}{}", from.query()), &decks, &draft, "Save", false, &hints))
+                (card_form(&format!("/cards/{id}{}", from.query()), &decks, &draft, "Save", false, &hints, None))
             }
             (card_schedule(&card, &items, decay, &clock))
             (card_actions(&card))
@@ -568,22 +583,21 @@ fn card_detail(
                         p.face.front { (t.ty.name) " card" }
                     } @else {
                         div.face.front { (face(&card.front, card.front_image.as_deref())) }
+                        hr;
                         div.face.back { (face(&card.back, card.back_image.as_deref())) }
                     }
                     div.card-links {
-                        a href=(format!("/cards/{id}?edit=1")) { "Edit" }
+                        a.btn.primary href=(format!("/cards/{id}?edit=1")) { "Edit" }
                         form.inline method="post" action=(format!("/cards/{id}/{}", if card.suspended { "unsuspend" } else { "suspend" })) {
                             button.link type="submit" { @if card.suspended { "Unsuspend" } @else { "Suspend" } }
                         }
-                        details.danger {
-                            summary { "Forget or delete…" }
-                            form method="post" action=(format!("/cards/{id}/delete")) {
-                                p.muted.small { "Forgetting makes it a new card again. Deleting removes it and its history." }
-                                div.actions {
-                                    button.btn.danger type="submit" formaction=(format!("/cards/{id}/forget")) { "Forget progress" }
-                                    button.btn.danger type="submit" { "Delete card" }
-                                }
+                        @if card.card_state() != CardState::New {
+                            form.inline method="post" action=(format!("/cards/{id}/forget")) {
+                                button.link type="submit" title="Make it a new card again. Its history stays." { "Forget progress" }
                             }
+                        }
+                        form.inline method="post" action=(format!("/cards/{id}/delete")) {
+                            button.link.danger type="submit" title="Remove the card and its history" { "Delete" }
                         }
                     }
                     (card_history_strip(d.history, &clock))
@@ -595,17 +609,19 @@ fn card_detail(
                         (forgetting_curve(card, last, r, aim, d.decay, &clock))
                     }
                     dl.kv {
-                        dt { "State" } dd { (state_label(card.card_state())) @if card.suspended { ", suspended" } }
-                        @if card.card_state() != CardState::New {
-                            dt { "Next review" } dd { (format::when(&clock, card.due)) }
+                        @if card.suspended {
+                            dt { "State" } dd { "Suspended" }
+                        } @else if card.card_state() == CardState::New {
+                            dt { "State" } dd { "New" }
+                        } @else {
+                            dt { "Next review" } dd.num { (due_short(&clock, card.due)) }
                         }
                         @if let Some(s) = card.stability { dt { "Stability" } dd.num { (format!("{s:.1} d")) } }
                         @if let Some(x) = card.difficulty { dt { "Difficulty" } dd.num { (format!("{x:.1} / 10")) } }
-                        dt { "Reviews" } dd.num { (card.reps) @if card.lapses > 0 { " · " (card.lapses) " missed" } }
+                        @if let Some(t) = average_seconds(d.history) { dt { "Avg. time" } dd.num { (format!("{t:.1} s")) } }
                         @if let (Some(p), Some(deck)) = (d.preset, d.deck) {
-                            dt { "Preset" } dd { a href=(format!("/presets/{}", deck.preset_id)) { (p.name) } }
+                            dt { "Preset" } dd { a.go href=(format!("/presets/{}", deck.preset_id)) { (p.name) } }
                         }
-                        dt { "Added" } dd { (source_label(&card.created_by)) }
                     }
                     @if !d.items.is_empty() {
                         p.kicker { "Items" }
@@ -629,6 +645,24 @@ fn card_detail(
     )
 }
 
+/// "today", "3d", "2.1mo": when a card comes back, short, as on the deck.
+fn due_short(clock: &scheduler::Clock, due: i64) -> String {
+    let days = (clock.date_of(due) - clock.today()).num_days();
+    if days <= 0 { "today".into() } else { format::days(days) }
+}
+
+/// Mean thinking time over the answers that were timed.
+fn average_seconds(history: &[serde_json::Value]) -> Option<f64> {
+    let ms: Vec<i64> = history
+        .iter()
+        .filter_map(|h| h["duration_ms"].as_i64())
+        .filter(|&m| m > 0)
+        .collect();
+    (!ms.is_empty()).then(|| {
+        num::i64_f64(ms.iter().sum::<i64>()) / num::usize_f64(ms.len()) / 1000.0
+    })
+}
+
 /// Every answer as a bar, misses short and blue, with one sentence under
 /// it; the full table folded below.
 fn card_history_strip(
@@ -641,19 +675,37 @@ fn card_history_strip(
         h["rating"] == "again"
             || matches!((h["items_asked"].as_i64(), h["items_recalled"].as_i64()), (Some(a), Some(r)) if r < a)
     };
-    let misses = answers.iter().filter(|h| missed(h)).count();
+    let misses: Vec<i64> = answers
+        .iter()
+        .filter(|h| missed(h))
+        .filter_map(|h| h["timestamp"].as_i64())
+        .collect();
     let first = answers.first().and_then(|h| h["timestamp"].as_i64());
+    let ago = |ts: i64| {
+        let days = (clock.today() - clock.date_of(ts)).num_days();
+        match days {
+            0 => "today".to_string(),
+            1 => "yesterday".to_string(),
+            2..=13 => format!("{days} days ago"),
+            14..=59 => format!("{} weeks ago", count_word(days / 7)),
+            _ => format!("{} months ago", count_word(days / 30)),
+        }
+    };
     html! {
         @if let Some(first) = first {
             p.kicker.history-head { "History" }
-            div.history-bars role="img" aria-label=(format!("{} answers, {} missed", answers.len(), misses)) {
-                @for h in answers.iter().rev().take(40).rev() {
+            div.history-bars role="img" aria-label=(format!("{} reviews: {} right, {} missed", answers.len(), answers.len() - misses.len(), misses.len())) {
+                @for h in answers.iter().rev().take(30).rev() {
                     span.miss[missed(h)] {}
                 }
             }
-            p.muted.small {
-                (count(num::usize_i64(answers.len()), "review")) " since " (format::day(clock, clock.date_of(first)))
-                @match misses { 0 => ", none missed.", 1 => ", one missed.", n => { ", " (n) " missed." } }
+            p.history-words {
+                (count(num::usize_i64(answers.len()), "review")) " since " (clock.date_of(first).format("%-d %b")) ". "
+                @match misses.as_slice() {
+                    [] => "No misses.",
+                    [one] => { "One miss, " (ago(*one)) "." },
+                    [.., last] => { (capitalize(&count_word(num::usize_i64(misses.len())))) " misses, the last " (ago(*last)) "." },
+                }
             }
             details.all-reviews {
                 summary { "Every review" }
@@ -663,8 +715,20 @@ fn card_history_strip(
     }
 }
 
-/// Recall falling from 100% at the last review to now, and on to the next
-/// review, against the preset's aim.
+/// Small counts as words, as people say them: "three".
+pub(crate) fn count_word(n: i64) -> String {
+    const WORDS: [&str; 10] = [
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight",
+        "nine",
+    ];
+    usize::try_from(n)
+        .ok()
+        .and_then(|i| WORDS.get(i))
+        .map_or_else(|| n.to_string(), |w| (*w).to_string())
+}
+
+/// Recall falling from 100% at the last review, through now, and on, against
+/// the preset's aim: 90% sits 14px under the top, 10% a step.
 fn forgetting_curve(
     card: &Card,
     last: i64,
@@ -675,17 +739,15 @@ fn forgetting_curve(
 ) -> Markup {
     const W: f64 = 216.0;
     const H: f64 = 96.0;
+    const BASE: f64 = 80.0;
     let Some(memory) = card.sched().memory() else {
         return html! {};
     };
     let now_days = num::i64_f64((clock.now - last).max(0)) / 86_400.0;
-    let due_days = num::i64_f64((card.due - last).max(0)) / 86_400.0;
-    let span = now_days.max(due_days).max(1.0) * 1.15;
-    // The lowest value shown: a little under the aim or today's recall,
-    // so the fall is visible.
-    let floor = (aim.unwrap_or(0.9).min(f64::from(r_now)) - 0.1).max(0.0);
+    // Now sits at about 70% of the width, the curve runs on past it.
+    let span = (now_days / 0.7).max(1.0);
     let x = |t: f64| t / span * W;
-    let y = |r: f64| ((1.0 - r) / (1.0 - floor)).mul_add(H - 22.0, 6.0);
+    let y = |r: f64| (1.0 - r).mul_add(140.0, 6.0).min(BASE);
     let points: Vec<String> = (0..=48)
         .map(|i| {
             let t = span * f64::from(i) / 48.0;
@@ -699,13 +761,15 @@ fn forgetting_curve(
         .collect();
     let (nx, ny) = (x(now_days), y(f64::from(r_now)));
     html! {
-        svg.curve viewBox=(format!("0 0 {W} {H}")) role="img" aria-label=(format!("Recall fell from 100% at the last review to {} now.", format::percent(Some(f64::from(r_now))))) {
+        svg.curve viewBox=(format!("0 0 {W} {H}")) width=(W) height=(H) role="img" aria-label=(format!("Forgetting curve: recall fell from 100% at the last review to {} now{}.", format::percent(Some(f64::from(r_now))), aim.map_or_else(String::new, |a| format!(", against the {} aim", format::percent(Some(a)))))) {
             @if let Some(a) = aim {
                 line.aim x1="0" x2=(W) y1=(format!("{:.1}", y(a))) y2=(format!("{:.1}", y(a))) {}
-                text.axis x="0" y=(format!("{:.1}", y(a) + 12.0)) { "aim " (format::percent(Some(a))) }
+                // Over the line, or under it when the curve ends above it.
+                @let r_end = f64::from(fsrs::current_retrievability(memory, num::f64_f32(span), decay));
+                text.axis x=(W) y=(format!("{:.1}", if r_end > a { y(a) + 12.0 } else { y(a) - 6.0 })) text-anchor="end" { "aim " (format::percent(Some(a))) }
             }
             polyline.line points=(points.join(" ")) {}
-            line.now x1=(format!("{nx:.1}")) x2=(format!("{nx:.1}")) y1="4" y2=(format!("{:.1}", H - 16.0)) {}
+            line.base x1="0" x2=(W) y1=(BASE) y2=(BASE) {}
             circle.dot cx=(format!("{nx:.1}")) cy=(format!("{ny:.1}")) r="3.5" {}
             text.axis x="0" y=(H - 2.0) { "last review" }
             text.axis.strong x=(format!("{:.1}", nx.clamp(14.0, W - 14.0))) y=(H - 2.0) text-anchor="middle" { "now" }

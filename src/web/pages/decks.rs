@@ -76,24 +76,27 @@ pub(crate) fn deck_sheet(
     selected: Option<i64>,
 ) -> Markup {
     html! {
-        div.sheet.form {
-            label.title { span.face-label { "Name" }
+        div.deck-fields {
+            label { "Name"
                 input type="text" name="name" required autofocus[deck.is_none()] placeholder="e.g. Spanish verbs" value=[deck.map(|d| &d.name)];
             }
-            label.title { span.face-label { "Description " span.muted.optional { "(optional)" } }
-                textarea name="description" rows="2" placeholder="What it's for" { @if let Some(d) = deck { (d.description) } }
+            label { "What is this deck for?"
+                textarea.one-line name="description" rows="1" placeholder="Optional" { @if let Some(d) = deck { (d.description) } }
             }
-            hr.divider;
             @if deck.is_none() {
                 (goal_picker(presets, selected))
+                label { "Exam date"
+                    input type="date" name="exam_date" value="";
+                }
             } @else {
-                label.line { "Preset" span.select { (preset_select(presets, selected)) } }
-                p.hint.muted.small { "How much you want to remember and how many cards a day. " a href="/presets" { "About presets" } }
+                div.pair {
+                    label { "Preset" (preset_select(presets, selected)) }
+                    label { "Exam date"
+                        input type="date" name="exam_date" value=(deck.and_then(|d| d.exam_date).map_or_else(Default::default, |d| d.to_string()));
+                    }
+                }
             }
-            label.line { span { "Exam date " span.muted.optional { "(optional)" } }
-                input type="date" name="exam_date" value=(deck.and_then(|d| d.exam_date).map_or_else(Default::default, |d| d.to_string()));
-            }
-            p.hint.muted.small { "With an exam date, no card in this deck is scheduled after the exam." }
+            p.hint { "With an exam date, reviews bunch up so you peak on the day." }
         }
     }
 }
@@ -392,10 +395,11 @@ pub(crate) async fn deck_page(
         )
         .await?;
     let d = &summary.deck;
-    let (flagged, stats, params) = tokio::try_join!(
+    let (flagged, stats, params, preset) = tokio::try_join!(
         app.attention(&access, Some(id)),
         app.stats(&access, Some(id)),
         app.deck_params(&access, id),
+        app.preset(&access, d.preset_id),
     )?;
     let attention = num::usize_i64(flagged.len());
     let decay = scheduler::decay_for(&params).map_err(AppError::from)?;
@@ -413,8 +417,8 @@ pub(crate) async fn deck_page(
             (flash(msg.as_deref()))
             // On desktops: the deck and its one action on the left, its
             // settings beside it, the rest in a menu.
-            (deck_hero(&user.0, &summary, attention, recall))
-            (deck_cards(&user.0, id, &q, &cards, decay, total, page, &base))
+            (deck_hero(&user.0, &summary, attention, recall, preset.new_per_day))
+            (deck_cards(&user.0, id, &q, &cards, decay, preset.desired_retention, total, page, &base))
         },
     )
     .into_response())
@@ -427,6 +431,7 @@ fn deck_hero(
     summary: &DeckSummary,
     attention: i64,
     recall: Option<f64>,
+    new_a_day: i64,
 ) -> Markup {
     let (d, id) = (&summary.deck, summary.deck.id);
     let parts = deck_parts(&d.name);
@@ -441,8 +446,8 @@ fn deck_hero(
             div.deck-title {
                 h1 { (leaf) }
                 div.deck-menu id="deck-menu" {
-                    a href=(format!("/decks/{id}/edit")) { "Edit" }
-                    a href=(format!("/decks/{id}/edit#share")) { "Share" }
+                    a.quiet href=(format!("/decks/{id}/edit")) { "Edit" }
+                    a.quiet href=(format!("/decks/{id}/edit#share")) { "Share" }
                     @if d.status.is_active() {
                         form.inline method="post" action=(format!("/decks/{id}/pause")) {
                             button.link type="submit" { "Pause" }
@@ -466,17 +471,12 @@ fn deck_hero(
             @if !d.status.is_active() { p.rest-note.muted { (rest_words(d.status)) } }
             dl.deck-facts {
                 div { dt { "Cards" } dd { (format::number(summary.total)) } }
-                div.recall { dt { "Recall" } dd { (format::percent(recall)) } }
+                div.recall { dt { "Recall" } dd { a href=(format!("/stats?deck={id}")) title="This deck's stats" { (format::percent(recall)) } } }
                 div { dt { "Due today" } dd { (format::number(summary.learning_due + summary.review_due)) } }
-                div { dt { "New today" } dd { (format::number(summary.new_today)) } }
+                div { dt { "New a day" } dd { a href=(format!("/presets/{}", d.preset_id)) title=(format!("Set by the preset {}", summary.preset_name)) { (format::number(new_a_day)) } } }
             }
-            p.deck-more.small {
-                a href=(format!("/cards/new?deck={id}")) { "Add card" }
-                a href=(format!("/stats?deck={id}")) { "Stats" }
-                @if attention > 0 {
-                    a href=(format!("/attention?deck={id}")) { (count(attention, "card")) " " (format::agree(attention, "needs", "need")) " a look" }
-                }
-                span.muted { "Preset " a href=(format!("/presets/{}", d.preset_id)) { (summary.preset_name) } }
+            @if attention > 0 {
+                p.deck-look.small { a.go href=(format!("/attention?deck={id}")) { (count(attention, "card")) " " (format::agree(attention, "needs", "need")) " a look" } }
             }
         }
     }
@@ -489,6 +489,7 @@ fn deck_cards(
     q: &DeckQuery,
     cards: &[Card],
     decay: f32,
+    aim: f64,
     total: i64,
     page: i64,
     base: &str,
@@ -500,12 +501,11 @@ fn deck_cards(
     html! {
         div.cards-head {
             form.search method="get" action=(format!("/decks/{id}")) {
-                input type="search" name="q" value=(query) placeholder=(format!("Search {}", count(total, "card"))) aria-label="Search";
+                input type="search" name="q" value=(query) placeholder=(format!("Search {}", count(total, "card"))) aria-label="Search cards";
                 @if !state.is_empty() { input type="hidden" name="state" value=(state); }
-                button.link type="submit" { "Find" }
             }
             nav.filters aria-label="Filter" {
-                @for (v, l) in [("", "All"), ("due", "Due"), ("new", "New"), ("learning", "Learning"), ("suspended", "Suspended")] {
+                @for (v, l) in [("", "All"), ("due", "Due"), ("slipping", "Slipping"), ("new", "New"), ("suspended", "Suspended")] {
                     a href=(format!("/decks/{id}?q={}&state={v}", urlenc(&query))) aria-current=[(state == v).then_some("page")] { (l) }
                 }
             }
@@ -526,11 +526,13 @@ fn deck_cards(
                     a.row href=(format!("/cards/{}", c.id)) {
                         span.front { @if c.front.is_empty() { "[image]" } @else { (truncate(&c.front, 60)) } }
                         span.back { (truncate(&c.back, 60)) }
-                        span.num.recall.low[r.is_some_and(|r| r < 0.9)] {
-                            @if c.suspended { "–" } @else if let Some(r) = r { (format::percent(Some(f64::from(r)))) } @else { "new" }
+                        @let pct = r.map_or(0.0, |r| f64::from(r) * 100.0);
+                        span.recall-bar.low[r.is_some_and(|r| f64::from(r) < aim)] role="img" aria-label=(r.map_or_else(|| "New".to_string(), |r| format!("Recall {}", format::percent(Some(f64::from(r)))))) title=(r.map_or_else(|| "New".to_string(), |r| format!("Recall now {}", format::percent(Some(f64::from(r)))))) {
+                            span style=(format!("width: {pct:.0}%")) {}
                         }
-                        span.num.next {
-                            @if c.suspended { "paused" } @else if c.card_state() == CardState::New { "–" } @else { (due_short(&clock, c.due)) }
+                        @let due_today = !c.suspended && c.card_state() != CardState::New && clock.date_of(c.due) <= clock.today();
+                        span.num.next.today[due_today] {
+                            @if c.suspended { "paused" } @else if c.card_state() == CardState::New { "new" } @else { (due_short(&clock, c.due)) }
                         }
                     }
                 }
@@ -565,7 +567,7 @@ pub(crate) fn truncate(s: &str, n: usize) -> String {
     let flat: String = s
         .replace('\n', " ")
         .chars()
-        .filter(|c| !matches!(c, '*' | '`' | '#' | '_'))
+        .filter(|c| !matches!(c, '*' | '`' | '#' | '_' | '{' | '}'))
         .collect();
     if flat.chars().count() > n {
         flat.chars().take(n).collect::<String>() + "…"
@@ -594,74 +596,73 @@ pub(crate) async fn deck_edit_view(
         Some(user),
         html! {
             (flash(msg))
-            (parent(&format!("/decks/{id}"), &deck_plain(&deck.name)))
-            h1 { "Edit deck" }
+            p.crumb { a href=(format!("/decks/{id}")) { (deck_plain(&deck.name)) } " / Edit" }
+            h1.page-title { "Edit deck" }
             (form_error(error))
-            form method="post" action=(format!("/decks/{id}/edit")) {
+            form.deck-form method="post" action=(format!("/decks/{id}/edit")) {
                 (deck_sheet(Some(shown), &presets, Some(shown.preset_id)))
-                div.form-foot.end { button.btn.primary type="submit" { "Save" } }
+                div.form-foot.save-row { button.btn.primary type="submit" { "Save" } a href=(format!("/decks/{id}")) { "Cancel" } }
             }
-            (deck_sharing(id, &shares))
-            (deck_rest(&deck))
+            (deck_more(&deck, &shares))
         },
     ))
 }
 
-fn deck_sharing(id: i64, shares: &[crate::share::OutgoingShare]) -> Markup {
+/// Everything else about a deck, as one quiet row: rest it, merge, export,
+/// share, and delete at the far end.
+fn deck_more(deck: &Deck, shares: &[crate::share::OutgoingShare]) -> Markup {
+    let id = deck.id;
     html! {
-        h2 id="share" { "Share" }
-        p { "Send a copy of this deck to someone. They get the cards with fresh progress; your deck stays as it is." }
-        form method="post" action=(format!("/decks/{id}/share")) {
-            div.sheet.form {
-                label.line { "Their username"
-                    input type="text" name="user" required autocapitalize="none" autocorrect="off" placeholder="name#1234";
+        div.deck-more {
+            form.inline method="post" action=(format!("/decks/{id}/pause")) {
+                @match deck.status {
+                    DeckStatus::Active => {
+                        button.link type="submit" title="Its cards wait until you resume it; the deck stays on your list." { "Pause deck" }
+                        button.link type="submit" formaction=(format!("/decks/{id}/archive")) title="Puts it away. Progress is kept." { "Archive" }
+                    }
+                    DeckStatus::Paused => {
+                        button.link type="submit" formaction=(format!("/decks/{id}/resume")) { "Resume deck" }
+                        button.link type="submit" formaction=(format!("/decks/{id}/archive")) { "Archive" }
+                    }
+                    DeckStatus::Archived => {
+                        button.link type="submit" formaction=(format!("/decks/{id}/resume")) { "Restore deck" }
+                    }
                 }
             }
-            div.form-foot.end { button.btn type="submit" { "Share" } }
-        }
-        @if !shares.is_empty() {
-            p { "Waiting for them to accept:" }
-            ul.list {
-                @for sh in shares {
-                    li.item {
-                        span.grow { (sh.to) }
-                        form method="post" action=(format!("/shares/{}/cancel", sh.id)) {
-                            button.btn type="submit" { "Cancel" }
+            a href=(format!("/decks/merge?with={id}")) { "Merge…" }
+            a href=(format!("/decks/{id}/export.csv")) { "Export CSV" }
+            details #share open[!shares.is_empty()] {
+                summary { "Share…" }
+                div.fold {
+                    p.small.muted { "Send a copy to someone. They get the cards with fresh progress; your deck stays as it is." }
+                    form method="post" action=(format!("/decks/{id}/share")) {
+                        label { "Their username"
+                            input type="text" name="user" required autocapitalize="none" autocorrect="off" placeholder="name#1234";
+                        }
+                        button.btn type="submit" { "Share" }
+                    }
+                    @if !shares.is_empty() {
+                        p.small { "Waiting for them to accept:" }
+                        ul.list {
+                            @for sh in shares {
+                                li.item {
+                                    span.grow { (sh.to) }
+                                    form method="post" action=(format!("/shares/{}/cancel", sh.id)) {
+                                        button.link type="submit" { "Cancel" }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
-        }
-    }
-}
-
-fn deck_rest(deck: &Deck) -> Markup {
-    let id = deck.id;
-    html! {
-        h2 id="rest" { "Pause" }
-        p { (rest_words(deck.status)) }
-        form.actions.rest-actions method="post" action=(format!("/decks/{id}/pause")) {
-            @match deck.status {
-                DeckStatus::Active => {
-                    button.btn type="submit" { "Pause deck" }
-                    " "
-                    button.btn type="submit" formaction=(format!("/decks/{id}/archive")) { "Archive deck" }
+            span.grow {}
+            details.danger {
+                summary { "Delete this deck…" }
+                form.fold method="post" action=(format!("/decks/{id}/delete")) {
+                    label.check { input type="checkbox" name="confirm" value="1" required; " Yes, delete it and all its cards" }
+                    button.btn.danger type="submit" { "Delete deck" }
                 }
-                DeckStatus::Paused => {
-                    button.btn type="submit" formaction=(format!("/decks/{id}/resume")) { "Resume deck" }
-                    " "
-                    button.btn type="submit" formaction=(format!("/decks/{id}/archive")) { "Archive deck" }
-                }
-                DeckStatus::Archived => {
-                    button.btn type="submit" formaction=(format!("/decks/{id}/resume")) { "Restore deck" }
-                }
-            }
-        }
-        details.danger {
-            summary { "Delete this deck…" }
-            form method="post" action=(format!("/decks/{id}/delete")) {
-                label.check { input type="checkbox" name="confirm" value="1" required; " Yes, delete it and all its cards" }
-                button.btn.danger type="submit" { "Delete deck" }
             }
         }
     }

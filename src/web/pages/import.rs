@@ -18,20 +18,20 @@ pub(crate) async fn import_page(
         Some(&user.0),
         html! {
             (add_head("import", "Import", flash(msg.as_deref())))
-            h2 { "From Anki (.apkg)" }
-            p { "In Anki, use " strong { "File → Export…" } ", choose " em { "Anki Deck Package (*.apkg)" } " and tick " em { "Include scheduling information" } " to keep your progress. Upload the file here and its decks are created for you." }
-            p.muted.small { "Each card keeps the first two fields of its note, the first image of each side and its review history. Cloze notes become one card per gap. " code { ".colpkg" } " backups work too." }
-            form method="post" action="/import" enctype="multipart/form-data" {
+            p.muted.lede { "From Anki (.apkg) or a CSV file. Your review history comes along." }
+            // Picking or dropping a file sends it (app.js).
+            form.import-drop method="post" action="/import" enctype="multipart/form-data" data-autosubmit {
                 input type="hidden" name="kind" value="apkg";
-                label.file.drop {
-                    span.drop-text { "Choose an Anki file" }
-                    span.muted.small { ".apkg or .colpkg, or drop it here" }
+                label.file.drop title="In Anki: File → Export…, Anki Deck Package, with scheduling information. Each card keeps the first two fields of its note, the first image of each side and its review history; cloze notes become one card per gap." {
+                    svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true" { path d="M14 4 V18 M8 12 L14 18 L20 12 M5 23 H23" fill="none" stroke="currentColor" stroke-width="1.5" {} }
+                    span.drop-text { "Drop an Anki file here, or " span.go { "choose one" } }
+                    span.kinds { ".apkg · .colpkg · up to " (crate::import::MAX_IMPORT_BYTES / 1024 / 1024) " MB" }
                     input type="file" name="file" accept=".apkg,.colpkg" required;
                 }
-                div.form-foot.end { button.btn.primary type="submit" { "Import Anki deck" } }
+                noscript { div.form-foot { button.btn.primary type="submit" { "Import Anki deck" } } }
             }
-            h2 { "From a CSV file" }
-            p { "One card per line: front, back. Commas, semicolons or tabs work. A header line \"front,back\" is skipped." }
+            h2 { "A CSV file" }
+            p.muted.small { "One card per line: front, back. Commas, semicolons or tabs work. A header line \"front,back\" is skipped." }
             @if decks.is_empty() {
                 p { "CSV files go into an existing deck. " a href="/decks/new" { "Create a deck first." } }
             } @else {
