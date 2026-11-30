@@ -53,7 +53,7 @@ test('an Anki package brings decks, schedule and images', async ({ page, account
   await page.goto('/import');
   const form = page.locator('form:has(input[name=kind][value=apkg])');
   await form.locator('input[type=file]').setInputFiles({ name: 'export.apkg', mimeType: 'application/octet-stream', buffer: file });
-  await form.getByRole('button', { name: 'Import Anki deck' }).click();
+  // Choosing the file sends it.
   await expect(page).toHaveURL('/');
   await expect(flash(page)).toHaveText('Imported 4 cards, 1 image. New decks: Languages › Spanish, Flags.');
 
@@ -69,7 +69,7 @@ test('an Anki package brings decks, schedule and images', async ({ page, account
 
   // Today: the new cards only (the review is days away, one is suspended).
   await page.goto('/study');
-  await expect(page.locator('main .study-meta .count .of')).toHaveText('1 of 2');
+  await expect(page.locator('main .study-meta .count .of')).toHaveText('1 / 2');
 });
 
 test('a file that is not an Anki package says so', async ({ page, account, allowErrors }) => {
@@ -77,7 +77,7 @@ test('a file that is not an Anki package says so', async ({ page, account, allow
   await page.goto('/import');
   const form = page.locator('form:has(input[name=kind][value=apkg])');
   await form.locator('input[type=file]').setInputFiles({ name: 'holiday.apkg', mimeType: 'application/octet-stream', buffer: Buffer.from('not a zip at all') });
-  await form.getByRole('button', { name: 'Import Anki deck' }).click();
+  // Choosing the file sends it.
   await expect(page).toHaveURL('/import');
   await expect(flash(page)).toContainText(/not a valid \.apkg file/i);
   expect(sql('SELECT 1 FROM decks WHERE user_id = ?', account.id)).toHaveLength(0);

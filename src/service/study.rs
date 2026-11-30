@@ -448,10 +448,11 @@ impl App {
             source: String,
             items_asked: Option<i64>,
             items_recalled: Option<i64>,
+            duration_ms: Option<i64>,
         }
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT rating, reviewed_at, state_before, scheduled_secs, stability, source,
-                items_asked, items_recalled
+                items_asked, items_recalled, duration_ms
              FROM review_log WHERE card_id = ? ORDER BY reviewed_at, id",
         )
         .bind(card_id)
@@ -472,6 +473,7 @@ impl App {
                     "source": r.source,
                     "items_asked": r.items_asked,
                     "items_recalled": r.items_recalled,
+                    "duration_ms": r.duration_ms,
                 })
             })
             .collect())

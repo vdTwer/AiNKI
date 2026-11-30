@@ -1155,25 +1155,41 @@ mod http {
     fn found_rows(html: &str) -> Vec<(String, String, String)> {
         let results =
             html.split(r#"id="find-results""#).nth(1).unwrap_or_default();
-        let results = results.split("</ul>").next().unwrap_or_default();
+        let results = results.split("</div>").next().unwrap_or_default();
         results
             .split(r#"<a class="row" href=""#)
             .skip(1)
             .map(|row| {
                 let href =
                     row.split('"').next().unwrap_or_default().to_string();
-                let title = row
+                // The words, without the bold on what was typed.
+                let grow = row
                     .split(r#"<span class="grow">"#)
                     .nth(1)
                     .unwrap_or_default();
-                let title =
-                    title.split('<').next().unwrap_or_default().to_string();
-                let kind = row
-                    .split(r#"<span class="small muted">"#)
-                    .nth(1)
+                let grow = grow
+                    .split(r#"<span class="back">"#)
+                    .next()
                     .unwrap_or_default();
-                let kind =
-                    kind.split('<').next().unwrap_or_default().to_string();
+                let mut title = String::new();
+                let mut inside = false;
+                for c in grow.chars() {
+                    match c {
+                        '<' => inside = true,
+                        '>' => inside = false,
+                        _ if !inside => title.push(c),
+                        _ => {}
+                    }
+                }
+                let title = title.trim().to_string();
+                let kind = if href.starts_with("/cards/") {
+                    "card"
+                } else if href.starts_with("/decks/") {
+                    "deck"
+                } else {
+                    ""
+                }
+                .to_string();
                 (href, title, kind)
             })
             .collect()
@@ -2079,7 +2095,7 @@ mod http {
         assert!(html.contains(r#"action="/study/answer" hidden>"#));
         // Nested deck names are shown as a path, not with "::".
         assert!(!html.contains("Languages::Spanish"));
-        assert!(html.contains(r#"<span class="deck-leaf">Spanish</span>"#));
+        assert!(html.contains("Languages › Spanish"));
         assert!(!html.contains("/offline"));
     }
 
@@ -2131,7 +2147,7 @@ mod http {
         assert_eq!(card.multi, Some(crate::multi::Split::List));
         let res = send(
             &app,
-            Request::get(format!("/cards/{}", card.id))
+            Request::get(format!("/cards/{}?edit=1", card.id))
                 .header(header::COOKIE, &cookie)
                 .body(Body::empty())
                 .unwrap(),

@@ -38,9 +38,9 @@ test('quiet hours: a rest screen, and Study anyway lifts it', async ({ page, see
   {
     const wall = page.locator('.sleep-wall');
     await expect(wall).toBeVisible();
-    await expect(wall.locator('h1')).toHaveText('Go to sleep.');
+    await expect(wall.locator('h1')).toHaveText(/^Rest until \d\d:00\.$/);
     expect(await page.locator('body > main').evaluate((m) => (m as HTMLElement).inert)).toBe(true);
-    const faint = wall.getByText('study anyway', { exact: true });
+    const faint = wall.getByText('I really need to study now', { exact: true });
     await expect(faint).toBeVisible();
     const color = await faint.evaluate((e) => getComputedStyle(e).color);
     expect(Number(/,\s*([\d.]+)\)$/.exec(color)?.[1] ?? 1)).toBeLessThan(0.4);
@@ -55,7 +55,7 @@ test('quiet hours: a rest screen, and Study anyway lifts it', async ({ page, see
   }
 });
 
-// Settings sit under the wall too; the way past is "study anyway".
+// Settings sit under the wall too.
 test('quiet hours also cover Settings', async ({ page, account }) => {
   quietNow(account.id);
   await page.goto('/settings');
@@ -132,16 +132,13 @@ test('catch-up mode holds back new cards', async ({ page, seed, account }) => {
   const [old] = await seed.cards(deck, [['old', 'review'], ['new', 'card']]);
   sql('UPDATE cards SET state = 2, stability = 5, difficulty = 5, reps = 3, last_review = unixepoch() - 20 * 86400, due = unixepoch() - 86400 WHERE id = ?', old);
   await page.goto('/settings');
-  const form = page.locator('form[action="/settings/study"]');
-  const label = form.locator('label:has(input[name=catch_up])');
-  await reveal(page, label, /Catch-up mode/);
-  // Switches are labels; the box itself is drawn by CSS.
-  await label.click();
-  await expect(form.locator('input[name=catch_up]')).toBeChecked();
-  await form.getByRole('button', { name: 'Save' }).click();
+  // Fields sit outside their (empty) forms and save as you change them.
+  const box = page.locator('input[name=catch_up]');
+  await box.check();
+  await expect(box).toBeChecked();
   await expect.poll(() => sql<{ catch_up: number }>('SELECT catch_up FROM users WHERE id = ?', account.id)[0].catch_up).toBe(1);
   await page.goto('/study');
-  await expect(page.locator('main .study-meta .count .of')).toHaveText('1 of 1');
+  await expect(page.locator('main .study-meta .count .of')).toHaveText('1 / 1');
   await expect(page.locator('main .study .face.front')).toHaveText('old');
 });
 
@@ -174,7 +171,7 @@ test('presets: make one from a template, change it, delete it', async ({ page, a
 test('agent access: a token is shown once and can be revoked', async ({ page, account }) => {
   await page.goto('/access');
   const form = page.locator('form[action="/access/new"]');
-  await unfold(page);
+  await page.getByRole('link', { name: 'Create a token by hand' }).click();
   await form.locator('input[name=name]').fill('Claude');
   await form.getByRole('button').last().click();
   const token = (await page.locator('main').innerText()).match(/ainki_[0-9a-f]{20,}/)?.[0];
@@ -204,7 +201,7 @@ test('changing the password and logging out', async ({ page, account, browser })
 
   await page.goto('/settings');
   const form = page.locator('form[action="/settings/password"]');
-  await unfold(page);
+  await page.locator('details.password summary').click();
   await form.locator('input[name=current]').fill(account.password);
   await form.locator('input[name=new]').fill('an even better password');
   await form.getByRole('button', { name: 'Change password' }).click();
@@ -244,11 +241,7 @@ test('smart breaks: chosen in Settings, suggested when the work stretch is up', 
   const deck = await seed.deck('Long session');
   const card = await seed.card(deck, 'q', 'a');
   await page.goto('/settings');
-  const form = page.locator('form[action="/settings/study"]');
-  const select = form.locator('select[name=session_minutes]');
-  await reveal(page, select, /Suggest a break/);
-  await select.selectOption({ label: 'When I need one' });
-  await form.getByRole('button', { name: 'Save' }).click();
+  await page.locator('select[name=session_minutes]').selectOption({ label: 'When I need one' });
   await expect.poll(() => sql<{ m: number }>('SELECT session_minutes AS m FROM users WHERE id = ?', account.id)[0].m).toBe(-1);
 
   // 160 answers, one every 12 s and ending now, each 9 s on the front and
@@ -267,7 +260,7 @@ test('smart breaks: chosen in Settings, suggested when the work stretch is up', 
   await expect(main).toContainText('You have studied for 29 minutes since your last break. A 5-minute break keeps you fresh for the next stretch.');
   // The break starts by itself.
   await expect(main.locator('.break-clock')).toHaveText(/^[45]:\d\d$/);
-  await main.getByRole('button', { name: 'End break now' }).click();
+  await main.getByRole('button', { name: 'Keep going' }).click();
   await expect(main.locator('.study .face.front')).toHaveText('q');
   // Waved off right away: the next stretches get a little longer.
   expect(sql<{ w: number }>('SELECT break_work_min AS w FROM users WHERE id = ?', account.id)[0].w).toBeCloseTo(27.5);
