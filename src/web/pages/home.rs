@@ -112,7 +112,7 @@ fn home_today(user: &User, h: &Home) -> Markup {
         @if total_due > 0 {
             h1 { span.count { (total_due) " " (format::plural(total_due, "card")) } " today." }
         } @else if !decks.is_empty() {
-            h1.all-done { "All done for today" }
+            h1.all-done { "All done for today." }
         } @else {
             h1 { "Welcome, " (capitalize(&user.username)) }
         }

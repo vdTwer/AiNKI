@@ -111,11 +111,6 @@ pub(crate) const fn state_label(state: CardState) -> &'static str {
     }
 }
 
-/// A card's state, or "Suspended", for lists.
-pub(crate) const fn card_status(card: &Card) -> &'static str {
-    if card.suspended { "Suspended" } else { state_label(card.card_state()) }
-}
-
 /// Stored rating names as button words.
 pub(crate) fn rating_label(stored: &str) -> &str {
     match stored {
@@ -717,23 +712,34 @@ async fn session_end(
     let stats = app.stats(access, deck).await?;
     let next = app.next_review_at(access, deck).await?;
     let clock = access.user.clock();
+    let per_card = (stats.reviews_today > 0)
+        .then(|| stats.minutes_today * 60.0 / num::i64_f64(stats.reviews_today));
     Ok(html! {
     section.session-end {
         @if any_cards {
-            div.end-mark aria-hidden="true" { div.line {} (done_check(26, "check")) }
-            h1 { "All done." }
-            @if stats.cards_today > 0 {
-                p.summary {
-                    "Today you studied " (count(stats.cards_today, "card"))
-                    @if stats.minutes_today >= 0.5 { " in " (format::minutes(stats.minutes_today)) }
-                    "."
-                }
+            div.end-head {
+                div.progress.full role="img" aria-label="Everything done" { div.bar {} }
+                @if stats.cards_today > 0 { span.num { (stats.cards_today) " / " (stats.cards_today) } }
             }
+            div.end-mark aria-hidden="true" { (done_check(40, "check")) }
+            h1 { "All done." }
             p.summary {
+                @if stats.cards_today > 0 {
+                    (count(stats.cards_today, "card"))
+                    @if stats.minutes_today >= 0.5 { " in " (format::minutes(stats.minutes_today)) }
+                    ". "
+                }
                 @if let Some(t) = next {
-                    "Next cards are due " (format::when(&clock, t)) "."
+                    "Next cards come " (format::when(&clock, t)) "."
                 } @else {
                     "Nothing else is scheduled yet."
+                }
+            }
+            @if stats.cards_today > 0 {
+                dl.end-facts {
+                    div { dd { (stats.reviews_today) } dt { "answers" } }
+                    @if let Some(s) = per_card { div { dd { (format!("{s:.1} s")) } dt { "per answer" } } }
+                    @if let Some(r) = stats.average_retrievability { div.recall { dd { (format::percent(Some(r))) } dt { "recall now" } } }
                 }
             }
         } @else {
@@ -742,7 +748,9 @@ async fn session_end(
             p { a.btn.primary href=(match deck { Some(d) => format!("/cards/new?deck={d}"), None => "/cards/new".into() }) { "Add cards" } }
         }
         div.end-links {
-            a href="/" { "Back to decks" }
+            a href="/" { "Back home" }
+            a href=(match deck { Some(d) => format!("/cards/new?deck={d}"), None => "/cards/new".into() }) { "Add cards" }
+            a href="/stats" { "Stats" }
             form method="post" action="/study/undo" {
                 @if let Some(d) = deck { input type="hidden" name="deck" value=(d); }
                 button.link type="submit" { span { "Undo last answer" } }
