@@ -356,8 +356,9 @@
   .study {
     & .card-state { color: var(--faint); }
     /* Card text is the one place for the serif. */
-    & .face { font-family: var(--serif); font-size: 1.75rem; line-height: 1.3; padding-block: .25rem; overflow-wrap: anywhere; text-wrap: pretty; }
-    & .face.front { font-size: clamp(1.9rem, 1.3rem + 2.4vw, 2.75rem); line-height: 1.15; letter-spacing: -.015em; }
+    & .face { font-family: var(--serif); font-variant-ligatures: common-ligatures; font-size: 1.75rem; line-height: 1.3; padding-block: .25rem; overflow-wrap: anywhere; text-wrap: pretty; }
+    /* No letter-spacing: browsers drop ligatures (fi, fl) when it is set. */
+    & .face.front { font-size: clamp(1.9rem, 1.3rem + 2.4vw, 2.75rem); line-height: 1.15; letter-spacing: normal; }
     & .face.back { color: color-mix(in oklab, var(--ink) 80%, var(--bg)); }
     & .card-area > .face.back { margin-top: 2rem; }
     & hr.divider { display: none; }
@@ -420,7 +421,22 @@
   html.count-left .count .left { display: inline; }
   .sure-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; }
   .sure-ask { color: var(--muted); }
-  .pause-cover { text-align: center; }
+  /* A pause covers the whole screen: nothing but the word and the way back. */
+  .study-foot .pause-cover {
+    position: fixed;
+    inset: 0;
+    z-index: 5;
+    display: grid;
+    place-content: center;
+    justify-items: center;
+    gap: 1.5rem;
+    margin: 0;
+    background: var(--bg);
+    text-align: center;
+    & .kicker { font-size: .75rem; }
+    & .btn.primary { min-width: 10rem; }
+  }
+  .sorry { padding-top: 12vh; & .kicker { font-size: .75rem; } & h1 { margin-top: .5rem; } }
   .timeout-note { color: var(--muted); }
 
   /* Multicards: tick what you remembered. */
@@ -554,5 +570,129 @@
     text-align: center;
     & h1 { font-size: 2.75rem; font-weight: 500; letter-spacing: -.035em; }
     & summary { justify-content: center; color: rgb(140 140 150 / .35); }
+  }
+}
+
+@layer pages {
+  /* "SPANISH / CARD 214": where a page sits, as one mono line. */
+  .crumb {
+    font: 400 .75rem/1.5 var(--mono);
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    color: var(--muted);
+    & a { color: inherit; &:hover { color: var(--ink); text-decoration: none; } }
+  }
+  /* Reading pages (card, deck) take the wide column. */
+  body:has(:is(.card-detail, .deck-hero)) :is(main, nav.top) { max-width: calc(880px + 2.5rem); }
+
+  /* Card: the card on the left, how well you know it on the right. */
+  .card-detail {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 216px;
+    gap: 4rem;
+    margin-top: 2.5rem;
+    @media (width < 48rem) { grid-template-columns: minmax(0, 1fr); gap: 2.5rem; }
+    & .face { font-family: var(--serif); overflow-wrap: anywhere; font-variant-ligatures: common-ligatures; }
+    & .face.front { font-size: clamp(1.9rem, 1.3rem + 2vw, 2.5rem); line-height: 1.15; }
+    & .face.back { margin-top: 1.5rem; font-size: 1.5rem; line-height: 1.35; color: color-mix(in oklab, var(--ink) 80%, var(--bg)); }
+    & .card-links {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: .5rem 1.5rem;
+      margin-top: 2rem;
+      font-size: .875rem;
+      & button.link { min-height: 0; color: var(--accent); }
+      & details.danger { flex-basis: 100%; & > summary { min-height: 0; display: inline; } }
+    }
+    & .history-head { margin-top: 3rem; }
+    & .history-bars {
+      display: flex;
+      align-items: flex-end;
+      gap: 3px;
+      height: 28px;
+      margin: .5rem 0;
+      & span { width: 6px; height: 28px; background: var(--ink); }
+      & span.miss { height: 10px; background: var(--accent); }
+    }
+    & details.all-reviews { margin-top: .5rem; font-size: .875rem; & > summary { min-height: 2rem; } }
+  }
+  .detail-side {
+    & .recall-now { margin-top: .25rem; font: 400 2.75rem/1.1 var(--mono); letter-spacing: -.04em; color: var(--accent); }
+    & svg.curve {
+      display: block;
+      width: 100%;
+      height: auto;
+      margin-top: 1rem;
+      font: 10px var(--mono);
+      & .line { fill: none; stroke: var(--accent); stroke-width: 1.75; }
+      & .aim { stroke: var(--faint); stroke-dasharray: 3 3; }
+      & .now { stroke: var(--line); }
+      & .dot { fill: var(--accent); }
+      & .axis { fill: var(--muted); }
+      & .strong { fill: var(--accent); }
+    }
+    & dl.kv { margin-top: 1.5rem; grid-template-columns: auto 1fr; font-size: .875rem; & dd { text-align: right; } }
+    & .kicker + ol.item-recall { margin-top: .5rem; }
+    & ol.item-recall { padding: 0; list-style: none; font-size: .875rem; & li { display: flex; justify-content: space-between; gap: 1rem; padding-block: .25rem; border-bottom: 1px solid var(--line); } }
+    & > .kicker:not(:first-child) { margin-top: 1.5rem; }
+  }
+
+  /* Deck: name and actions on one line, four numbers, then the cards. */
+  .deck-hero {
+    & .deck-title { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem 2rem; margin-top: .25rem; }
+    & h1 { flex: 1; margin: 0; font-size: 2.5rem; letter-spacing: -.035em; }
+    & .deck-menu { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.25rem; font-size: .875rem; & a:not(.btn), & button.link { min-height: 0; color: var(--muted); &:hover { color: var(--ink); text-decoration: none; } } }
+    & .deck-about { margin-top: .75rem; }
+    & .deck-more { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; margin-top: 1.25rem; }
+  }
+  dl.deck-facts {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    margin-top: 2rem;
+    & > div { padding-left: 1.25rem; border-left: 1px solid var(--line); &:first-child { padding-left: 0; border-left: 0; } }
+    & dt { font: 400 .6875rem var(--mono); letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+    & dd { margin-top: .25rem; font: 400 1.75rem/1.2 var(--mono); letter-spacing: -.03em; }
+    & .recall dd { color: var(--accent); }
+    @media (width < 30rem) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem 0; & > div:nth-child(3) { padding-left: 0; border-left: 0; } }
+  }
+  .cards-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .75rem 1.5rem;
+    margin-top: 3rem;
+    & form.search { flex: 1 1 16rem; margin: 0; & input { margin: 0; } & button.link { min-height: 0; color: var(--muted); } }
+    & nav.filters { display: flex; gap: 1rem; font-size: .875rem; & a { color: var(--muted); &[aria-current="page"] { color: var(--ink); font-weight: 500; } &:hover { color: var(--ink); text-decoration: none; } } }
+  }
+  ul.list.cards {
+    margin-top: 1rem;
+    & a.row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 3.5rem 3.5rem; gap: 1rem; min-height: 2.75rem; padding-block: .4rem; }
+    & .front { font-family: var(--serif); font-size: 1.0625rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    & .back { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    & .num { font-size: .8125rem; }
+    & .recall.low { color: var(--accent); }
+    & .next { color: var(--faint); }
+    @media (width < 30rem) { & a.row { grid-template-columns: minmax(0, 1fr) 3rem 3rem; } & .back { display: none; } }
+  }
+  .deck-export { display: flex; gap: 1.5rem; margin-top: 2rem; & a { color: var(--muted); } }
+
+  /* All done: the bar full, a drawn check, three numbers, three ways on. */
+  .session-end {
+    & .end-head { display: flex; justify-content: space-between; align-items: center; font-size: .75rem; color: var(--faint); }
+    & .progress.full { width: 110px; margin: 0; & .bar { width: 100%; } }
+    & .end-mark { margin-top: 5rem; & .check { color: var(--accent); width: 40px; height: 40px; } }
+    & h1 { margin-top: 1rem; font-size: 2.75rem; letter-spacing: -.035em; }
+    & .summary { margin-top: .5rem; color: var(--muted); }
+    & dl.end-facts {
+      display: flex;
+      gap: 2.5rem;
+      margin-top: 2.5rem;
+      & > div { display: flex; flex-direction: column-reverse; }
+      & dd { font: 400 1.75rem/1.2 var(--mono); letter-spacing: -.03em; }
+      & dt { font-size: .8125rem; color: var(--muted); }
+      & .recall dd { color: var(--accent); }
+    }
+    & .end-links { margin-top: 3rem; }
   }
 }
