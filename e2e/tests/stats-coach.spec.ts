@@ -34,9 +34,8 @@ test('stats show charts and, folded, the exact numbers', async ({ page, seed, ac
   await page.goto('/stats');
   await expect(page.locator('main h1, main h2').first()).toBeVisible();
   // Every chart is drawn on the server, and every mark has its numbers.
-  const charts = page.locator('.desk-stats svg.chart');
-  expect(await charts.count()).toBeGreaterThanOrEqual(1);
-  await expect(page.locator('.desk-stats .week-ahead .week-bars')).toBeVisible();
+  const charts = page.locator('main section.chart');
+  expect(await charts.count()).toBeGreaterThanOrEqual(4);
   for (const chart of await charts.all()) {
     expect(await chart.locator('[data-tip]').count(), 'marks carry their numbers').toBeGreaterThan(0);
   }
@@ -80,9 +79,9 @@ test('the coach points at a leech; Keep as is and Not now quiet it', async ({ pa
   // A second leech brings the note back; Not now hides it for three days.
   const second = await seed.card(deck, 'Capital of Kyrgyzstan', 'Bishkek');
   sql('UPDATE cards SET state = 2, stability = 3, difficulty = 8, lapses = 7, reps = 12, last_review = ?, due = ? WHERE id = ?', now - DAY, now + 2 * DAY, second);
-  await page.goto('/stats');
+  await page.goto('/');
   await page.locator('.tip[data-rule=leeches]').first().getByRole('button', { name: 'Not now' }).click();
-  await expect(page).toHaveURL('/stats');
+  await expect(page).toHaveURL('/');
   await expect(page.locator('.tip[data-rule=leeches]')).toHaveCount(0);
   const [{ until }] = sql<{ until: number }>('SELECT until FROM coach_snoozes WHERE user_id = ? AND rule = ?', account.id, 'leeches');
   expect(until - now).toBeGreaterThan(2.9 * DAY);
@@ -93,38 +92,37 @@ test('the coach points at a leech; Keep as is and Not now quiet it', async ({ pa
 test('the coach says nothing to a new learner', async ({ page, seed }) => {
   const deck = await seed.deck('Fresh');
   await seed.card(deck, 'a', 'b');
-  for (const path of ['/', '/stats']) {
-    await page.goto(path);
-    await expect(page.locator('.tip')).toHaveCount(0);
-  }
+  await page.goto('/');
+  await expect(page.locator('.tip')).toHaveCount(0);
 });
 
 test('stats charts and words explain themselves on hover', async ({ page, seed, account }) => {
   await history(seed, account.id);
   await page.goto('/stats');
   // Every mark and explained word carries its words, shown at once on hover.
-  await expect(page.locator('.week-ahead .day').first()).toHaveAttribute('data-tip', /: (\d+ cards?|nothing due)$/);
-  const dot = page.locator('svg.chart .dot').first();
-  await expect(dot).toHaveAttribute('data-tip', /\d+ of \d+ remembered/);
-  await expect(page.locator('.desk-stats [data-tip]', { hasText: 'Days in a row' })).toHaveAttribute('data-tip', /at least one review/);
+  await expect(page.locator('.week .day').first()).toHaveAttribute('data-tip', /: \d+ cards?$/);
+  const bar = page.locator('.bars span:not(.none)').first();
+  await expect(bar).toHaveAttribute('data-tip', /: \d+ reviews?$/);
+  await expect(page.locator('main dt', { hasText: 'Streak' })).toHaveAttribute('data-tip', /at least one review/);
   // No late browser tooltip on top of ours.
-  expect(await page.locator('main [title], main svg .dot title').count()).toBe(0);
+  expect(await page.locator('main [title]').count()).toBe(0);
   const tip = page.locator('body > .hover-tip');
-  await dot.hover();
+  await bar.hover();
   await expect(tip).toBeVisible();
-  await expect(tip).toHaveText(/\d+ of \d+ remembered/);
+  await expect(tip).toHaveText(/\d+ reviews?$/);
   await page.locator('main h1').hover();
   await expect(tip).toBeHidden();
 });
 
 test.describe('desktop', () => {
   desktopOnly();
-  test('Not now on Stats confirms it', async ({ page, seed }) => {
+  test('Not now on Home confirms it', async ({ page, seed }) => {
     const deck = await seed.deck('Hard facts');
     const leech = await seed.card(deck, 'Capital of Burkina Faso', 'Ouagadougou');
+    await seed.card(deck, 'Hund', 'dog');
     const now = Math.floor(Date.now() / 1000);
     sql('UPDATE cards SET state = 2, stability = 3, difficulty = 8, lapses = 6, reps = 12, last_review = ?, due = ? WHERE id = ?', now - DAY, now + 2 * DAY, leech);
-    await page.goto('/stats');
+    await page.goto('/');
     await page.locator('.tip[data-rule=leeches]').first().getByRole('button', { name: 'Not now' }).click();
     await expect(flash(page)).toHaveText('The coach will keep that to itself for three days.', { timeout: 2000 });
   });

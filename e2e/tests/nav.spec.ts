@@ -3,11 +3,9 @@
 import { test, expect, desktopOnly } from '../support/fixtures.ts';
 
 const PLACES: [string, RegExp][] = [
-  ['Study', /\/study$/],
   ['Add', /\/cards\/new$/],
   ['Stats', /\/stats$/],
   ['Settings', /\/settings$/],
-  ['AiNKI', /\/$/],
 ];
 
 test('every place is reachable from the navigation', async ({ page, seed }) => {
@@ -19,12 +17,16 @@ test('every place is reachable from the navigation', async ({ page, seed }) => {
     await expect(page).toHaveURL(url);
     await expect(nav.getByRole('link', { name, exact: true })).toHaveAttribute('aria-current', 'page');
   }
+  // The brand goes home (Today), the one link phones keep for it.
+  await nav.getByRole('link', { name: 'AiNKI', exact: true }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(nav.locator('a[data-label="Today"]')).toHaveAttribute('aria-current', 'page');
 });
 
-test('the menu reads Study, Add, Stats, Settings, Find', async ({ page }) => {
+test('the menu reads Today, Add, Stats, Settings and the find key', async ({ page }) => {
   await page.goto('/stats');
-  const names = await page.locator('nav.top a:not(.brand)').allTextContents();
-  expect(names).toEqual(['Study', 'Add', 'Stats', 'Settings', 'Find']);
+  const names = await page.locator('nav.top a:not(.brand)').evaluateAll((as) => as.map((a) => a.getAttribute('aria-label') ?? a.textContent));
+  expect(names).toEqual(['Today', 'Add', 'Stats', 'Settings', 'Find']);
 });
 
 test('quick find forgives typos and goes where you pick', async ({ page, seed }) => {
@@ -61,7 +63,7 @@ test.describe('without JavaScript', () => {
     await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Find' }).click();
     await expect(page).toHaveURL('/find');
     await page.locator('main input[type=search]').fill('spansh');
-    await page.locator('main').getByRole('button', { name: 'Find' }).click();
+    await page.locator('main input[type=search]').press('Enter');
     await expect(page.locator('#find-results a.row').first()).toContainText('Spanish');
   });
 });

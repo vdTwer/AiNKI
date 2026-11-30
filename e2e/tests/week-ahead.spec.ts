@@ -26,39 +26,29 @@ test('Stats shows the next seven days, starting today', async ({ page, seed }) =
   due(chad, now + 3 * DAY);
 
   await page.goto('/stats');
-  const week = page.locator('.week-ahead');
-  await expect(week.locator('h2')).toHaveText('Next seven days');
-  await expect(week).not.toContainText('last seven days');
-
-  const days = week.locator('.week-bars .day');
+  const week = page.locator('section.chart', { has: page.locator('h2', { hasText: 'Next seven days' }) });
+  const days = week.locator('.week .day');
   await expect(days).toHaveCount(7);
-  // Today comes first, in bold, and holds what the page says to study now.
+  // Today comes first and holds what the page says to study now.
   await expect(days.nth(0)).toHaveClass(/\btoday\b/);
   await expect(days.nth(0)).toHaveAttribute('data-tip', 'Today: 1 card');
   await expect(days.nth(1)).toHaveAttribute('data-tip', /^Tomorrow: \d+ cards?$/);
   // Later days are forecasts, and the two cards due in three days are
   // certainly there.
-  await expect(days.nth(3)).toHaveAttribute('data-tip', /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d+: about [2-9] cards$/);
-
-  // The busiest day gets the full height; an empty day only a sliver.
-  await expect(days.nth(3).locator('.bar')).toHaveAttribute('style', 'height: 100%');
-  const text = week.locator('p').first();
-  await expect(text).toContainText(/^(About )?\d+ cards? tomorrow\. Probably about \d+ in the next week/);
-  // The forecast never drops what is already scheduled: four cards.
-  const forecast = text.locator('.forecast');
-  // Its tooltip gives the forecast, its bounds and why.
-  await expect(forecast).toHaveAttribute('data-tip', /^Forecast: \d+ cards\. Likely \d+ to \d+\. .*come back/);
-  expect(Number((await forecast.getAttribute('data-tip'))!.match(/\d+/)![0])).toBeGreaterThanOrEqual(4);
+  await expect(days.nth(3)).toHaveAttribute('data-tip', /: [2-9] cards$/);
+  // The forecast for the week never drops what is already scheduled.
+  const about = Number((await week.locator('.chart-head .num').innerText()).match(/\d+/)![0]);
+  expect(about).toBeGreaterThanOrEqual(4);
 });
 
-test('a quiet week says so and draws no bars', async ({ page, seed }) => {
+test('a quiet week draws only slivers', async ({ page, seed }) => {
   const deck = await seed.deck('Capitals');
   const id = await seed.card(deck, 'France', 'Paris');
   due(id, Math.floor(Date.now() / 1000) + 30 * DAY);
   await page.goto('/stats');
-  const week = page.locator('.week-ahead');
-  await expect(week).toContainText('Nothing comes due in the next week.');
-  await expect(week.locator('.week-bars')).toHaveCount(0);
+  const days = page.locator('.week .day');
+  await expect(days).toHaveCount(7);
+  for (const d of await days.all()) await expect(d).toHaveAttribute('data-tip', /: 0 cards$/);
 });
 
 test('cards that come back within the week count too', async ({ page, seed }) => {
@@ -69,8 +59,8 @@ test('cards that come back within the week count too', async ({ page, seed }) =>
   const now = Math.floor(Date.now() / 1000);
   sql('UPDATE cards SET state = 2, stability = 1, difficulty = 5, reps = 2, last_review = ?, due = ? WHERE id = ?', now, now + DAY, id);
   await page.goto('/stats');
-  const forecast = page.locator('.week-ahead .forecast');
-  await expect(page.locator('.week-ahead p').first()).toContainText(/^1 card tomorrow\./);
-  const n = Number((await forecast.getAttribute('data-tip'))!.match(/\d+/)![0]);
-  expect(n).toBeGreaterThanOrEqual(2);
+  const week = page.locator('section.chart', { has: page.locator('h2', { hasText: 'Next seven days' }) });
+  await expect(week.locator('.week .day').nth(1)).toHaveAttribute('data-tip', 'Tomorrow: 1 card');
+  const about = Number((await week.locator('.chart-head .num').innerText()).match(/\d+/)![0]);
+  expect(about).toBeGreaterThanOrEqual(2);
 });
