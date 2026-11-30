@@ -2960,6 +2960,55 @@ async fn the_coach_reads_recall_and_pace_from_the_log() {
 }
 
 #[tokio::test]
+async fn the_last_review_of_each_deck_skips_imports_and_ratingless_rows() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let other = user(&app, "other").await;
+    let (facts, words, idle) = (
+        app.create_deck(&a, "Facts", "", None).await.unwrap(),
+        app.create_deck(&a, "Words", "", None).await.unwrap(),
+        app.create_deck(&a, "Idle", "", None).await.unwrap(),
+    );
+    let fact = app
+        .create_card(&a, facts.id, NewCard::new("Capital of Peru", "Lima"))
+        .await
+        .unwrap();
+    let word = app
+        .create_card(&a, words.id, NewCard::new("Hund", "dog"))
+        .await
+        .unwrap();
+    log_answer(&app, &a, fact.id, facts.id, 5, 2, true).await;
+    log_answer(&app, &a, fact.id, facts.id, 3, 2, false).await;
+    log_answer(&app, &a, word.id, words.id, 9, 2, true).await;
+    // Later rows that do not count: an import, and a row without a rating.
+    let clock = a.user.clock();
+    for (rating, source) in [(3, "import"), (0, "web")] {
+        sqlx::query(
+            "INSERT INTO review_log (user_id, card_id, deck_id, rating, reviewed_at, state_before, elapsed_days,
+                scheduled_secs, duration_ms, source) VALUES (?, ?, ?, ?, ?, 2, 1, 86400, 6000, ?)",
+        )
+        .bind(a.user_id())
+        .bind(word.id)
+        .bind(words.id)
+        .bind(rating)
+        .bind(clock.now)
+        .bind(source)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    }
+    let at = |days_ago: i64| {
+        clock.day_start(clock.today() - chrono::Duration::days(days_ago))
+            + 8 * 3600
+    };
+    let mut last = app.last_reviews(&a).await.unwrap();
+    last.sort_unstable();
+    assert_eq!(last, [(facts.id, at(3)), (words.id, at(9))]);
+    assert!(last.iter().all(|(d, _)| *d != idle.id));
+    assert!(app.last_reviews(&other).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_paused_deck_rests_and_resuming_wakes_only_its_own_cards() {
     use crate::service::DeckStatus;
     let app = app().await;
