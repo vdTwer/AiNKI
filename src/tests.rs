@@ -2131,7 +2131,7 @@ mod http {
         assert_eq!(card.multi, Some(crate::multi::Split::List));
         let res = send(
             &app,
-            Request::get(format!("/cards/{}", card.id))
+            Request::get(format!("/cards/{}?edit=1", card.id))
                 .header(header::COOKIE, &cookie)
                 .body(Body::empty())
                 .unwrap(),

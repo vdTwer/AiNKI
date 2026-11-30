@@ -110,7 +110,7 @@ test('an image goes on the card and is served back', async ({ page, seed }) => {
   expect(await img.evaluate((i) => (i as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
 
   // Removing it from the card: then the front needs words.
-  await page.goto(`/cards/${card.id}`);
+  await page.goto(`/cards/${card.id}?edit=1`);
   await page.locator('input[name=remove_front_image]').check({ force: true });
   await page.locator('#front').fill('Which flag?');
   await page.getByRole('button', { name: /^save/i }).click();
@@ -160,6 +160,9 @@ test('editing, suspending, forgetting and deleting a card', async ({ page, seed 
   await page.goto(`/decks/${deck}`);
   await page.locator(`a.row[href="/cards/${id}"]`).click();
   await expect(page).toHaveURL(`/cards/${id}`);
+  // The card page shows the card; Edit opens the form.
+  await expect(page.locator('main .face.front')).toContainText('Hund');
+  await page.getByRole('link', { name: 'Edit', exact: true }).click();
   await page.locator('#back').fill('dog (der)');
   await page.getByRole('button', { name: /^save/i }).click();
   expect(sql<{ back: string }>('SELECT back FROM cards WHERE id = ?', id)[0].back).toBe('dog (der)');

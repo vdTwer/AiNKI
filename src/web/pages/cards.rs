@@ -412,11 +412,18 @@ pub(crate) async fn card_create(
 pub(crate) struct CardFrom {
     pub(crate) study: Option<u8>,
     pub(crate) deck: Option<i64>,
+    /// `?edit=1`: the edit form instead of the card.
+    pub(crate) edit: Option<u8>,
 }
 
 impl CardFrom {
     pub(crate) const fn study(deck: Option<i64>) -> Self {
-        Self { study: Some(1), deck }
+        Self { study: Some(1), deck, edit: None }
+    }
+
+    /// Opened from studying, or asked for: the page is for editing.
+    const fn editing(&self) -> bool {
+        matches!(self.study, Some(1)) || matches!(self.edit, Some(1))
     }
 
     pub(crate) fn query(&self) -> String {
@@ -468,6 +475,29 @@ pub(crate) async fn card_view(
     let decay =
         scheduler::decay_for(&app.deck_params(&access, card.deck_id).await?)?;
     let draft = edit_draft(&card, sent);
+    let editing =
+        from.editing() || error.is_some() || !matches!(sent, Sent::Nothing);
+    if !editing {
+        let deck = decks.iter().find(|d| d.id == card.deck_id);
+        let preset = match deck {
+            Some(d) => Some(app.preset(&access, d.preset_id).await?),
+            None => None,
+        };
+        return Ok(card_detail(
+            user,
+            &card,
+            &CardDetail {
+                deck,
+                preset: preset.as_ref(),
+                typed: typed.as_ref(),
+                items: &items,
+                flags: &flags,
+                history: &history,
+                decay,
+            },
+            msg,
+        ));
+    }
     Ok(layout_in(
         Nav::Decks,
         "Edit card",
@@ -476,8 +506,8 @@ pub(crate) async fn card_view(
             (flash(msg))
             @if let Some(url) = from.study_url() {
                 (parent(&url, "Back to studying"))
-            } @else if let Some(d) = decks.iter().find(|d| d.id == card.deck_id) {
-                (parent(&format!("/decks/{}", d.id), &deck_plain(&d.name)))
+            } @else {
+                (parent(&format!("/cards/{id}"), "Back to the card"))
             }
             h1 { "Edit card" }
             (form_error(error))
@@ -492,6 +522,195 @@ pub(crate) async fn card_view(
             (card_log(&history, &clock))
         },
     ))
+}
+
+/// What the card page shows beside the card itself.
+struct CardDetail<'a> {
+    deck: Option<&'a Deck>,
+    preset: Option<&'a crate::service::Preset>,
+    typed: Option<&'a crate::types::TypedCard>,
+    items: &'a [crate::multi::CardItem],
+    flags: &'a [coach::Flag],
+    history: &'a [serde_json::Value],
+    decay: f32,
+}
+
+/// The card to read: its two sides in the card's serif, what you can do
+/// with it, its history; beside it how well you remember it now, as a
+/// number and a forgetting curve. Editing is a page of its own.
+fn card_detail(
+    user: &User,
+    card: &Card,
+    d: &CardDetail<'_>,
+    msg: Option<&str>,
+) -> Markup {
+    let clock = user.clock();
+    let id = card.id;
+    let r = scheduler::retrievability(&card.sched(), d.decay, &clock);
+    let aim = d.preset.map(|p| p.desired_retention);
+    layout_in(
+        Nav::Decks,
+        &truncate(&card.front, 40),
+        Some(user),
+        html! {
+            (flash(msg))
+            p.crumb {
+                @if let Some(deck) = d.deck {
+                    a href=(format!("/decks/{}", deck.id)) { (deck_plain(&deck.name)) }
+                    " / "
+                }
+                "Card " (id)
+            }
+            (coach_box(card, d.flags))
+            div.card-detail {
+                div.detail-main {
+                    @if let Some(t) = d.typed {
+                        p.face.front { (t.ty.name) " card" }
+                    } @else {
+                        div.face.front { (face(&card.front, card.front_image.as_deref())) }
+                        div.face.back { (face(&card.back, card.back_image.as_deref())) }
+                    }
+                    div.card-links {
+                        a href=(format!("/cards/{id}?edit=1")) { "Edit" }
+                        form.inline method="post" action=(format!("/cards/{id}/{}", if card.suspended { "unsuspend" } else { "suspend" })) {
+                            button.link type="submit" { @if card.suspended { "Unsuspend" } @else { "Suspend" } }
+                        }
+                        details.danger {
+                            summary { "Forget or delete…" }
+                            form method="post" action=(format!("/cards/{id}/delete")) {
+                                p.muted.small { "Forgetting makes it a new card again. Deleting removes it and its history." }
+                                div.actions {
+                                    button.btn.danger type="submit" formaction=(format!("/cards/{id}/forget")) { "Forget progress" }
+                                    button.btn.danger type="submit" { "Delete card" }
+                                }
+                            }
+                        }
+                    }
+                    (card_history_strip(d.history, &clock))
+                }
+                aside.detail-side {
+                    p.kicker { @if card.multi.is_some() { "Weakest item now" } @else { "Recall now" } }
+                    p.recall-now { @if let Some(r) = r { (format::percent(Some(f64::from(r)))) } @else { "New" } }
+                    @if let (Some(r), Some(last)) = (r, card.last_review) {
+                        (forgetting_curve(card, last, r, aim, d.decay, &clock))
+                    }
+                    dl.kv {
+                        dt { "State" } dd { (state_label(card.card_state())) @if card.suspended { ", suspended" } }
+                        @if card.card_state() != CardState::New {
+                            dt { "Next review" } dd { (format::when(&clock, card.due)) }
+                        }
+                        @if let Some(s) = card.stability { dt { "Stability" } dd.num { (format!("{s:.1} d")) } }
+                        @if let Some(x) = card.difficulty { dt { "Difficulty" } dd.num { (format!("{x:.1} / 10")) } }
+                        dt { "Reviews" } dd.num { (card.reps) @if card.lapses > 0 { " · " (card.lapses) " missed" } }
+                        @if let (Some(p), Some(deck)) = (d.preset, d.deck) {
+                            dt { "Preset" } dd { a href=(format!("/presets/{}", deck.preset_id)) { (p.name) } }
+                        }
+                        dt { "Added" } dd { (source_label(&card.created_by)) }
+                    }
+                    @if !d.items.is_empty() {
+                        p.kicker { "Items" }
+                        ol.item-recall {
+                            @for i in d.items {
+                                li {
+                                    span.text { (multi::title(&i.text)) }
+                                    span.chance.num {
+                                        @match scheduler::retrievability(&i.sched(), d.decay, &clock) {
+                                            Some(r) => (format::percent(Some(f64::from(r)))),
+                                            None => "New",
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    )
+}
+
+/// Every answer as a bar, misses short and blue, with one sentence under
+/// it; the full table folded below.
+fn card_history_strip(
+    history: &[serde_json::Value],
+    clock: &scheduler::Clock,
+) -> Markup {
+    let answers: Vec<&serde_json::Value> =
+        history.iter().filter(|h| h["rating"] != "reset").collect();
+    let missed = |h: &serde_json::Value| {
+        h["rating"] == "again"
+            || matches!((h["items_asked"].as_i64(), h["items_recalled"].as_i64()), (Some(a), Some(r)) if r < a)
+    };
+    let misses = answers.iter().filter(|h| missed(h)).count();
+    let first = answers.first().and_then(|h| h["timestamp"].as_i64());
+    html! {
+        @if let Some(first) = first {
+            p.kicker.history-head { "History" }
+            div.history-bars role="img" aria-label=(format!("{} answers, {} missed", answers.len(), misses)) {
+                @for h in answers.iter().rev().take(40).rev() {
+                    span.miss[missed(h)] {}
+                }
+            }
+            p.muted.small {
+                (count(num::usize_i64(answers.len()), "review")) " since " (format::day(clock, clock.date_of(first)))
+                @match misses { 0 => ", none missed.", 1 => ", one missed.", n => { ", " (n) " missed." } }
+            }
+            details.all-reviews {
+                summary { "Every review" }
+                (card_log(history, clock))
+            }
+        }
+    }
+}
+
+/// Recall falling from 100% at the last review to now, and on to the next
+/// review, against the preset's aim.
+fn forgetting_curve(
+    card: &Card,
+    last: i64,
+    r_now: f32,
+    aim: Option<f64>,
+    decay: f32,
+    clock: &scheduler::Clock,
+) -> Markup {
+    const W: f64 = 216.0;
+    const H: f64 = 96.0;
+    let Some(memory) = card.sched().memory() else {
+        return html! {};
+    };
+    let now_days = num::i64_f64((clock.now - last).max(0)) / 86_400.0;
+    let due_days = num::i64_f64((card.due - last).max(0)) / 86_400.0;
+    let span = now_days.max(due_days).max(1.0) * 1.15;
+    // The lowest value shown: a little under the aim or today's recall,
+    // so the fall is visible.
+    let floor = (aim.unwrap_or(0.9).min(f64::from(r_now)) - 0.1).max(0.0);
+    let x = |t: f64| t / span * W;
+    let y = |r: f64| ((1.0 - r) / (1.0 - floor)).mul_add(H - 22.0, 6.0);
+    let points: Vec<String> = (0..=48)
+        .map(|i| {
+            let t = span * f64::from(i) / 48.0;
+            let r = f64::from(fsrs::current_retrievability(
+                memory,
+                num::f64_f32(t),
+                decay,
+            ));
+            format!("{:.1},{:.1}", x(t), y(r))
+        })
+        .collect();
+    let (nx, ny) = (x(now_days), y(f64::from(r_now)));
+    html! {
+        svg.curve viewBox=(format!("0 0 {W} {H}")) role="img" aria-label=(format!("Recall fell from 100% at the last review to {} now.", format::percent(Some(f64::from(r_now))))) {
+            @if let Some(a) = aim {
+                line.aim x1="0" x2=(W) y1=(format!("{:.1}", y(a))) y2=(format!("{:.1}", y(a))) {}
+                text.axis x="0" y=(format!("{:.1}", y(a) + 12.0)) { "aim " (format::percent(Some(a))) }
+            }
+            polyline.line points=(points.join(" ")) {}
+            line.now x1=(format!("{nx:.1}")) x2=(format!("{nx:.1}")) y1="4" y2=(format!("{:.1}", H - 16.0)) {}
+            circle.dot cx=(format!("{nx:.1}")) cy=(format!("{ny:.1}")) r="3.5" {}
+            text.axis x="0" y=(H - 2.0) { "last review" }
+            text.axis.strong x=(format!("{:.1}", nx.clamp(14.0, W - 14.0))) y=(H - 2.0) text-anchor="middle" { "now" }
+        }
+    }
 }
 
 /// The plain edit form's content: the card, or what was sent.
