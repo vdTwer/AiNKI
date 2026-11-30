@@ -712,8 +712,9 @@ async fn session_end(
     let stats = app.stats(access, deck).await?;
     let next = app.next_review_at(access, deck).await?;
     let clock = access.user.clock();
-    let per_card = (stats.reviews_today > 0)
-        .then(|| stats.minutes_today * 60.0 / num::i64_f64(stats.reviews_today));
+    let per_card = (stats.reviews_today > 0).then(|| {
+        stats.minutes_today * 60.0 / num::i64_f64(stats.reviews_today)
+    });
     Ok(html! {
     section.session-end {
         @if any_cards {

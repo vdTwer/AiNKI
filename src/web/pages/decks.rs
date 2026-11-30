@@ -430,7 +430,8 @@ fn deck_hero(
 ) -> Markup {
     let (d, id) = (&summary.deck, summary.deck.id);
     let parts = deck_parts(&d.name);
-    let (leaf, parents) = parts.split_last().map_or((d.name.as_str(), &[][..]), |(l, p)| (*l, p));
+    let (leaf, parents) =
+        parts.split_last().map_or((d.name.as_str(), &[][..]), |(l, p)| (*l, p));
     let due = summary.due_total();
     html! {
         div.deck-hero {

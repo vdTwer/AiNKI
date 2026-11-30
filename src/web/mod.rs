@@ -324,7 +324,10 @@ pub fn router(app: AppState) -> Router {
         .merge(static_routes)
         .merge(client_routes)
         .fallback(|| async {
-            sorry(StatusCode::NOT_FOUND, "This page doesn't exist, or it isn't yours.")
+            sorry(
+                StatusCode::NOT_FOUND,
+                "This page doesn't exist, or it isn't yours.",
+            )
         })
         .layer(middleware::from_fn(security::flash))
         .layer(middleware::from_fn_with_state(app.clone(), security::headers))
