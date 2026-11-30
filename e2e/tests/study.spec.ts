@@ -391,6 +391,7 @@ test('with the sure check, S is still Sure and N the scratchpad', async ({ page,
   await page.keyboard.press('Escape');
   await page.keyboard.press('s');
   await expect(back(page)).toBeVisible();
+});
 
 test('a new card comes first with its answer, and Got it rates nothing', async ({ page, seed, account }) => {
   const deck = await seed.deck('Fresh');
