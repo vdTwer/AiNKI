@@ -2113,9 +2113,12 @@ mod http {
         let a = user(&app, "kolja").await;
         let deck =
             app.create_deck(&a, "Languages::Spanish", "", None).await.unwrap();
-        app.create_card(&a, deck.id, NewCard::new("el perro", "the dog"))
+        let card = app
+            .create_card(&a, deck.id, NewCard::new("el perro", "the dog"))
             .await
             .unwrap();
+        // Past its first look, the front comes alone.
+        app.look_card(&a, card.id, None).await.unwrap();
         let cookie = login_cookie(&app, "kolja").await;
         let res = send(
             &app,
@@ -2187,6 +2190,7 @@ mod http {
             .unwrap();
         let card = &cards[0];
         assert_eq!(card.multi, Some(crate::multi::Split::List));
+        app.look_card(&a, card.id, None).await.unwrap();
         let res = send(
             &app,
             Request::get(format!("/cards/{}", card.id))
@@ -2287,6 +2291,7 @@ mod http {
             .await
             .unwrap();
         let card = &cards[0];
+        app.look_card(&a, card.id, None).await.unwrap();
         // The pasted indent became a real list.
         assert!(card.back.contains("\n- guesses"));
         assert_eq!(app.card_items(card).await.unwrap().len(), 3);
