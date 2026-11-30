@@ -43,47 +43,58 @@ impl StatsPage {
                 None => Ok(None),
             }
         };
-        let (the_deck, s, cal, sure, retention, history, summaries) = tokio::try_join!(
-            the_deck,
-            app.stats(access, deck),
-            app.calibration(access, deck),
-            app.confidence(access, deck),
-            app.deck_retention(access),
-            app.history(access, deck),
-            app.deck_summaries(access),
-        )?;
-        let active: Vec<_> = summaries
+        let active: Vec<_> = app
+            .deck_summaries(access)
+            .await?
             .into_iter()
             .filter(|d| {
                 d.deck.status != DeckStatus::Archived
                     && deck.is_none_or(|id| id == d.deck.id)
             })
             .collect();
-        let outlook = app.outlook(access, &active).await?;
+        // The week and the coach speak about everything: all decks only.
+        let coach = async {
+            if deck.is_some() {
+                return Ok(None);
+            }
+            let (flagged, overdue, reads) = tokio::try_join!(
+                app.attention(access, None),
+                app.overdue(access),
+                app.coach_reads(access),
+            )?;
+            let week =
+                app.week_with(access, num::usize_i64(flagged.len())).await?;
+            Ok(Some((flagged, overdue, reads, week)))
+        };
+        // The forecast is mostly arithmetic on its own thread, so it reads
+        // first and then runs while the other reads wait on the database.
+        let (outlook, the_deck, s, cal, sure, retention, history, coach) = tokio::try_join!(
+            app.outlook(access, &active),
+            the_deck,
+            app.stats(access, deck),
+            app.calibration(access, deck),
+            app.confidence(access, deck),
+            app.deck_retention(access),
+            app.history(access, deck),
+            coach,
+        )?;
         let total_due =
             active.iter().map(crate::service::DeckSummary::due_total).sum();
         let retention = retention
             .into_iter()
             .filter(|d| d.reviews > 0 && deck.is_none_or(|id| id == d.deck_id))
             .collect();
-        // The week and the coach speak about everything: all decks only.
-        let (week, notes) = if deck.is_none() {
-            let (flagged, overdue, reads) = tokio::try_join!(
-                app.attention(access, None),
-                app.overdue(access),
-                app.coach_reads(access),
-            )?;
-            let attention = num::usize_i64(flagged.len());
-            let week = app.week_with(access, attention).await?;
-            let known = advice::Known {
-                decks: &active,
-                stats: &s,
-                attention: &flagged,
-                overdue,
-            };
-            (Some(week), advice::advice_with(access, &known, reads))
-        } else {
-            (None, vec![])
+        let (week, notes) = match coach {
+            Some((flagged, overdue, reads, week)) => {
+                let known = advice::Known {
+                    decks: &active,
+                    stats: &s,
+                    attention: &flagged,
+                    overdue,
+                };
+                (Some(week), advice::advice_with(access, &known, reads))
+            }
+            None => (None, vec![]),
         };
         Ok(Self {
             deck: the_deck,

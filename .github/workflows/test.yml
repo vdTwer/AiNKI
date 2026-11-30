@@ -5,7 +5,8 @@
 #
 #   lint     rustfmt and clippy; any warning fails
 #   rust     cargo test (unit, HTTP, MCP, Anki import, migration checks)
-#   perf     page speed budgets for a heavy user, in release mode
+#   perf     page speed budgets for a heavy user, in release mode, measured
+#            against a fixed SQLite scan so runner speed does not matter
 #   e2e      Playwright in Chromium and Firefox, desktop, simple look and phone
 #   upgrade  seeds data with the v1 binary, then checks it with this one
 #   docker   builds the production image and starts it with docker compose
