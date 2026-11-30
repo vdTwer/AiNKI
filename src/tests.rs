@@ -3005,7 +3005,7 @@ async fn the_last_review_of_each_deck_skips_imports_and_ratingless_rows() {
     last.sort_unstable();
     assert_eq!(last, [(facts.id, at(3)), (words.id, at(9))]);
     assert!(last.iter().all(|(d, _)| *d != idle.id));
-    assert!(app.last_reviews(&other).await.unwrap().is_empty());
+    assert_eq!(app.last_reviews(&other).await.unwrap(), []);
 }
 
 #[tokio::test]
