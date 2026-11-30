@@ -116,7 +116,7 @@ npx playwright install chromium firefox
 npm test                  # or npm run test:chromium
 ```
 
-The Playwright tests use the debug binary from `cargo build` and start it on a temporary data directory by themselves. CI (`.github/workflows/test.yml`) runs all three suites on every pull request.
+The Playwright tests use the debug binary from `cargo build` and start it on a temporary data directory by themselves. CI (`.github/workflows/test.yml`) runs all three suites, plus a Docker build, on every pull request. A pull request merges into `main` only once they all pass, and `main` then deploys right away (see [docs/deploy.md](docs/deploy.md)).
 
 ## Roadmap
 

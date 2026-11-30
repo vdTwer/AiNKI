@@ -1,10 +1,17 @@
 # Automatic deploys
 
 `.github/workflows/deploy.yml` deploys `main` to production on every push
-(merged pull requests included). In the server's checkout it runs
-`git pull` (fast-forward only), `docker compose build` and
+(merged pull requests included). In the server's checkout it fast-forwards
+to the pushed commit, then runs `docker compose build` and
 `docker compose up -d`. It builds before it restarts, so a broken build
 leaves the running version up.
+
+The deploy runs no tests of its own. The tests run on pull requests
+(`.github/workflows/test.yml`), and the "Checks pass" ruleset only lets a
+pull request merge into `main` once every job there has passed on a branch
+that is up to date with `main`. So whatever lands on `main` is tested
+already, and it ships right away. The `docker` job builds the image and
+starts it, so a broken Dockerfile fails the pull request, not the deploy.
 
 The `testing` branch is not deployed anywhere: pull it and run it locally
 with `docker compose up -d --build`. Changes reach `main` through a pull
@@ -72,6 +79,16 @@ collaborator, nothing reaches production without you. If you add
 collaborators later, also set "Required approvals" to 1. GitHub doesn't let
 you approve your own pull request, so add yourself to the bypass list if you
 want to keep merging your own.
+
+Then a second ruleset, named "Checks pass", also targeting `main`, with an
+empty bypass list so that it holds even for the bypass above:
+
+- Require status checks to pass, with "Require branches to be up to date
+  before merging" on, and these checks from GitHub Actions: `lint`, `rust`,
+  `perf`, `e2e`, `upgrade`, `docker`
+
+If you add, rename or remove a job in `test.yml`, update this list, or
+pull requests will wait forever for a check that never comes.
 
 ## Upgrading from v1 to v2
 

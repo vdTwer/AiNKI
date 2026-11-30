@@ -1,5 +1,6 @@
 # Dependabot opens PRs against main; nothing auto-merges. Merging a PR
-# deploys it (see workflows/deploy.yml), so review and test before merging.
+# deploys it (see workflows/deploy.yml); it can only merge once every check
+# in workflows/test.yml has passed, but still review it before merging.
 #
 # Security updates ignore the schedule, the cooldown and the PR limit: they
 # open as soon as an advisory lands (turn on "Dependabot security updates"
