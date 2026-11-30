@@ -54,7 +54,7 @@ test.describe('logged in from v1', () => {
   test('the list card kept its items and their memory', async ({ page }) => {
     const items = sql<{ text: string; reps: number }>('SELECT text, reps FROM card_items WHERE card_id = ? ORDER BY position', state.listCardId);
     expect(items.map((i) => i.text)).toEqual(['ser', 'estar', 'ir']);
-    await page.goto(`/cards/${state.listCardId}`);
+    await page.goto(`/cards/${state.listCardId}?edit=1`);
     await expect(page.locator('input[name=multi][value=list]')).toBeChecked();
   });
 
