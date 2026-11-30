@@ -21,69 +21,49 @@ pub(crate) async fn settings_page(
         Some(u),
         html! {
             (flash(msg.as_deref()))
-            h1 { "Settings" }
-            p.muted { "Logged in as " strong { (u.handle()) } }
-            ul.list.links {
-                @for (href, name, sub) in [
-                    ("/presets", "Presets", "How much to remember, daily limits"),
-                    ("/access", "Connected apps", "Claude, the Firefox extension and other apps"),
-                    ("/import", "Import", "From Anki or a CSV file"),
-                    ("/settings/types", "Card types", "Bring your own, like chess"),
-                    ("/invites", "Invite someone", "One person a week"),
-                ] {
-                    li { a.row href=(href) { span.grow { span { (name) } span.sub.muted.small { (sub) } } span.chev aria-hidden="true" { "›" } } }
-                }
-            }
-            (preferences_form(u))
-            (studying_form(u))
+            div.settings-head { h1 { "Settings" } span.faint { "Saved as you change them." } }
+            // Two forms, filled from the rows below by their form="" ids;
+            // each saves on any change (app.js).
+            form #prefs method="post" action="/settings" data-autosubmit {}
+            form #study method="post" action="/settings/study" data-autosubmit {}
+            (studying_section(u))
+            (day_section(u))
             (fsrs_section(u, reviews, custom))
-            (account_section())
+            (account_section(u))
         },
     )
     .into_response())
 }
 
-fn preferences_form(u: &User) -> Markup {
+/// One row: what it is on the left, its control on the right.
+fn switch(form: &str, name: &str, on: bool, label: &str) -> Markup {
     html! {
-        h2 { "Preferences" }
-        form method="post" action="/settings" {
-            div.sheet.form {
-                label.line { "Timezone"
-                    input type="text" name="timezone" value=(u.timezone) list="tzs" required autocapitalize="none";
-                    datalist id="tzs" { @for tz in chrono_tz::TZ_VARIANTS.iter() { option value=(tz.name()); } }
-                }
-                label.line { "New day starts at" span.field { input type="number" name="rollover_hour" min="0" max="23" value=(u.rollover_hour); span.unit { ":00" } } }
-                label.line { "Text size" span.field { input type="number" name="font_scale" min="80" max="200" step="10" value=(u.font_scale); span.unit { "%" } } }
-                label.check { input type="checkbox" name="four_buttons" value="1" checked[u.four_buttons]; " Show Hard and Easy buttons" }
-                p.hint.muted.small { "Hard means you remembered, with effort. If you forgot, it's Again; FSRS gets that wrong otherwise." }
-                label.check { input type="checkbox" name="optimize_include_agent" value="1" checked[u.optimize_include_agent]; " Use reviews done through agents when optimizing" }
-            }
-            div.form-foot.end { button.btn.primary type="submit" { "Save" } }
+        label.set-row {
+            span { (label) }
+            input.switch type="checkbox" role="switch" form=(form) name=(name) value="1" checked[on];
         }
     }
 }
 
-fn studying_form(u: &User) -> Markup {
+fn hour_select(name: &str, label: &str, value: Option<i64>) -> Markup {
     html! {
-        h2 id="studying" { "Studying" }
-        form method="post" action="/settings/study" {
-            div.sheet.form {
-                div.line { "Quiet hours"
-                    span.field.quiet {
-                        span.select { select name="quiet_from" aria-label="Quiet from" {
-                            option value="" selected[u.quiet_from.is_none()] { "Off" }
-                            @for h in 0..24 { option value=(h) selected[u.quiet_from == Some(h)] { (h) ":00" } }
-                        } }
-                        span.unit { "to" }
-                        span.select { select name="quiet_to" aria-label="Quiet until" {
-                            option value="" selected[u.quiet_to.is_none()] { "Off" }
-                            @for h in 0..24 { option value=(h) selected[u.quiet_to == Some(h)] { (h) ":00" } }
-                        } }
-                    }
-                }
-                p.hint.muted.small { "No cards then, on the website or through agents. You can still study anyway." }
-                label.line { "Suggest a break"
-                    span.select { select name="session_minutes" {
+        select form="study" name=(name) aria-label=(label) {
+            option value="" selected[value.is_none()] { "Off" }
+            @for h in 0..24 { option value=(h) selected[value == Some(h)] { (format!("{h:02}:00")) } }
+        }
+    }
+}
+
+fn studying_section(u: &User) -> Markup {
+    html! {
+        section.set id="studying" {
+            div.set-about { h2 { "Studying" } p { "How a session runs." } }
+            div.set-rows {
+                (switch("prefs", "four_buttons", u.four_buttons, "Show Hard and Easy buttons"))
+                (switch("study", "confidence_check", u.confidence_check, "Ask whether I'm sure before the answer"))
+                label.set-row {
+                    span { "Suggest breaks" }
+                    select form="study" name="session_minutes" {
                         @for m in study::SESSION_LENGTHS {
                             option value=(m) selected[*m == u.session_minutes] { (if *m == 0 { "Never".to_string() } else { format!("After {}", format::count(*m, "minute")) }) }
                         }
@@ -92,61 +72,83 @@ fn studying_form(u: &User) -> Markup {
                         @if !study::SESSION_LENGTHS.contains(&u.session_minutes) && u.session_minutes != study::SMART_BREAKS {
                             option value=(u.session_minutes) selected { "After " (format::count(u.session_minutes, "minute")) }
                         }
-                    } }
+                    }
                 }
-                label.check { input type="checkbox" name="confidence_check" value="1" checked[u.confidence_check]; " Ask whether I'm sure before the answer" }
-                p.hint.muted.small { "It doesn't change the schedule. Stats show how often you were right when you felt sure." }
-                label.check { input type="checkbox" name="catch_up" value="1" checked[u.catch_up]; " Catch-up mode" }
-                label.line { "Reviews a day while catching up" input type="number" name="catch_up_reviews" min="1" max="9999" value=(u.catch_up_reviews); }
-                p.hint.muted.small { "For after time away: no new cards, and the cards you most likely still know come first, so less is lost." }
+                label.set-row title="For after time away: no new cards, and the cards you most likely still know come first, so less is lost." {
+                    span { "Catch-up mode" }
+                    input.switch type="checkbox" role="switch" form="study" name="catch_up" value="1" checked[u.catch_up];
+                }
+                label.set-row hidden[!u.catch_up] {
+                    span { "Reviews a day while catching up" }
+                    input.short type="number" form="study" name="catch_up_reviews" min="1" max="9999" value=(u.catch_up_reviews);
+                }
+                div.set-row title="No cards then, on the website or through agents. You can still study anyway." {
+                    span { "Quiet hours" }
+                    span.pair { (hour_select("quiet_from", "Quiet from", u.quiet_from)) " – " (hour_select("quiet_to", "Quiet until", u.quiet_to)) }
+                }
             }
-            div.form-foot.end { button.btn.primary type="submit" { "Save" } }
+        }
+    }
+}
+
+fn day_section(u: &User) -> Markup {
+    html! {
+        section.set id="day" {
+            div.set-about { h2 { "Day and text" } p { "When a new day starts, and how large the text is." } }
+            div.set-rows {
+                label.set-row {
+                    span { "Timezone" }
+                    input type="text" form="prefs" name="timezone" value=(u.timezone) list="tzs" required autocapitalize="none";
+                    datalist id="tzs" { @for tz in chrono_tz::TZ_VARIANTS.iter() { option value=(tz.name()); } }
+                }
+                label.set-row {
+                    span { "New day starts at" }
+                    span.pair { input.short type="number" form="prefs" name="rollover_hour" min="0" max="23" value=(u.rollover_hour); ":00" }
+                }
+                label.set-row {
+                    span { "Text size" }
+                    span.pair { input.short type="number" form="prefs" name="font_scale" min="80" max="200" step="10" value=(u.font_scale); "%" }
+                }
+            }
         }
     }
 }
 
 fn fsrs_section(u: &User, reviews: i64, custom: bool) -> Markup {
     html! {
-        h2 id="fsrs" { "FSRS" }
-        div.sheet.form {
-            div.line { "Parameters"
-                span.value {
+        section.set id="fsrs" {
+            div.set-about { h2 { "FSRS" } p { "The model that schedules your cards." } }
+            div.set-rows {
+                div.set-row {
                     @if custom {
-                        "Fitted to your reviews"
-                        @if let Some(t) = u.fsrs_params_updated_at { span.muted.small { " · " (format::when(&u.clock(), t)) } }
+                        span { "Fitted to your " (count(reviews, "review")) }
+                        @if let Some(t) = u.fsrs_params_updated_at { span.num.muted { (u.clock().date_of(t).format("%-d %b")) } }
                     } @else {
-                        "FSRS-6 defaults"
+                        span { "FSRS-6 defaults" }
+                        span.num.muted { (count(reviews, "review")) " so far" }
                     }
                 }
-            }
-            div.line { "Reviews so far" span.value { (format::number(reviews)) } }
-            @if let (Some(note), Some(t)) = (&u.optimize_note, u.optimized_at) {
-                div.line { "Last optimized" span.value { (capitalize(&format::when(&u.clock(), t))) } }
-                p.hint.muted.small { (note) }
-            }
-            form method="post" action="/settings/auto-optimize" data-autosubmit {
-                label.check {
-                    input type="checkbox" name="on" value="1" checked[u.auto_optimize];
-                    " Optimize every month by itself"
+                @if let Some(note) = &u.optimize_note { p.set-note { (note) } }
+                form method="post" action="/settings/auto-optimize" data-autosubmit {
+                    label.set-row title="Optimizing fits FSRS to your own memory. It helps once you have a few hundred reviews. New parameters are only kept when they predict your reviews better." {
+                        span { "Optimize every month by itself" }
+                        input.switch type="checkbox" role="switch" name="on" value="1" checked[u.auto_optimize];
+                    }
+                    noscript { button.btn type="submit" { "Save" } }
                 }
-                noscript { button.btn type="submit" { "Save" } }
-            }
-            p.hint.muted.small {
-                "Optimizing fits FSRS to your own memory. It helps once you have a few hundred reviews. New parameters are only kept when they predict your reviews better."
-            }
-        }
-        (params_pills(u, custom))
-        div.form-foot.end {
-            form method="post" action="/settings/optimize" {
-                button.btn type="submit" { "Optimize now" }
-            }
-        }
-        @if custom {
-            details.danger {
-                summary { "Go back to the default parameters…" }
-                form method="post" action="/settings/reset-params" {
-                    p { "Your fitted parameters are dropped. You can optimize again any time." }
-                    button.btn.danger type="submit" { "Use defaults" }
+                (switch("prefs", "optimize_include_agent", u.optimize_include_agent, "Count reviews done through agents"))
+                div.set-links {
+                    form.inline method="post" action="/settings/optimize" { button.link type="submit" { "Optimize now" } }
+                    (params_pills(u, custom))
+                    @if custom {
+                        details.danger {
+                            summary { "Back to defaults…" }
+                            form method="post" action="/settings/reset-params" {
+                                p.small { "Your fitted parameters are dropped. You can optimize again any time." }
+                                button.btn.danger type="submit" { "Use defaults" }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -175,18 +177,29 @@ fn params_pills(u: &User, custom: bool) -> Markup {
     }
 }
 
-fn account_section() -> Markup {
+fn account_section(u: &User) -> Markup {
     html! {
-        h2 id="password" { "Change password" }
-        form method="post" action="/settings/password" {
-            div.sheet.form {
-                label.line { "Current password" input type="password" name="current" required autocomplete="current-password"; }
-                label.line { span { "New password " span.muted { "(8 or more characters)" } } input type="password" name="new" required minlength="8" autocomplete="new-password"; }
+        section.set id="account" {
+            div.set-about { h2 { "Account" } p { "Logged in as " (u.handle()) "." } }
+            div.set-rows {
+                div.set-links {
+                    a.go href="/presets" { "Presets" }
+                    a.go href="/access" { "Connected apps" }
+                    a.go href="/settings/types" { "Card types" }
+                    a.go href="/invites" { "Invite someone" }
+                    details.password {
+                        summary { "Change password" }
+                        form method="post" action="/settings/password" {
+                            label.line { "Current password" input type="password" name="current" required autocomplete="current-password"; }
+                            label.line { span { "New password " span.muted { "(8 or more characters)" } } input type="password" name="new" required minlength="8" autocomplete="new-password"; }
+                            button.btn type="submit" { "Change password" }
+                        }
+                    }
+                    form.inline.logout method="post" action="/logout" { button.link type="submit" { "Log out" } }
+                }
+                p.build { "Build " (env!("AINKI_BUILD")) }
             }
-            div.form-foot.end { button.btn type="submit" { "Change password" } }
         }
-        form.logout method="post" action="/logout" { button.btn type="submit" { "Log out" } }
-        p.muted.small.build { "Build " (env!("AINKI_BUILD")) }
     }
 }
 

@@ -35,17 +35,16 @@ pub(crate) fn auth_form(
         None,
         html! {
             h1.brand-big { (logo(28)) "AiNKI" }
-            p.muted { "Remember what you learn." }
-            h2 { (title) }
+            p.muted.tagline { "Remember what you learn." }
+            h2.sr-only { (title) }
             @if let Some(e) = error { p.notice role="alert" { (e) } }
             @if next.is_some_and(|n| n.starts_with("/oauth/")) {
                 p.notice { "Log in to connect an app to your AiNKI account." }
             }
-            form method="post" action=(action) {
+            form.auth method="post" action=(action) {
                 label {
-                    "Username"
-                    @if !signup { span.muted { " (name or name#1234)" } }
-                    input type="text" name="username" required autocomplete="username" autocapitalize="none" autocorrect="off";
+                    "Name"
+                    input type="text" name="username" placeholder=[(!signup).then_some("name or name#1234")] required autocomplete="username" autocapitalize="none" autocorrect="off";
                 }
                 label {
                     "Password"
@@ -59,9 +58,11 @@ pub(crate) fn auth_form(
                 button.btn.primary type="submit" { (title) }
             }
             @if signup {
-                p { "Already have an account? " a href=(format!("/login{next_q}")) { "Log in" } }
+                p.auth-foot { "Already have an account? " a href=(format!("/login{next_q}")) { "Log in" } }
             } @else if allow_signup {
-                p { "New here? " a href=(format!("/signup{next_q}")) { "Create an account" } }
+                p.auth-foot { "New here? " a href=(format!("/signup{next_q}")) { "Create an account" } }
+            } @else {
+                p.auth-foot { "New here? AiNKI is invite only. Ask someone who uses it." }
             }
         },
     )

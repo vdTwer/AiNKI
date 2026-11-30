@@ -49,7 +49,6 @@ use crate::{
 
 /// One module per area of the site. Each sees everything here and in its
 /// siblings, so moving a function between pages changes no imports.
-pub mod charts;
 mod pages {
     pub mod admin;
     pub mod auth;
@@ -658,7 +657,7 @@ fn page(
                 main inert[user.is_some_and(|u| study::quiet_until(u, now()).is_some())] {
                     (body)
                     @if user.is_some_and(|u| !u.is_admin) {
-                        p.keys-hint { "Press " button.link type="button" popovertarget="keys" { "?" } " for keys" }
+                        p.keys-hint { "Press " button.link type="button" popovertarget="keys" { "?" } " for keys." }
                     }
                 }
                 @if user.is_some_and(|u| !u.is_admin) {
@@ -723,27 +722,29 @@ fn main_nav(nav: Option<Nav>) -> Markup {
     let current = |n: Nav| (nav == Some(n)).then_some("page");
     html! {
         nav.top aria-label="Main" {
-            a.brand href="/" data-label="AiNKI" aria-current=[current(Nav::Decks)] { (logo(16)) "AiNKI" }
-            a href="/study" data-label="Study" aria-current=[current(Nav::Study)] { "Study" }
+            a.brand href="/" data-label="AiNKI" { (logo(16)) "AiNKI" }
+            a href="/" data-label="Today" aria-current=[current(Nav::Decks)] { "Today" }
             a href="/cards/new" data-label="Add" aria-current=[current(Nav::Add)] { "Add" }
             a href="/stats" data-label="Stats" aria-current=[current(Nav::Stats)] { "Stats" }
             a href="/settings" data-label="Settings" aria-current=[current(Nav::Settings)] { "Settings" }
-            a href="/find" aria-label="Find" { "Find" }
+            a.find-key href="/find" aria-label="Find" title="Find (/)" { kbd { "/" } }
         }
     }
 }
 
 /// Quiet hours: one dark screen over everything. The
-/// only way past is a faint "study anyway" at the bottom that asks twice.
+/// only way past is a faint "I really need to study now" at the bottom that asks twice.
 /// Two folds, so it works without JavaScript.
 fn sleep_wall(u: &User) -> Markup {
     html! {
         @if let Some(until) = study::quiet_until(u, now()) {
             div.sleep-wall role="dialog" aria-modal="true" aria-labelledby="sleep-title" {
-                h1 #sleep-title { "Go to sleep." }
-                p { "Your cards open again at " (clock_time(&u.clock(), until)) "." }
+                div.sleep-col {
+                p.label { "Quiet hours" }
+                h1 #sleep-title { "Rest until " (clock_time(&u.clock(), until)) "." }
+                p.why { "Sleep keeps what you studied today. Agents won't quiz you now either." }
                 details.sleep-anyway {
-                    summary { "study anyway" }
+                    summary { "I really need to study now" }
                     p { "Sleep is when today's cards settle. Studying now costs more than it brings." }
                     details {
                         summary { "I know. Study anyway." }
@@ -751,6 +752,7 @@ fn sleep_wall(u: &User) -> Markup {
                             button type="submit" { "Yes, open my cards until " (clock_time(&u.clock(), until)) }
                         }
                     }
+                }
                 }
             }
         }
@@ -783,7 +785,7 @@ fn done_check(size: u32, class: &'static str) -> Markup {
 /// The page this one belongs to, as one quiet line above the heading:
 /// "‹ Spanish".
 fn parent(href: &str, label: &str) -> Markup {
-    html! { p.parent { a href=(href) { span aria-hidden="true" { "‹ " } (label) } } }
+    html! { p.crumb { a href=(href) { (label) } " /" } }
 }
 
 fn flash(msg: Option<&str>) -> Markup {

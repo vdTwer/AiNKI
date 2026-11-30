@@ -65,38 +65,73 @@ pub(crate) async fn attention_page(
         Some(id) => Some(app.deck(&access, id).await?),
         None => None,
     };
+    let names: HashMap<i64, String> = app
+        .decks(&access)
+        .await?
+        .into_iter()
+        .map(|d| {
+            (d.id, d.name.rsplit("::").next().unwrap_or_default().to_string())
+        })
+        .collect();
+    let n = num::usize_i64(found.len());
     Ok(layout_in(
-        Nav::Decks,
+        Nav::Stats,
         "Needs a look",
         Some(&user.0),
         html! {
             (flash(msg.as_deref()))
             @if let Some(d) = &deck { (parent(&format!("/decks/{}", d.id), &deck_plain(&d.name))) }
-            h1 { "Needs a look" }
+            h1.page-title { "Needs a look" }
             @if found.is_empty() {
-                p { "Nothing right now. The coach looks for cards you keep forgetting, cards that ask for several things at once, and cards that look alike." }
+                p.lede { "Nothing right now. AiNKI looks for cards you keep forgetting, cards that ask for several things at once, and cards that look alike." }
             } @else {
-                p.muted {
-                    "The coach noticed " (count(num::usize_i64(found.len()), "card")) ". Open one to see why and what you can do. Nothing changes unless you pick something."
+                p.lede {
+                    (capitalize(&super::cards::count_word(n))) " " (if n == 1 { "card costs" } else { "cards cost" })
+                    " you more than " (if n == 1 { "it should" } else { "they should" }) ". AiNKI flags them by simple rules; you decide."
                 }
-                ul.list.cards {
+                ul.looks {
                     @for a in &found {
-                        li {
-                            a.row href=(format!("/cards/{}", a.card.id)) {
-                                span.grow {
-                                    @if a.card.front.is_empty() { "[image]" } @else { (truncate(&a.card.front, 80)) }
-                                    br;
-                                    span.muted.small { (a.flags.iter().map(|f| f.kind.label()).collect::<Vec<_>>().join(" · ")) }
-                                }
-                                span.chev aria-hidden="true" { "›" }
-                            }
+                        @for f in &a.flags {
+                            (look_row(a, f, names.get(&a.card.deck_id).map_or("", String::as_str)))
                         }
                     }
                 }
             }
+            p.faint.small.looks-note { "Connected apps see this list too and can suggest rewrites." }
         },
     )
     .into_response())
+}
+
+/// One flagged card: its front and deck, what was noticed, and what to do.
+fn look_row(a: &coach::Attention, f: &coach::Flag, deck: &str) -> Markup {
+    let card = &a.card;
+    let id = card.id;
+    html! {
+        li {
+            div.what {
+                a.row.face href=(format!("/cards/{id}")) {
+                    @if card.front.is_empty() { "[image]" } @else { (truncate(&card.front, 60)) }
+                }
+                span.deck { (deck) }
+            }
+            div.why {
+                span.kind { (f.kind.label()) }
+                span { (f.reason) }
+            }
+            form.look-acts method="post" action=(format!("/cards/{id}/keep-{}", f.kind.as_str())) {
+                @if let Some(other) = f.other_card {
+                    a.go href=(format!("/cards/{other}")) { "Compare" }
+                } @else if f.kind != coach::Kind::Duplicate && card.multi.is_none() && coach::list_items(&card.back) >= 2 {
+                    button.link.go type="submit" formaction=(format!("/cards/{id}/learn-items")) { "Make it a multicard" }
+                } @else if splittable(card) {
+                    a.go href=(format!("/cards/{id}/split")) { "Split into cards" }
+                }
+                a.quiet href=(format!("/cards/{id}?edit=1")) { "Edit" }
+                button.link.keep type="submit" { "Keep" }
+            }
+        }
+    }
 }
 
 /// The cards a split starts from: one per item of the back, each with the

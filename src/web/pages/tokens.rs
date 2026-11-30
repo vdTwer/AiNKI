@@ -27,7 +27,6 @@ pub(crate) async fn access_page(
     let access = user.access();
     let tokens = app.list_tokens(user.0.id).await?;
     let decks = app.decks(&access).await?;
-    let clock = user.0.clock();
     let url = mcp_url(&app, &headers);
     Ok(layout_in(
         Nav::Settings,
@@ -36,11 +35,19 @@ pub(crate) async fn access_page(
         html! {
             (flash(msg.as_deref()))
             (parent("/settings", "Settings"))
-            h1 { "Connected apps" }
-            (connect_steps(&url))
-            (extension_offer())
-            (connected_tokens(&tokens, &clock))
+            h1.page-title { "Connected apps" }
+            p.lede { "Apps and AI assistants that can add cards, quiz you or read your stats. You choose which decks each one sees." }
+            // Each way in opens below the row when its link is followed
+            // (CSS :target), so nothing jumps and no script is needed.
+            p.connect-row {
+                a.btn.primary href="#connect" { "Connect Claude" }
+                a.quiet href="#by-hand" { "Create a token by hand" }
+                a.quiet href=(EXTENSION_URL) { "Get the Firefox extension" }
+            }
+            section.way #connect { (connect_steps(&url)) }
             (token_form(&decks))
+            (connected_tokens(&tokens))
+            p.faint.small { "Reviews done through an app are marked and kept apart in your stats." }
         },
     )
     .into_response())
@@ -49,7 +56,6 @@ pub(crate) async fn access_page(
 fn connect_steps(url: &str) -> Markup {
     let https = url.starts_with("https://");
     html! {
-        h2 { "Connect Claude" }
         ol.prose {
             li { "In Claude, open " strong { "Settings → Connectors" } " and choose " strong { "Add custom connector" } "." }
             li { "Name it AiNKI and paste this URL:" pre.copy { (url) } }
@@ -70,43 +76,34 @@ fn connect_steps(url: &str) -> Markup {
 /// repository publishes a GitHub release with this file.
 const EXTENSION_URL: &str = "https://github.com/vdTwer/AiNKI-Extension/releases/latest/download/ainki.xpi";
 
-fn extension_offer() -> Markup {
+fn connected_tokens(tokens: &[(crate::auth::ApiToken, Vec<String>)]) -> Markup {
     html! {
-        h2 { "Firefox extension" }
-        p { "Turn selected text and images on any page into cards. Firefox asks before it installs; then connect it with your AiNKI address." }
-        p { a.btn.primary href=(EXTENSION_URL) { "Get the extension" } }
-    }
-}
-
-fn connected_tokens(
-    tokens: &[(crate::auth::ApiToken, Vec<String>)],
-    clock: &scheduler::Clock,
-) -> Markup {
-    html! {
-        h2 { "Connected" }
-        @if tokens.is_empty() { p.muted { "Nothing connected yet." } }
-        ul.list hidden[tokens.is_empty()] {
-            @for (t, deck_names) in tokens {
-                li.item {
-                    div.grow {
-                        strong { (t.name) } " "
-                        @if t.oauth_client_id.is_some() { span.small { "(connected app)" } } @else { code { (t.prefix) "…" } }
-                        br;
-                        span.small {
-                            (if t.can_write { "read & write" } else { "read only" })
-                            (if t.can_review { " · can review" } else { "" })
-                            " · "
-                            @if t.all_decks { "all decks" } @else { (deck_names.iter().map(|n| deck_plain(n)).collect::<Vec<_>>().join(", ")) }
+        @if tokens.is_empty() { p.muted.none { "Nothing connected yet." } }
+        @else {
+            p.label.apps-head { span { "Connected" } span { "Last used" } }
+            ul.apps {
+                @for (t, deck_names) in tokens {
+                    li {
+                        div {
+                            span.name { (t.name) }
+                            @if t.oauth_client_id.is_none() { " " code.faint { (t.prefix) "…" } }
+                            br;
+                            span.sub {
+                                @if t.all_decks { "All decks" } @else { (deck_names.iter().map(|n| deck_plain(n)).collect::<Vec<_>>().join(", ")) }
+                                " · "
+                                (match (t.can_write, t.can_review) {
+                                    (true, true) => "add, quiz, stats",
+                                    (true, false) => "add cards, stats",
+                                    (false, true) => "quiz, stats",
+                                    (false, false) => "read only",
+                                })
+                            }
                         }
-                        br;
-                        span.muted.small {
-                            "Last used "
-                            (t.last_used_at.map_or_else(|| "never".into(), |ts| format::when(clock, ts)))
-                        }
-                    }
-                    form method="post" action=(format!("/access/{}/revoke", t.id)) {
-                        button.btn.danger type="submit" {
-                            (if t.oauth_client_id.is_some() { "Disconnect" } else { "Revoke" })
+                        span.num.used { (t.last_used_at.map_or_else(|| "never".into(), ago)) }
+                        form method="post" action=(format!("/access/{}/revoke", t.id)) {
+                            button.link.danger type="submit" {
+                                (if t.oauth_client_id.is_some() { "Disconnect" } else { "Revoke" })
+                            }
                         }
                     }
                 }
@@ -136,8 +133,7 @@ pub(crate) fn permission_fields(decks: &[Deck]) -> Markup {
 
 fn token_form(decks: &[Deck]) -> Markup {
     html! {
-        details {
-            summary { "Create a token by hand" }
+        section.way #by-hand {
             p.small { "For agents without OAuth support: they send the token as " code { "Authorization: Bearer <token>" } "." }
             form method="post" action="/access/new" {
                 label { "Name" input type="text" name="name" required placeholder="e.g. Claude"; }
@@ -225,4 +221,16 @@ pub(crate) async fn token_revoke(
         }
         .await,
     )
+}
+
+/// "2 h ago", "9 d ago", "today": when an app was last used, in short.
+fn ago(ts: i64) -> String {
+    let secs = crate::now() - ts;
+    if secs < 3600 {
+        "just now".into()
+    } else if secs < 86_400 {
+        format!("{} h ago", secs / 3600)
+    } else {
+        format!("{} d ago", secs / 86_400)
+    }
 }

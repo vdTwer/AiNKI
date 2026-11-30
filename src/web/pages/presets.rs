@@ -62,28 +62,45 @@ pub(crate) async fn presets_page(
     .into_response())
 }
 
-/// A preset written as a sheet: its name large, a description, then
-/// its numbers as lines.
+/// A preset as drawn: sections under ink rules, each a title on the left
+/// and its rows on the right. `cost` is the workload row under the aim.
 pub(crate) fn preset_sheet(
     p: &crate::service::Preset,
-    used_by: &[String],
+    cost: Option<Markup>,
 ) -> Markup {
+    let aim = format!("{:.0}", p.desired_retention * 100.0);
     html! {
-        div.sheet.form {
-            label.title { span.face-label { "Name" } input type="text" name="name" required value=(p.name); }
-            label.title { span.face-label { "Description " span.muted.optional { "(optional)" } }
-                textarea name="description" rows="2" placeholder="When to use it" { (p.description) }
+        section.set {
+            div.set-about { h2 { "How much to remember" } p { "Each point of recall costs time." } }
+            div.set-rows {
+                label.aim-row for="aim" {
+                    span { "Recall I aim for" }
+                    output.aim-value for="aim" { (aim) "%" }
+                }
+                input #aim type="range" name="desired_retention" min="70" max="97" step="1" value=(aim) data-show=".aim-value";
+                @if let Some(c) = cost { (c) }
             }
-            @if !used_by.is_empty() { p.hint.muted.small { "Used by " (used_by.iter().map(|d| deck_plain(d)).collect::<Vec<_>>().join(", ")) } }
-            hr.divider;
-            label.line { "How much to remember"
-                span.field { input type="number" name="desired_retention" min="70" max="99" step="1" required value=(format!("{:.0}", p.desired_retention * 100.0)); span.unit { "%" } }
+        }
+        section.set {
+            div.set-about { h2 { "Daily limits" } }
+            div.set-rows {
+                label.set-row { span { "New cards per day" } input.short type="number" name="new_per_day" min="0" required value=(p.new_per_day); }
+                label.set-row { span { "Reviews per day" } input.short type="number" name="reviews_per_day" min="0" required value=(p.reviews_per_day); }
             }
-            label.line { "New cards per day" input type="number" name="new_per_day" min="0" required value=(p.new_per_day); }
-            label.line { "Reviews per day, at most" input type="number" name="reviews_per_day" min="0" required value=(p.reviews_per_day); }
-            hr.divider;
-            label.line { "Time to answer"
-                span.select {
+        }
+        section.set {
+            div.set-about { h2 { "Learning steps and longest gap" } p { "Short waits for new and missed cards; keep them under a day." } }
+            div.set-rows {
+                label.set-row { span { "Learning steps" } input.mid type="text" name="learning_steps" value=(p.learning_steps); }
+                label.set-row { span { "Relearning steps" } input.mid type="text" name="relearning_steps" value=(p.relearning_steps); }
+                label.set-row { span { "Longest gap between reviews" } span.pair { input.short type="number" name="max_interval" min="1" required value=(p.max_interval); "days" } }
+            }
+        }
+        section.set {
+            div.set-about { h2 { "Answering" } p { "Only for cards you have seen before." } }
+            div.set-rows {
+                label.set-row title="When time runs out the card counts as forgotten. You can add 10 seconds once per card." {
+                    span { "Time to answer" }
                     select name="time_limit" {
                         @for secs in TIME_LIMITS {
                             option value=(secs) selected[*secs == p.time_limit] { (time_limit_words(*secs)) }
@@ -93,19 +110,14 @@ pub(crate) fn preset_sheet(
                         }
                     }
                 }
+                label.set-row { span { "Type the answer before it's shown" } input.switch type="checkbox" role="switch" name="typed_answers" value="1" checked[p.typed_answers]; }
             }
-            p.hint.muted.small { "Only for cards you have seen before. When time runs out the card counts as forgotten. You can add 10 seconds once per card." }
-            label.check { input type="checkbox" name="typed_answers" value="1" checked[p.typed_answers]; " Type the answer before it's shown" }
-            // The hard values sit under a fold; most people never need them.
-            details.more {
-                summary { "Learning steps and longest gap" }
-                label.line { span { "Learning steps " span.muted { "(e.g. 10m or 1m 10m)" } }
-                    input type="text" name="learning_steps" value=(p.learning_steps);
-                }
-                label.line { "Relearning steps" input type="text" name="relearning_steps" value=(p.relearning_steps); }
-                label.line { "Longest gap between reviews"
-                    span.field { input type="number" name="max_interval" min="1" required value=(p.max_interval); span.unit { "days" } }
-                }
+        }
+        section.set {
+            div.set-about { h2 { "Name" } }
+            div.set-rows {
+                label.set-row { span { "Name" } input.wide type="text" name="name" required value=(p.name); }
+                label.set-row { span { "Description" } input.wide type="text" name="description" placeholder="When to use it" value=(p.description); }
             }
         }
     }
@@ -161,13 +173,13 @@ pub(crate) fn preset_new_view(
         "New preset",
         Some(user),
         html! {
-            (parent("/presets", "Presets"))
-            h1 { "New preset" }
+            p.crumb { a href="/presets" { "Presets" } " /" }
+            h1.page-title { "New preset" }
             (form_error(error))
-            form method="post" action="/presets/new" {
+            form.preset-form method="post" action="/presets/new" {
                 input type="hidden" name="template" value=(template);
-                (preset_sheet(draft, &[]))
-                div.form-foot.end { button.btn.primary type="submit" { "Create preset" } }
+                (preset_sheet(draft, None))
+                div.form-foot.save-row { button.btn.primary type="submit" { "Create preset" } a href="/presets" { "Cancel" } }
             }
         },
     )
@@ -236,60 +248,48 @@ pub(crate) async fn preset_view(
         Some(user),
         html! {
             (flash(msg))
-            (parent("/presets", "Presets"))
-            h1 { "Edit preset" }
-            (form_error(error))
-            form method="post" action=(format!("/presets/{id}")) {
-                (preset_sheet(draft.unwrap_or(&p), &decks))
-                div.form-foot.end { button.btn.primary type="submit" { "Save" } }
+            p.crumb { a href="/presets" { "Presets" } " /" }
+            h1.page-title { (p.name) }
+            p.muted.used-by {
+                @if decks.is_empty() { "No deck uses it." }
+                @else { "Used by " (count(num::usize_i64(decks.len()), "deck")) ": " (decks.iter().map(|d| deck_plain(d)).collect::<Vec<_>>().join(", ")) "." }
             }
-            (preset_cost(user, &p, &workload, days))
+            (form_error(error))
+            form.preset-form method="post" action=(format!("/presets/{id}")) {
+                (preset_sheet(draft.unwrap_or(&p), Some(preset_cost(user, &p, &workload, days))))
+                div.form-foot.save-row { button.btn.primary type="submit" { "Save" } a href="/presets" { "Cancel" } }
+            }
             (preset_decks(id, &decks))
         },
     ))
 }
 
+/// What each aim would cost, in reviews a day, the preset's own marked.
 fn preset_cost(
     user: &User,
     p: &crate::service::Preset,
     workload: &[crate::tuning::Workload],
     days: usize,
 ) -> Markup {
-    let id = p.id;
+    let own = if p.has_own_params() {
+        format!(
+            "This preset has FSRS parameters of its own{}.",
+            p.fsrs_params_updated_at.map_or_else(String::new, |t| format!(
+                ", fitted {}",
+                format::when(&user.clock(), t)
+            ))
+        )
+    } else {
+        "It uses your FSRS parameters.".to_string()
+    };
     html! {
-        h2 id="cost" { "What it costs" }
-        p.muted.small {
-            "A simulation of the next "
-            @for (n, (d, label)) in [(30, "30 days"), (90, "90 days"), (365, "year")].into_iter().enumerate() {
-                @if n > 0 { " · " }
-                @if d == days { (label) } @else { a href=(format!("/presets/{id}?days={d}#cost")) { (label) } }
-            }
-            ", with your memory model and "
-            @if p.new_per_day == 0 { "no new cards" } @else { (count(p.new_per_day, "new card")) " a day" }
-            ". Higher retention means more reviews but more remembered."
-        }
-        div.fit {
-            table.workload {
-                thead { tr { th { "Remember" } th.num { "Minutes a day" } th.num { "Reviews a day" } th.num { "Known at the end" } } }
-                tbody {
-                    @for w in workload {
-                        tr.current[w.current] {
-                            th scope="row" { (format!("{:.0}%", w.retention * 100.0)) @if w.current { span.muted.small { " this preset" } } }
-                            td.num { (format!("{:.0}", w.minutes_per_day.max(0.0))) }
-                            td.num { (format::number(num::f64_i64(w.reviews_per_day.round()))) }
-                            td.num { (format::number(num::f64_i64(w.remembered.round()))) }
-                        }
-                    }
+        div.cost role="table" aria-label="What each aim costs" title=(format!("A simulation of the next {days} days with your memory model and {} a day. {own}", count(p.new_per_day, "new card"))) {
+            @for w in workload {
+                div.current[w.current] role="row" {
+                    span role="cell" { (format!("{:.0}%", w.retention * 100.0)) }
+                    br;
+                    span role="cell" { (format::number(num::f64_i64(w.reviews_per_day.round()))) " / day" }
                 }
-            }
-        }
-        p.muted.small {
-            @if p.has_own_params() {
-                "This preset has FSRS parameters of its own, fitted to its reviews"
-                @if let Some(t) = p.fsrs_params_updated_at { " " (format::when(&user.clock(), t)) }
-                "."
-            } @else {
-                "This preset uses your FSRS parameters. Once its decks have about 400 reviews, optimizing fits it on its own."
             }
         }
     }
