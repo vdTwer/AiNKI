@@ -18,6 +18,8 @@ pub struct Stats {
     /// Different cards answered today (a card can be answered more than once).
     pub cards_today: i64,
     pub minutes_today: f64,
+    /// Share of today's answers that weren't Again.
+    pub right_today: Option<f64>,
     /// Share of mature-ish (review-state) recalls that succeeded, last 30 days.
     pub true_retention_30d: Option<f64>,
     /// How many review-state answers the retention figure is based on.
@@ -28,6 +30,8 @@ pub struct Stats {
     /// ("2026-10-21").
     pub forecast: Vec<(String, i64)>,
     pub average_retrievability: Option<f64>,
+    /// The same per deck, by deck id.
+    pub recall_by_deck: Vec<(i64, f64)>,
     /// Typical thinking time per answer over the last 30 days, in seconds.
     pub seconds_per_review: Option<f64>,
 }
@@ -43,6 +47,17 @@ impl Stats {
             self.seconds_per_review.unwrap_or(Self::GUESS_SECONDS_PER_REVIEW);
         num::f64_i64((num::i64_f64(cards) * seconds / 60.0).ceil())
     }
+}
+
+/// Answers in a stretch of days, against the stretch before it.
+#[derive(Debug, Clone, Default)]
+pub struct Period {
+    pub days: i64,
+    pub reviews: i64,
+    pub previous: i64,
+    pub ms: i64,
+    /// Answers by thinking time: 0-1 s, 1-2 s, ..., 11 s and more.
+    pub times: [i64; 12],
 }
 
 /// Days of history the desktop stats charts show: twelve whole weeks.
@@ -158,6 +173,7 @@ impl App {
             .collect::<std::result::Result<_, _>>()?;
         let mut forecast = vec![0i64; horizon];
         let (mut r_sum, mut r_n) = (0.0, 0);
+        let mut per_deck: HashMap<i64, (f64, u32)> = HashMap::new();
         for (deck, due, stability, last_review) in learned {
             let decay =
                 decays.get(&deck).copied().unwrap_or(fsrs::FSRS6_DEFAULT_DECAY);
@@ -176,10 +192,14 @@ impl App {
                     stability: num::f64_f32(s),
                     difficulty: 5.0,
                 };
-                r_sum += f64::from(fsrs::current_retrievability(
+                let r = f64::from(fsrs::current_retrievability(
                     memory, elapsed, decay,
                 ));
+                r_sum += r;
                 r_n += 1;
+                let e = per_deck.entry(deck).or_default();
+                e.0 += r;
+                e.1 += 1;
             }
         }
         stats.forecast = forecast
@@ -194,6 +214,12 @@ impl App {
                 )
             })
             .collect();
+        let mut by_deck: Vec<(i64, f64)> = per_deck
+            .into_iter()
+            .map(|(d, (sum, n))| (d, sum / f64::from(n)))
+            .collect();
+        by_deck.sort_by_key(|&(d, _)| d);
+        stats.recall_by_deck = by_deck;
         if r_n > 0 {
             stats.average_retrievability = Some(r_sum / f64::from(r_n));
         }
@@ -214,28 +240,30 @@ impl App {
             let sql = "SELECT COUNT(*), COUNT(DISTINCT card_id), COALESCE(SUM(duration_ms), 0),
                     COALESCE(SUM(state_before = 2), 0), COALESCE(SUM(state_before = 2 AND rating > 1), 0),
                     COALESCE(SUM(CASE WHEN duration_ms > 0 THEN duration_ms END), 0),
-                    COALESCE(SUM(duration_ms > 0), 0)
+                    COALESCE(SUM(duration_ms > 0), 0), COALESCE(SUM(rating > 1), 0)
                  FROM review_log
                  WHERE user_id = ? AND rating > 0 AND reviewed_at >= ? AND deck_id IN (SELECT value FROM json_each(?))";
             let user_id = access.user_id();
             let deck_ids = deck_ids.to_vec();
             async move {
-                let q =
-                    sqlx::query_as::<_, (i64, i64, i64, i64, i64, i64, i64)>(
-                        sql,
-                    )
-                    .bind(user_id)
-                    .bind(from)
-                    .bind(id_list(&deck_ids));
+                let q = sqlx::query_as::<
+                    _,
+                    (i64, i64, i64, i64, i64, i64, i64, i64),
+                >(sql)
+                .bind(user_id)
+                .bind(from)
+                .bind(id_list(&deck_ids));
                 q.fetch_one(&self.db).await
             }
         };
-        let (n, cards, ms, ..) = since(clock.start_of_today()).await?;
+        let (n, cards, ms, .., right) = since(clock.start_of_today()).await?;
         stats.reviews_today = n;
+        stats.right_today =
+            (n > 0).then(|| num::i64_f64(right) / num::i64_f64(n));
         stats.cards_today = cards;
         stats.minutes_today =
             (num::i64_f64(ms) / 60_000.0 * 10.0).round() / 10.0;
-        let (n, _, _, review_total, passed, timed_ms, timed) =
+        let (n, _, _, review_total, passed, timed_ms, timed, _) =
             since(clock.day_start(today - Duration::days(30))).await?;
         stats.reviews_30d = n;
         stats.retention_sample_30d = review_total;
@@ -276,6 +304,67 @@ impl App {
             .fetch_all(&self.db)
             .await?;
         Ok(streak_days(&studied))
+    }
+
+    /// The last `days` against the stretch before: reviews, time spent,
+    /// and how long answers took, in one-second bins.
+    ///
+    /// # Errors
+    ///
+    /// - `NotFound` if a deck is given that the access doesn't see.
+    /// - `Internal` if the database fails.
+    pub async fn period(
+        &self,
+        access: &Access,
+        deck_id: Option<i64>,
+        days: i64,
+    ) -> Result<Period> {
+        let deck_ids: Vec<i64> = match deck_id {
+            Some(id) => {
+                self.deck(access, id).await?;
+                vec![id]
+            }
+            None => {
+                self.decks(access).await?.into_iter().map(|d| d.id).collect()
+            }
+        };
+        let clock = access.user.clock();
+        let from = clock.day_start(clock.today() - Duration::days(days - 1));
+        let before =
+            clock.day_start(clock.today() - Duration::days(2 * days - 1));
+        let mut p = Period { days, ..Period::default() };
+        let (reviews, previous, ms): (i64, i64, i64) = sqlx::query_as(
+            "SELECT COALESCE(SUM(reviewed_at >= ?), 0), COALESCE(SUM(reviewed_at < ?), 0),
+                COALESCE(SUM(CASE WHEN reviewed_at >= ? THEN duration_ms END), 0)
+             FROM review_log WHERE user_id = ? AND rating > 0 AND reviewed_at >= ?
+                AND deck_id IN (SELECT value FROM json_each(?))",
+        )
+        .bind(from)
+        .bind(from)
+        .bind(from)
+        .bind(access.user_id())
+        .bind(before)
+        .bind(id_list(&deck_ids))
+        .fetch_one(&self.db)
+        .await?;
+        (p.reviews, p.previous, p.ms) = (reviews, previous, ms);
+        let bins: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT MIN(duration_ms / 1000, 11), COUNT(*) FROM review_log
+             WHERE user_id = ? AND rating > 0 AND duration_ms > 0 AND reviewed_at >= ?
+                AND deck_id IN (SELECT value FROM json_each(?))
+             GROUP BY 1",
+        )
+        .bind(access.user_id())
+        .bind(from)
+        .bind(id_list(&deck_ids))
+        .fetch_all(&self.db)
+        .await?;
+        for (bin, n) in bins {
+            if let Some(b) = p.times.get_mut(num::i64_usize(bin)) {
+                *b = n;
+            }
+        }
+        Ok(p)
     }
 
     /// The last twelve weeks, for the charts on the desktop stats page:

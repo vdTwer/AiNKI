@@ -191,6 +191,21 @@ impl App {
         Ok(recent.into_iter().find(|d| access.can_see_deck(*d)))
     }
 
+    /// Cards written today, for "Added 6 today" on the Add page.
+    ///
+    /// # Errors
+    ///
+    /// `Internal` if the database fails.
+    pub async fn cards_added_today(&self, access: &Access) -> Result<i64> {
+        Ok(sqlx::query_scalar(
+            "SELECT COUNT(*) FROM cards WHERE user_id = ? AND created_at >= ?",
+        )
+        .bind(access.user_id())
+        .bind(access.user.clock().start_of_today())
+        .fetch_one(&self.db)
+        .await?)
+    }
+
     /// # Errors
     ///
     /// `Internal` if the database fails.

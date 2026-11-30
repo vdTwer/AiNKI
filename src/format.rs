@@ -135,9 +135,9 @@ pub fn iso(ts: i64, clock: &Clock) -> String {
     })
 }
 
-/// "Tuesday, 20 October".
-pub fn long_date(clock: &Clock) -> String {
-    clock.today().format("%A, %-d %B").to_string()
+/// "Tue 20 Oct", for the date over Home.
+pub fn short_date(clock: &Clock) -> String {
+    clock.today().format("%a %-d %b").to_string()
 }
 
 /// A calendar day in words: "today", "tomorrow", "yesterday", or

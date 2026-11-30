@@ -149,7 +149,7 @@
     var dt = new DataTransfer();
     dt.items.add(f);
     input.files = dt.files;
-    input.dispatchEvent(new Event('change'));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
     return true;
   }
 
@@ -224,7 +224,7 @@
     });
     var key = cardForm.querySelector('.submit-key');
     if (key) {
-      if (/Mac|iPhone|iPad/.test(navigator.platform || '')) key.textContent = '⌘ ⏎';
+      if (/Mac|iPhone|iPad/.test(navigator.platform || '')) key.textContent = '⌘ + Enter';
       key.hidden = false;
     }
     cardForm.addEventListener('keydown', function (e) {
@@ -235,11 +235,25 @@
     });
   }
 
+  // A slider shows its value as it moves (the aim on a preset).
+  document.addEventListener('input', function (e) {
+    var sel = e.target.getAttribute && e.target.getAttribute('data-show');
+    var out = sel && document.querySelector(sel);
+    if (out) out.textContent = e.target.value + '%';
+  });
+
+  // A link to a folded part (#share) opens it.
+  if (location.hash) {
+    var folded = document.getElementById(location.hash.slice(1));
+    if (folded && folded.tagName === 'DETAILS') folded.open = true;
+  }
+
   // A form marked data-autosubmit saves as soon as it changes (a switch);
   // without JavaScript it has its own button.
   document.addEventListener('change', function (e) {
-    var form = e.target.closest && e.target.closest('form[data-autosubmit]');
-    if (!form) return;
+    // A field may sit outside its form and name it (form="prefs").
+    var form = e.target.form || (e.target.closest && e.target.closest('form'));
+    if (!form || !form.hasAttribute('data-autosubmit')) return;
     if (form.requestSubmit) form.requestSubmit(); else form.submit();
   });
 

@@ -57,7 +57,7 @@ test.describe('logged in from v1', () => {
     const [card] = sql<{ back: string; cloze: number }>('SELECT back, cloze FROM cards WHERE id = ?', state.listCardId);
     expect(card).toEqual({ back: '- {{ser}}\n- {{estar}}\n- {{ir}}', cloze: 1 });
     await page.goto(`/cards/${state.listCardId}`);
-    await expect(page.locator('main h2', { hasText: 'Parts' })).toBeVisible();
+    await expect(page.locator('main .kicker', { hasText: 'Parts' })).toBeVisible();
   });
 
   test('a v1 account old enough can invite at once', async ({ page }) => {

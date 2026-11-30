@@ -290,7 +290,6 @@ pub(crate) fn typed_faces(
 ) -> Markup {
     html! {
         div.card-area.typed {
-            (state_tag(card.card_state()))
             (type_frame_box(&typed.ty, &typed.fields_json(), if revealed { "solution" } else { "challenge" }, false))
             noscript { section.face.front { (face(&card.front, None)) } }
             div id="answer" {}

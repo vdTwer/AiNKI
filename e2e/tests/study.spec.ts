@@ -30,13 +30,13 @@ async function expectSameWindow(page: Page) {
 test('a whole session without a single page load', async ({ page, seed, account }) => {
   await threeCards(seed);
   await page.goto('/');
-  await page.locator('main a.start').click();
+  await page.locator('main .go-row').getByRole('link', { name: 'Study' }).click();
   await expect(page).toHaveURL(/\/study/);
   await markWindow(page);
 
   const seen: string[] = [];
   for (let i = 1; i <= 3; i++) {
-    await expect(count(page)).toHaveText(`${i} of 3`);
+    await expect(count(page)).toHaveText(`${i} / 3`);
     await expect(back(page)).toBeHidden();
     await expect(answers(page)).toBeHidden();
     const text = (await front(page).innerText()).trim();
@@ -69,7 +69,7 @@ test('keys: space shows the answer, 1 and 3 rate', async ({ page, seed, account 
   await page.keyboard.press(' ');
   await expect(back(page)).toBeVisible();
   await page.keyboard.press('1'); // Again
-  await expect(count(page)).toHaveText(/of 3/);
+  await expect(count(page)).toHaveText(/\/ 3/);
   await expect(back(page)).toBeHidden();
 
   await page.keyboard.press(' ');
@@ -113,7 +113,7 @@ test('undo brings the last card back, answer showing', async ({ page, seed, acco
   await answers(page).getByRole('button', { name: /good/i }).click();
   await expect(front(page)).not.toHaveText(first);
 
-  await page.getByRole('button', { name: /undo last answer/i }).click();
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(front(page)).toHaveText(first);
   await expect(back(page)).toBeVisible();
   expect(sql('SELECT 1 FROM review_log WHERE user_id = ?', account.id)).toHaveLength(0);
@@ -126,8 +126,7 @@ test('Again brings the card back in the same session', async ({ page, seed }) =>
   await showAnswer(page).click();
   await answers(page).getByRole('button', { name: /again/i }).click();
   // Nothing else is due, so its short learning step is not waited out:
-  // the card comes straight back, now marked as learning.
-  await expect(page.locator('main')).toContainText('Learning');
+  // the card comes straight back.
   await expect(front(page)).toHaveText('only card');
   await expect(showAnswer(page)).toBeVisible();
 });
@@ -171,8 +170,8 @@ test.describe('without JavaScript', () => {
     await showAnswer(page).click();
     await expect(back(page)).toBeVisible();
     await answers(page).getByRole('button', { name: /good/i }).click();
-    await expect(count(page)).toHaveText('2 of 3');
-    await page.getByRole('button', { name: /undo last answer/i }).click();
+    await expect(count(page)).toHaveText('2 / 3');
+    await page.getByRole('button', { name: 'Undo', exact: true }).click();
     await expect(back(page)).toBeVisible();
   });
 });
@@ -282,7 +281,7 @@ test('the count swaps to cards left on click, and stays that way', async ({ page
   await threeCards(seed);
   await page.goto('/study');
   const foot = page.locator('main .study-meta .count');
-  await expect(foot).toHaveText('1 of 3', { useInnerText: true });
+  await expect(foot).toHaveText('1 / 3', { useInnerText: true });
   await foot.click();
   await expect(foot).toHaveText('3 cards left', { useInnerText: true });
   // Kept across answers (no reload) and across page loads.
@@ -295,5 +294,5 @@ test('the count swaps to cards left on click, and stays that way', async ({ page
   await page.keyboard.press('Space');
   await expect(back(page)).toBeVisible();
   await foot.click();
-  await expect(foot).toHaveText('2 of 3', { useInnerText: true });
+  await expect(foot).toHaveText('2 / 3', { useInnerText: true });
 });

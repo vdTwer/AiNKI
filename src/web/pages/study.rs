@@ -60,28 +60,30 @@ pub(crate) fn study_foot(
     card_id: Option<i64>,
     leech: bool,
 ) -> Markup {
-    let pct = if total > 0 { (done * 50 / total).clamp(0, 100) } else { 0 };
     let total = total.max(1);
     let position = (done / 2 + 1).min(total);
+    // Fourteen blocks of 8px: the ones done in ink, the last (this card)
+    // in blue.
+    let blocks = (position * 14 + total - 1) / total;
+    let pct = blocks * 800 / 110;
     html! {
         div.study-foot {
-            div.progress role="progressbar" aria-label="Today's progress" aria-valuemin="0" aria-valuemax=(total) aria-valuenow=(done / 2) {
+            div.progress role="progressbar" aria-label=(format!("Today's progress, in {}", deck_plain(deck_name))) aria-valuemin="0" aria-valuemax=(total) aria-valuenow=(done / 2) {
                 div.bar data-progress=(pct) style=(format!("width:{pct}%")) {}
             }
             div.study-meta {
-                a href=(format!("/decks/{deck_id}")) { (deck_title(deck_name)) }
                 // Click to see what is left instead (app.js remembers it).
-                button.link.count type="button" {
-                    span.of { (position) " of " (total) }
+                button.link.count type="button" title=(format!("In {}", deck_plain(deck_name))) data-deck=(deck_id) {
+                    span.of { (position) " / " (total) }
                     span.left { (format::count(total - position + 1, "card")) " left" }
                 }
             }
             div.study-tools {
                 form method="post" action="/study/undo" {
                     @if let Some(d) = q_deck { input type="hidden" name="deck" value=(d); }
-                    button.link type="submit" { span { "Undo last answer" } }
+                    button.link type="submit" title="Undo the last answer" { span { "Undo" } }
                 }
-                @if let Some(id) = card_id { a href=(format!("/cards/{id}{}", CardFrom::study(q_deck).query())) { "Edit card" } }
+                @if let Some(id) = card_id { a href=(format!("/cards/{id}{}", CardFrom::study(q_deck).query())) title="Edit this card" { "Card" } }
                 // Desktop only: a break of your own. The card is covered and
                 // its clock stops (app.js).
                 @if card_id.is_some() {
@@ -111,11 +113,6 @@ pub(crate) const fn state_label(state: CardState) -> &'static str {
     }
 }
 
-/// A card's state, or "Suspended", for lists.
-pub(crate) const fn card_status(card: &Card) -> &'static str {
-    if card.suspended { "Suspended" } else { state_label(card.card_state()) }
-}
-
 /// Stored rating names as button words.
 pub(crate) fn rating_label(stored: &str) -> &str {
     match stored {
@@ -137,15 +134,6 @@ pub(crate) fn source_label(stored: &str) -> &str {
         "web" | "manual" => "On the website",
         other => other,
     }
-}
-
-pub(crate) fn state_tag(state: CardState) -> Markup {
-    let class = match state {
-        CardState::New => "new",
-        CardState::Learning | CardState::Relearning => "learning",
-        CardState::Review => "review",
-    };
-    html! { p.card-state { span.dot.(class) aria-hidden="true" {} (state_label(state)) } }
 }
 
 /// One card. The answer side and the rating buttons are always on the page;
@@ -261,7 +249,6 @@ pub(crate) async fn study_card(
 fn card_faces(card: &Card, revealed: bool, echo: &Markup) -> Markup {
     html! {
         div.card-area {
-            (state_tag(card.card_state()))
             section.face.front { (face(&card.front, card.front_image.as_deref())) }
             hr.divider hidden[!revealed];
             section.face.back id="answer" hidden[!revealed] {
@@ -626,7 +613,6 @@ pub(crate) fn cloze_study(
             @if let Some(d) = q_deck { input type="hidden" name="deck" value=(d); }
             (extras.sure_field)
             div.card-area {
-                (state_tag(card.card_state()))
                 section.face.front { (face(&card.front, card.front_image.as_deref())) }
                 @if known.is_empty() && !revealed {
                     (blanks_hint(n_asked))
@@ -646,8 +632,8 @@ pub(crate) fn cloze_study(
                 section.face.back.list id="answer" hidden[!revealed] {
                     (extras.echo)
                     @if let Some(img) = &card.back_image { img src=(format!("/media/{img}")) alt=""; }
-                    p.list-how { "Tap the ones you remembered." }
                     (cloze_answer(card, items, &asked, true))
+                    p.list-how { "Tap what you remembered." }
                 }
             }
             (extras.reveal_inside)
@@ -743,23 +729,36 @@ async fn session_end(
     let stats = app.stats(access, deck).await?;
     let next = app.next_review_at(access, deck).await?;
     let clock = access.user.clock();
+    let per_card = (stats.reviews_today > 0).then(|| {
+        stats.minutes_today * 60.0 / num::i64_f64(stats.reviews_today)
+    });
     Ok(html! {
     section.session-end {
         @if any_cards {
-            div.end-mark aria-hidden="true" { div.line {} (done_check(26, "check")) }
-            h1 { "All done." }
-            @if stats.cards_today > 0 {
-                p.summary {
-                    "Today you studied " (count(stats.cards_today, "card"))
-                    @if stats.minutes_today >= 0.5 { " in " (format::minutes(stats.minutes_today)) }
-                    "."
-                }
+            div.end-head {
+                div.progress.full role="img" aria-label="Everything done" { div.bar {} }
+                @if stats.cards_today > 0 { span.num { (stats.cards_today) " / " (stats.cards_today) } }
             }
+            div.end-mark aria-hidden="true" { (done_check(40, "check")) }
+            h1 { "All done." }
             p.summary {
+                @if stats.cards_today > 0 {
+                    (count(stats.cards_today, "card"))
+                    @if stats.minutes_today >= 0.5 { " in " (format::minutes(stats.minutes_today).trim_start_matches("about ")) }
+                    @if let Some(r) = stats.right_today { ", " (num::f64_i64((r * num::i64_f64(stats.reviews_today)).round())) " right" }
+                    ". "
+                }
                 @if let Some(t) = next {
-                    "Next cards are due " (format::when(&clock, t)) "."
+                    "Next cards come " (format::when(&clock, t)) "."
                 } @else {
                     "Nothing else is scheduled yet."
+                }
+            }
+            @if stats.cards_today > 0 {
+                dl.end-facts {
+                    div { dd { (format::percent(stats.right_today)) } dt { "right" } }
+                    @if let Some(s) = per_card { div { dd { (format!("{s:.1} s")) } dt { "per card" } } }
+                    @if let Some(r) = stats.average_retrievability { div { dd { (format::percent(Some(r))) } dt { "recall" } } }
                 }
             }
         } @else {
@@ -768,8 +767,11 @@ async fn session_end(
             p { a.btn.primary href=(match deck { Some(d) => format!("/cards/new?deck={d}"), None => "/cards/new".into() }) { "Add cards" } }
         }
         div.end-links {
-            a href="/" { "Back to decks" }
-            form method="post" action="/study/undo" {
+            a href="/" { "Back home" }
+            a.quiet href=(match deck { Some(d) => format!("/cards/new?deck={d}"), None => "/cards/new".into() }) { "Add cards" }
+            a.quiet href="/stats" { "Stats" }
+            // The ← key still undoes the last answer (app.js).
+            form hidden method="post" action="/study/undo" {
                 @if let Some(d) = deck { input type="hidden" name="deck" value=(d); }
                 button.link type="submit" { span { "Undo last answer" } }
             }
@@ -833,30 +835,31 @@ pub(crate) fn break_page(
         html! {
             (flash(msg))
             section.session-end.rest.break {
-                h1 { "Time for a break" }
-                @if due.smart && due.slowing {
-                    p.summary { "You have studied for " (format::count(due.studied, "minute")) ", and your answers are slowing down. A " (length) " break should bring you back." }
-                } @else if due.long {
-                    p.summary { "You have studied for " (format::count(due.studied, "minute")) " since your last break. Time for a longer one: " (format::count(due.length, "minute")) ". Get up and move about." }
-                } @else if due.smart {
-                    p.summary { "You have studied for " (format::count(due.studied, "minute")) " since your last break. A " (length) " break keeps you fresh for the next stretch." }
-                } @else {
-                    p.summary { "You have studied for " (format::count(due.studied, "minute")) ". Stand up, look out of the window, then carry on if you like." }
+                h1.break-title { "Time for a break" }
+                // With JavaScript the break runs here: parts.js counts it
+                // down and sends the Keep going form when it is over.
+                ainki-break seconds=(due.length * 60) {
+                    p.break-clock role="timer" aria-live="off" { (due.length) ":00" }
+                    div.break-line aria-hidden="true" { div.break-fill {} }
+                }
+                p.summary {
+                    @if due.smart && due.slowing {
+                        "You have studied for " (format::count(due.studied, "minute")) ", and your answers are slowing down. A " (length) " break should bring you back."
+                    } @else if due.long {
+                        "You have studied for " (format::count(due.studied, "minute")) " since your last break. Time for a longer one: " (format::count(due.length, "minute")) ". Get up and move about."
+                    } @else if due.smart {
+                        "You have studied for " (format::count(due.studied, "minute")) " since your last break. A " (length) " break keeps you fresh for the next stretch."
+                    } @else {
+                        "You have studied for " (format::count(due.studied, "minute")) ". Stand up, look out of the window, then carry on if you like."
+                    }
+                    span.auto { " The next card comes back by itself when the time is up." }
                 }
                 div.end-links {
-                    a href="/" { "Stop here" }
                     form id="keep-going" method="post" action="/study/keep-going" {
                         @if let Some(d) = deck { input type="hidden" name="deck" value=(d); }
                         button.link type="submit" { "Keep going" }
                     }
-                }
-                // With JavaScript the break runs here: parts.js counts it
-                // down and sends the form above when it is over.
-                ainki-break seconds=(due.length * 60) {
-                    p.break-clock role="timer" aria-live="off" { (due.length) ":00" }
-                    div.break-line aria-hidden="true" { div.break-fill {} }
-                    p.summary { "The next card comes back by itself when the time is up." }
-                    p { button.btn type="submit" form="keep-going" { "End break now" } }
+                    a.quiet href="/" { "Stop for today" }
                 }
             }
         },

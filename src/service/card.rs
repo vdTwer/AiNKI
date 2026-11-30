@@ -598,6 +598,8 @@ impl App {
                 cond.push_str(" AND state != 0 AND suspended = 0 AND due <= ?");
             }
             "suspended" => cond.push_str(" AND suspended = 1"),
+            "slipping" => cond
+                .push_str(" AND state != 0 AND suspended = 0 AND lapses >= 3"),
             other => {
                 return Err(AppError::bad(format!(
                     "unknown state filter '{other}'"

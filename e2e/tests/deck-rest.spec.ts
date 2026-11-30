@@ -40,7 +40,7 @@ test('an archived deck leaves the list and comes back on restore', async ({ page
   await seed.cards(old, [['Q', 'A']]);
 
   await page.goto(`/decks/${old}/edit`);
-  await page.getByRole('button', { name: 'Archive deck' }).click();
+  await page.getByRole('button', { name: 'Archive', exact: true }).click();
   await expect(page).toHaveURL(/\/$/);
   await expect(flash(page)).toContainText('Deck archived.');
   await expect(page.locator('ul.decks')).not.toContainText('Old exam');
@@ -50,7 +50,7 @@ test('an archived deck leaves the list and comes back on restore', async ({ page
   await expect(page.locator('select[name=deck] option', { hasText: 'Old exam' })).toHaveCount(0);
 
   await page.goto('/');
-  await page.getByRole('link', { name: '1 archived deck' }).click();
+  await page.getByRole('link', { name: 'Archived (1)' }).click();
   await expect(page).toHaveURL(/\/decks\/archived$/);
   await page.getByRole('link', { name: /Old exam/ }).click();
   await expect(page.locator('main')).toContainText('Archived.');

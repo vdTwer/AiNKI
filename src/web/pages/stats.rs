@@ -10,6 +10,8 @@ use crate::web::*;
 #[derive(Deserialize)]
 pub(crate) struct StatsQuery {
     pub(crate) deck: Option<i64>,
+    /// "week" (the default), "month" or "year".
+    pub(crate) range: Option<String>,
 }
 
 /// Everything the Stats page shows, for all decks or one.
@@ -18,17 +20,16 @@ pub(crate) struct StatsPage {
     pub(crate) s: Stats,
     pub(crate) cal: crate::tuning::Calibration,
     pub(crate) sure: study::Confidence,
-    /// The last seven days, on the stats of all decks only.
-    pub(crate) week: Option<insight::Week>,
     pub(crate) retention: Vec<insight::DeckRetention>,
     pub(crate) history: crate::service::History,
     /// The week ahead, with the cards that come back after you study them.
     pub(crate) outlook: Outlook,
     /// What studying asks for today, as on Home.
     pub(crate) total_due: i64,
-    /// What the coach would say, most important first; it speaks about
-    /// everything, so only on the stats of all decks.
-    pub(crate) notes: Vec<Advice>,
+    /// The answers of the chosen stretch, against the one before.
+    pub(crate) period: crate::service::Period,
+    /// The decks shown, with their aims.
+    pub(crate) decks: Vec<(Deck, f64)>,
 }
 
 impl StatsPage {
@@ -36,6 +37,7 @@ impl StatsPage {
         app: &App,
         access: &Access,
         deck: Option<i64>,
+        days: i64,
     ) -> Result<Self, AppError> {
         let the_deck = async {
             match deck {
@@ -43,7 +45,17 @@ impl StatsPage {
                 None => Ok(None),
             }
         };
-        let (the_deck, s, cal, sure, retention, history, summaries) = tokio::try_join!(
+        let (
+            the_deck,
+            s,
+            cal,
+            sure,
+            retention,
+            history,
+            summaries,
+            period,
+            presets,
+        ) = tokio::try_join!(
             the_deck,
             app.stats(access, deck),
             app.calibration(access, deck),
@@ -51,6 +63,8 @@ impl StatsPage {
             app.deck_retention(access),
             app.history(access, deck),
             app.deck_summaries(access),
+            app.period(access, deck, days),
+            app.list_presets(access),
         )?;
         let active: Vec<_> = summaries
             .into_iter()
@@ -66,43 +80,28 @@ impl StatsPage {
             .into_iter()
             .filter(|d| d.reviews > 0 && deck.is_none_or(|id| id == d.deck_id))
             .collect();
-        // The week and the coach speak about everything: all decks only.
-        let (week, notes) = if deck.is_none() {
-            let (flagged, overdue, reads) = tokio::try_join!(
-                app.attention(access, None),
-                app.overdue(access),
-                app.coach_reads(access),
-            )?;
-            let attention = num::usize_i64(flagged.len());
-            let week = app.week_with(access, attention).await?;
-            let known = advice::Known {
-                decks: &active,
-                stats: &s,
-                attention: &flagged,
-                overdue,
-            };
-            (Some(week), advice::advice_with(access, &known, reads))
-        } else {
-            (None, vec![])
-        };
+        let decks = active
+            .iter()
+            .map(|d| {
+                let aim = presets
+                    .iter()
+                    .find(|p| p.id == d.deck.preset_id)
+                    .map_or(0.9, |p| p.desired_retention);
+                (d.deck.clone(), aim)
+            })
+            .collect();
         Ok(Self {
             deck: the_deck,
             s,
             cal,
             sure,
-            week,
             retention,
             history,
-            notes,
             outlook,
             total_due,
+            period,
+            decks,
         })
-    }
-
-    fn this_week(&self) -> Option<f64> {
-        let (total, passed) =
-            self.history.weeks.last().copied().unwrap_or((0, 0));
-        (total > 0).then(|| num::i64_f64(passed) / num::i64_f64(total))
     }
 
     /// The decks' average aim.
@@ -110,21 +109,6 @@ impl StatsPage {
         let aims: Vec<f64> = self.retention.iter().map(|r| r.target).collect();
         (!aims.is_empty())
             .then(|| aims.iter().sum::<f64>() / num::usize_f64(aims.len()))
-    }
-
-    /// The deck furthest below its aim, if any is.
-    fn worst(&self) -> Option<&insight::DeckRetention> {
-        let gap =
-            |r: &insight::DeckRetention| r.actual.unwrap_or(1.0) - r.target;
-        self.retention
-            .iter()
-            .filter(|r| r.short())
-            .min_by(|a, b| gap(a).total_cmp(&gap(b)))
-    }
-
-    /// Days with a review among the last seven.
-    fn last7(&self) -> usize {
-        self.history.days.iter().rev().take(7).filter(|(_, n)| *n > 0).count()
     }
 }
 
@@ -134,14 +118,33 @@ pub(crate) async fn stats_page(
     Flash(msg): Flash,
     Query(q): Query<StatsQuery>,
 ) -> WebResult {
-    let d = StatsPage::load(&app, &user.access(), q.deck).await?;
+    let range = match q.range.as_deref() {
+        Some("month") => "month",
+        Some("year") => "year",
+        _ => "week",
+    };
+    let days = match range {
+        "month" => 30,
+        "year" => 365,
+        _ => 7,
+    };
+    let d = StatsPage::load(&app, &user.access(), q.deck, days).await?;
     let u = &user.0;
+    let deck_q = q.deck.map_or_else(String::new, |id| format!("deck={id}&"));
     let body = html! {
         (flash(msg.as_deref()))
-        @if let Some(deck) = &d.deck { (parent(&format!("/decks/{}", deck.id), &deck_plain(&deck.name))) }
-        h1 { "Stats" }
-        div.desk-stats {
-            (desk_big3(&d)) (desk_coach(&d)) (desk_charts(u, &d)) (desk_decks(&d)) (desk_model(&d))
+        @if let Some(deck) = &d.deck { p.crumb { a href=(format!("/decks/{}", deck.id)) { (deck_plain(&deck.name)) } " /" } }
+        div.stats-head {
+            h1 { "Stats" }
+            nav.ranges aria-label="Stretch" {
+                @for (v, l) in [("week", "Week"), ("month", "Month"), ("year", "Year")] {
+                    a href=(format!("/stats?{deck_q}range={v}")) aria-current=[(range == v).then_some("page")] { (l) }
+                }
+            }
+        }
+        (stats_facts(&d, range))
+        div.stats-grid {
+            (reviews_chart(u, &d)) (week_chart(u, &d)) (recall_by_deck(&d)) (sure_chart(&d)) (time_chart(&d)) (cards_chart(&d))
         }
         // The exact numbers, folded under the charts.
         details.numbers {
@@ -153,10 +156,244 @@ pub(crate) async fn stats_page(
     Ok(layout_in(Nav::Stats, "Stats", Some(u), body).into_response())
 }
 
-fn numbers_today(d: &StatsPage) -> Markup {
-    let (s, week) = (&d.s, &d.week);
+/// "3h 12m", "27m", "40s".
+fn duration_words(ms: i64) -> String {
+    let m = ms / 60_000;
+    if m >= 60 {
+        format!("{}h {}m", m / 60, m % 60)
+    } else if m > 0 {
+        format!("{m}m")
+    } else {
+        format!("{}s", ms / 1000)
+    }
+}
+
+fn stats_facts(d: &StatsPage, range: &str) -> Markup {
+    let p = &d.period;
+    let change = (p.previous > 0).then(|| {
+        num::f64_i64(
+            ((num::i64_f64(p.reviews) / num::i64_f64(p.previous) - 1.0)
+                * 100.0)
+                .round(),
+        )
+    });
+    let per_day = p.ms / p.days.max(1) / 60_000;
+    let aim = d.aim();
     html! {
-    @if let Some(w) = &week { (week_note(w)) }
+        dl.facts4 {
+            div.recall {
+                dt { "Recall" }
+                dd { (format::percent(d.s.average_retrievability)) }
+                @if let Some(a) = aim { dd.note { "aim " (format::percent(Some(a))) } }
+            }
+            div {
+                dt { "Reviews" }
+                dd { (format::number(p.reviews)) }
+                dd.note {
+                    @match change {
+                        Some(c) => { (if c >= 0 { "+" } else { "" }) (c) "% on last " (range) },
+                        None => { "this " (range) },
+                    }
+                }
+            }
+            div {
+                dt { "Time" }
+                dd { (duration_words(p.ms)) }
+                dd.note { (if per_day > 0 { format!("{per_day} min a day") } else { "under a minute a day".into() }) }
+            }
+            div {
+                dt data-tip="Days in a row with at least one review." { "Streak" }
+                dd { (d.s.streak_days) }
+                dd.note { (format::plural(d.s.streak_days, "day")) " in a row" }
+            }
+        }
+    }
+}
+
+fn reviews_chart(user: &User, d: &StatsPage) -> Markup {
+    let days: Vec<&(String, i64)> =
+        d.history.days.iter().rev().take(30).rev().collect();
+    let most = days.iter().map(|(_, n)| *n).max().unwrap_or(0).max(1);
+    let total: i64 = days.iter().map(|(_, n)| *n).sum();
+    let avg = num::i64_f64(total) / num::usize_f64(days.len().max(1));
+    let avg =
+        if avg < 10.0 { format!("{avg:.1}") } else { format!("{avg:.0}") };
+    let clock = user.clock();
+    let first = days.first().and_then(|(d, _)| {
+        chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()
+    });
+    html! {
+        section.chart {
+            div.chart-head { h2 { "Reviews, last 30 days" } span.num { "avg " (avg) } }
+            div.bars role="img" aria-label=(format!("Reviews on each of the last 30 days, {total} in all")) {
+                @for (i, (day, n)) in days.iter().enumerate() {
+                    span.today[i + 1 == days.len()].none[*n == 0] data-tip=(format!("{day}: {}", count(*n, "review"))) style=(format!("height: {}px", if *n == 0 { 2 } else { (n * 96 / most).max(2) })) {}
+                }
+            }
+            div.axis { span { @if let Some(f) = first { (format::short_day(&clock, f).replace("Today", "today")) } } span { "today" } }
+        }
+    }
+}
+
+fn week_chart(user: &User, d: &StatsPage) -> Markup {
+    let clock = user.clock();
+    let days: Vec<(chrono::NaiveDate, i64)> = d
+        .outlook
+        .days
+        .iter()
+        .take(7)
+        .enumerate()
+        .map(|(i, &n)| {
+            let n = if i == 0 { d.total_due } else { num::f64_i64(n.round()) };
+            (clock.today() + chrono::Duration::days(num::usize_i64(i)), n)
+        })
+        .collect();
+    let most = days.iter().map(|(_, n)| *n).max().unwrap_or(0).max(1);
+    let total = about(num::i64_f64(d.total_due) + d.outlook.later());
+    html! {
+        section.chart {
+            div.chart-head { h2 data-tip=(WHY_OUTLOOK) { "Next seven days" } span.num { "about " (format::number(total)) } }
+            div.week role="img" aria-label=(format!("Cards due on each of the next seven days, about {total} in all")) {
+                @for (i, (date, n)) in days.iter().enumerate() {
+                    span.day.today[i == 0] data-tip=(format!("{}: {}", format::short_day(&clock, *date), count(*n, "card"))) {
+                        span.n { (n) }
+                        span.bar style=(format!("height: {}px", (n * 76 / most).max(2))) {}
+                    }
+                }
+            }
+            div.week-days { @for (date, _) in &days { span { (date.format("%a")) } } }
+        }
+    }
+}
+
+fn recall_by_deck(d: &StatsPage) -> Markup {
+    let rows: Vec<(&Deck, f64, f64)> = d
+        .decks
+        .iter()
+        .filter_map(|(deck, aim)| {
+            d.s.recall_by_deck
+                .iter()
+                .find(|(id, _)| *id == deck.id)
+                .map(|(_, r)| (deck, *r, *aim))
+        })
+        .collect();
+    let below: Vec<String> = rows
+        .iter()
+        .filter(|(_, r, a)| r < a)
+        .map(|(dk, ..)| deck_plain(&dk.name))
+        .collect();
+    let aims: Vec<f64> = rows.iter().map(|(_, _, a)| *a).collect();
+    let one_aim = aims
+        .first()
+        .filter(|a| aims.iter().all(|b| (*b - **a).abs() < 1e-9))
+        .copied();
+    html! {
+        @if !rows.is_empty() {
+            section.chart {
+                div.chart-head { h2 { "Recall by deck" } }
+                div.rows {
+                    @for (deck, r, aim) in &rows {
+                        a.row.low[r < aim] href=(format!("/decks/{}", deck.id)) {
+                            span.name data-tip=(deck_plain(&deck.name)) { (deck_parts(&deck.name).last().copied().unwrap_or(&deck.name)) }
+                            span.track data-tip=(format!("Recall now {}, aim {}", format::percent(Some(*r)), format::percent(Some(*aim)))) {
+                                span.fill style=(format!("width: {:.0}%", r * 100.0)) {}
+                                span.tick style=(format!("left: {:.0}%", aim * 100.0)) {}
+                            }
+                            span.num { (format::percent(Some(*r))) }
+                        }
+                    }
+                }
+                p.note {
+                    "Blue tick = "
+                    @if let Some(a) = one_aim { "your " (format::percent(Some(a))) " aim." } @else { "each deck's aim." }
+                    @match below.as_slice() {
+                        [] => " Every deck is at or above it.",
+                        [one] => { " " (one) " is below it." },
+                        _ => { " " (below.len()) " decks are below it." },
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn sure_chart(d: &StatsPage) -> Markup {
+    html! {
+        @if let (Some(a), Some(b)) = (d.sure.sure_pct(), d.sure.unsure_pct()) {
+            section.chart {
+                div.chart-head { h2 { "How sure you were" } }
+                div.rows {
+                    div.row data-tip=(format!("You remembered {} of the {} answers where you felt sure.", d.sure.sure_recalled, d.sure.sure)) {
+                        span.name { "Felt sure" } span.track.thick { span.fill style=(format!("width: {a:.0}%")) {} } span.num { (format!("{a:.0}%")) }
+                    }
+                    div.row.grey data-tip=(format!("You remembered {} of the {} answers where you weren't sure.", d.sure.unsure_recalled, d.sure.unsure)) {
+                        span.name { "Felt unsure" } span.track.thick { span.fill style=(format!("width: {b:.0}%")) {} } span.num { (format!("{b:.0}%")) }
+                    }
+                }
+                p.note {
+                    "Right " (format!("{a:.0}%")) " when you felt sure, " (format!("{b:.0}%")) " when you didn't. "
+                    @if a - b >= 15.0 { "Your sense is well tuned." } @else { "Feeling sure says little; testing yourself is the better guide." }
+                }
+            }
+        }
+    }
+}
+
+fn time_chart(d: &StatsPage) -> Markup {
+    let bins = &d.period.times;
+    let total: i64 = bins.iter().sum();
+    let most = bins.iter().copied().max().unwrap_or(0).max(1);
+    // The bin holding the middle answer.
+    let mut seen = 0;
+    let median = bins
+        .iter()
+        .position(|n| {
+            seen += n;
+            seen * 2 >= total
+        })
+        .unwrap_or(0);
+    html! {
+        @if total > 0 {
+            section.chart {
+                div.chart-head { h2 { "Answer time" } span.num { "median " (median) "–" (median + 1) " s" } }
+                div.bars.short role="img" aria-label=(format!("Answers by thinking time, {total} in all")) {
+                    @for (i, n) in bins.iter().enumerate() {
+                        span.today[i == median] data-tip=(format!("{}{} s: {}", i, if i == 11 { "+" } else { "" }, count(*n, "answer"))) style=(format!("height: {}px", if *n == 0 { 2 } else { (n * 64 / most).max(2) })) {}
+                    }
+                }
+                div.axis { span { "0 s" } span { "6 s" } span { "12 s+" } }
+            }
+        }
+    }
+}
+
+fn cards_chart(d: &StatsPage) -> Markup {
+    let s = &d.s;
+    let total = s.total.max(1);
+    let parts = [
+        ("known", s.review, "known well"),
+        ("learning", s.learning, "learning"),
+        ("new", s.new, "new"),
+        ("paused", s.suspended, "paused"),
+    ];
+    html! {
+        @if s.total > 0 {
+            section.chart {
+                div.chart-head { h2 { "Your " (count(s.total, "card")) } }
+                div.stack role="img" aria-label=(parts.iter().map(|(_, n, l)| format!("{n} {l}")).collect::<Vec<_>>().join(", ")) {
+                    @for (k, n, l) in parts { @if n > 0 { span class=(k) data-tip=(format!("{} {l}", format::number(n))) style=(format!("width: {}%", n * 100 / total)) {} } }
+                }
+                div.legend {
+                    @for (k, n, l) in parts { span class=(k) { span.num { (format::number(n)) } br; span.l { (l) } } }
+                }
+            }
+        }
+    }
+}
+
+fn numbers_today(d: &StatsPage) -> Markup {
+    let s = &d.s;
+    html! {
     h2 { "Today" }
     dl.stats-inline {
         div { dt { (format::plural(s.cards_today, "Card")) " studied" } dd { (format::number(s.cards_today)) } }
@@ -277,265 +514,6 @@ pub(crate) const fn about(n: f64) -> i64 {
 }
 
 pub(crate) const WHY_OUTLOOK: &str = "Cards come back after you study them: a miss the next day, a young card a few days later. The forecast counts them too, if you study every day and add no more cards.";
-
-/// The week ahead on Stats: what tomorrow asks for, what the
-/// next seven days probably ask for (with the forecast and its range on
-/// hover), then a bar for each day, today first and in bold. Today holds
-/// what the page says to study now (new cards and limits included); later
-/// days hold the forecast, which counts the cards that come back after you
-/// review them (see `outlook`).
-/// The numbers behind the week ahead, worked out apart from the markup.
-struct WeekAhead {
-    /// Each day from today with its count: today's is settled, later days'
-    /// are forecasts.
-    days: Vec<(chrono::NaiveDate, f64)>,
-    tomorrow: i64,
-    /// Only cards answered today can still move tomorrow, so a fraction
-    /// left in its forecast means it isn't settled yet.
-    tomorrow_settled: bool,
-    week: f64,
-    range: (i64, i64),
-    total: i64,
-    /// The tallest bar.
-    most: i64,
-}
-
-impl WeekAhead {
-    fn new(
-        clock: &scheduler::Clock,
-        today_due: i64,
-        outlook: &Outlook,
-    ) -> Self {
-        let due = today_due.max(0);
-        let today_due = num::i64_f64(due);
-        let days: Vec<(chrono::NaiveDate, f64)> =
-            (outlook.days.iter().enumerate())
-                .map(|(i, &forecast)| {
-                    (
-                        clock.today()
-                            + chrono::Duration::days(num::usize_i64(i)),
-                        if i == 0 { today_due } else { forecast },
-                    )
-                })
-                .collect();
-        let tomorrow = outlook.days[1];
-        let week = today_due + outlook.later();
-        let (low, high) = outlook.later_range();
-        Self {
-            most: days
-                .iter()
-                .map(|&(_, n)| num::f64_i64(n.round()))
-                .max()
-                .unwrap_or(0)
-                .max(1),
-            days,
-            tomorrow: num::f64_i64(tomorrow.round()),
-            tomorrow_settled: (tomorrow - tomorrow.round()).abs() < 0.05,
-            week,
-            range: (low + due, high + due),
-            total: num::f64_i64(week.round()),
-        }
-    }
-}
-
-fn week_ahead(
-    user: &User,
-    today_due: i64,
-    outlook: &Outlook,
-    seconds_per_review: Option<f64>,
-) -> Markup {
-    let clock = user.clock();
-    let w = WeekAhead::new(&clock, today_due, outlook);
-    let tip = |i: usize, date: chrono::NaiveDate, n: f64| {
-        let r = num::f64_i64(n.round());
-        let words =
-            if r == 0 { "nothing due".to_string() } else { count(r, "card") };
-        let about = if i >= 2 && r > 0 { "about " } else { "" };
-        format!("{}: {about}{words}", format::short_day(&clock, date))
-    };
-    let WeekAhead {
-        days,
-        tomorrow: tomorrow_n,
-        tomorrow_settled,
-        week,
-        range: (low, high),
-        total,
-        most,
-    } = w;
-    html! {
-        div.week-ahead {
-            section.week aria-label="Next seven days" {
-                h2 title=(WHY_OUTLOOK) { "Next seven days" }
-                @if total == 0 {
-                    p { "Nothing comes due in the next week." }
-                } @else {
-                    p {
-                        @if tomorrow_n == 0 {
-                            "Nothing due tomorrow."
-                        } @else {
-                            (if tomorrow_settled { "" } else { "About " })
-                            (count(tomorrow_n, "card")) " tomorrow."
-                        }
-                        " Probably "
-                        span.forecast
-                            title=(format!("Forecast: {}. Likely {} to {}. {WHY_OUTLOOK}", count(total, "card"), format::number(low), format::number(high))) {
-                            "about " (format::number(about(week)))
-                        }
-                        " in the next week"
-                        @if let Some(sec) = seconds_per_review { ", " (format::minutes(sec * week / 60.0)) " of study" }
-                        "."
-                    }
-                }
-            }
-            @if total > 0 {
-            div.week-bars role="img" aria-label=(format!("Cards due on each of the next seven days. {}", days.iter().enumerate().map(|(i, &(d, n))| tip(i, d, n)).collect::<Vec<_>>().join(", "))) {
-                @for (i, &(date, n)) in days.iter().enumerate() {
-                    @let r = num::f64_i64(n.round());
-                    div.day.today[i == 0] title=(tip(i, date, n)) {
-                        span.bar.empty[r == 0] style=(format!("height: {}%", (r * 100 / most).max(3))) {}
-                        span.letter { (date.format("%a").to_string().chars().next().unwrap_or(' ')) }
-                    }
-                }
-            }
-            }
-        }
-    }
-}
-
-// What the three big numbers count, on hover.
-pub(crate) const WHY_DUE: &str = "Learned cards whose review falls today or earlier. New cards come on top. The time below uses your average time per review.";
-pub(crate) const WHY_WEEK: &str = "Of the learned cards that came due in the last 7 days, the share you remembered.";
-pub(crate) const WHY_STREAK: &str = "Days in a row with at least one review. Today counts once you study, and doesn't break the streak before then.";
-
-/// Stats open with three numbers to act on; the charts follow.
-fn desk_big3(d: &StatsPage) -> Markup {
-    let (s, this_week, aim, worst, last7) =
-        (&d.s, d.this_week(), d.aim(), d.worst(), d.last7());
-    let minutes =
-        s.seconds_per_review.map(|sec| sec * num::i64_f64(s.due_now) / 60.0);
-    html! {
-    section.big3 {
-        div {
-            p.kicker title=(WHY_DUE) { "Due today" }
-            p.n.due title=(WHY_DUE) { (format::number(s.due_now)) }
-            p.small.muted {
-                @if let Some(m) = minutes.filter(|_| s.due_now > 0) { (capitalize(&format::minutes(m))) "." } @else if s.due_now == 0 { "Nothing waiting." }
-            }
-        }
-        div {
-            p.kicker title=(WHY_WEEK) { "This week" }
-            p.n title=(WHY_WEEK) { (format::percent(this_week)) }
-            p.small.muted {
-                @if this_week.is_none() { "No reviews of learned cards this week. " }
-                @if let Some(a) = aim { "You aim for " (format::percent(Some(a))) "." }
-                @if let Some(w) = worst { " " (deck_plain(&w.deck_name)) " pulls it down." }
-            }
-            @if let Some(w) = worst { a.small href=(format!("/decks/{}", w.deck_id)) { "Look at that deck" } }
-        }
-        div {
-            p.kicker title=(WHY_STREAK) { "Days in a row" }
-            p.n.it title=(WHY_STREAK) { (s.streak_days) }
-            p.small.muted { "You studied on " (last7) " of the last 7 days." }
-        }
-    }
-    }
-}
-
-fn desk_coach(d: &StatsPage) -> Markup {
-    html! {
-    @if let Some((first, more)) = d.notes.split_first() {
-        section.coach-notes aria-label="The coach" {
-            h2 { "The coach" }
-            (coach_note(first, "/stats"))
-            @if !more.is_empty() {
-                details.more-notes {
-                    summary { (count(num::usize_i64(more.len()), "more note")) }
-                    @for n in more { (coach_note(n, "/stats")) }
-                }
-            }
-        }
-    }
-    }
-}
-
-fn desk_charts(user: &User, d: &StatsPage) -> Markup {
-    html! {
-    section.chart-sec {
-        h2 title="Each point is one week: of the learned cards that came due, the share you remembered. The dashed line is your aim. Hover a week for its numbers." { "Are you remembering what you aim for?" }
-        p.small.muted { "Share of due cards you remembered, week by week." }
-        (charts::retention(&d.history.weeks, d.aim()))
-    }
-    section.chart-sec {
-        (week_ahead(user, d.total_due, &d.outlook, d.s.seconds_per_review))
-    }
-    }
-}
-
-fn desk_decks(d: &StatsPage) -> Markup {
-    let worst = d.worst();
-    let rows: Vec<_> =
-        d.retention.iter().filter(|r| r.actual.is_some()).collect();
-    html! {
-    @if !rows.is_empty() {
-        section.chart-sec {
-            h2 title="What each deck aims for, and what you remembered of its learned cards in the last 30 days." { "By deck" }
-            table.by-deck {
-                thead { tr { th { "Deck" } th.num { "Aim" } th.num { "Remembered" } } }
-                tbody {
-                    @for r in &rows {
-                        tr.short[r.short()] {
-                            td { a href=(format!("/decks/{}", r.deck_id)) { (deck_plain(&r.deck_name)) } }
-                            td.num { (format::percent(Some(r.target))) }
-                            td.num title=(format!("{} reviews", r.reviews)) { (format::percent(r.actual)) }
-                        }
-                    }
-                }
-            }
-            @if let Some(w) = worst {
-                p.small { (deck_plain(&w.deck_name)) " is " (num::f64_i64(((w.target - w.actual.unwrap_or(w.target)) * 100.0).round())) " points below its aim. " a href="/attention" { "Open Needs a look" } }
-            }
-        }
-    }
-    }
-}
-
-fn desk_model(d: &StatsPage) -> Markup {
-    let bins: Vec<(f64, f64, i64)> =
-        d.cal.bins.iter().map(|b| (b.predicted, b.actual, b.reviews)).collect();
-    html! {
-    @if d.cal.reviews >= 50 {
-        section.chart-sec {
-            div.chart-main.calib {
-                (charts::calibration(&bins))
-                div {
-                    h2 title="Before every review, FSRS predicts how likely you are to remember. Each dot groups a year of reviews by that prediction and shows how often you did remember. On the dashed line, FSRS knows you well." { "How well FSRS knows you" }
-                    p.serif-note {
-                        "FSRS expected you to remember " (format::percent(Some(d.cal.predicted))) " of your reviews last year. You remembered " (format::percent(Some(d.cal.actual))) "."
-                        @if (d.cal.predicted - d.cal.actual).abs() <= 0.03 { " That's a close fit." }
-                    }
-                }
-            }
-            @if let (Some(a), Some(b)) = (d.sure.sure_pct(), d.sure.unsure_pct()) {
-                aside.chart-side {
-                    p.kicker title="Before seeing the answer, you said whether you knew it. These bars show how often you then remembered, over the last year." { "When you felt sure" }
-                    div.sure-bars {
-                        div title=(format!("You remembered {} of the {} answers where you felt sure.", d.sure.sure_recalled, d.sure.sure)) {
-                            span { "Sure" } span.track { span.fill style=(format!("width:{a:.0}%")) {} } span.num { (format!("{a:.0}%")) }
-                        }
-                        div title=(format!("You remembered {} of the {} answers where you weren't sure.", d.sure.unsure_recalled, d.sure.unsure)) {
-                            span { "Not sure" } span.track { span.fill.grey style=(format!("width:{b:.0}%")) {} } span.num { (format!("{b:.0}%")) }
-                        }
-                    }
-                    p.small.muted {
-                        @if a - b >= 15.0 { "Your sense of what you know is a good guide." }
-                        @else { "Feeling sure says little here. Testing yourself is the better guide." }
-                    }
-                }
-            }
-        }
-    }
-    }
-}
 
 #[cfg(test)]
 mod tests {
