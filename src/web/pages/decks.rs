@@ -392,8 +392,14 @@ pub(crate) async fn deck_page(
         )
         .await?;
     let d = &summary.deck;
-    let attention =
-        num::usize_i64(app.attention(&access, Some(id)).await?.len());
+    let (flagged, stats, params) = tokio::try_join!(
+        app.attention(&access, Some(id)),
+        app.stats(&access, Some(id)),
+        app.deck_params(&access, id),
+    )?;
+    let attention = num::usize_i64(flagged.len());
+    let decay = scheduler::decay_for(&params).map_err(AppError::from)?;
+    let recall = stats.average_retrievability;
     let base = format!(
         "/decks/{id}?q={}&state={}",
         urlenc(q.q.as_deref().unwrap_or("")),
@@ -407,100 +413,123 @@ pub(crate) async fn deck_page(
             (flash(msg.as_deref()))
             // On desktops: the deck and its one action on the left, its
             // settings beside it, the rest in a menu.
-            (deck_hero(&user.0, &summary, attention))
-            (deck_cards(id, &q, &cards, total, page, &base))
+            (deck_hero(&user.0, &summary, attention, recall))
+            (deck_cards(&user.0, id, &q, &cards, decay, total, page, &base))
         },
     )
     .into_response())
 }
 
-fn deck_hero(user: &User, summary: &DeckSummary, attention: i64) -> Markup {
+/// The deck's head: its path, name and actions on one line, then four
+/// numbers in a row.
+fn deck_hero(
+    user: &User,
+    summary: &DeckSummary,
+    attention: i64,
+    recall: Option<f64>,
+) -> Markup {
     let (d, id) = (&summary.deck, summary.deck.id);
+    let parts = deck_parts(&d.name);
+    let (leaf, parents) = parts.split_last().map_or((d.name.as_str(), &[][..]), |(l, p)| (*l, p));
+    let due = summary.due_total();
     html! {
         div.deck-hero {
-        div.deck-main {
-        div.deck-title {
-            h1 { (deck_title(&d.name)) }
-        }
-        @if !d.description.is_empty() { p { (d.description) } }
-        dl.stats-inline {
-            div { dt { "New today" } dd { (format::number(summary.new_today)) } }
-            div { dt { "Due" } dd { (format::number(summary.learning_due + summary.review_due)) } }
-            div { dt { "Cards" } dd { (format::number(summary.total)) } }
-        }
-        @if let Some(exam) = &d.exam_date { p.muted { "Exam " (exam_words(user, *exam)) } }
-        @if !d.status.is_active() {
-            // At rest, waking the deck is what this page is for.
-            p.rest-note.muted { (rest_words(d.status)) }
-            form method="post" action=(format!("/decks/{id}/resume")) {
-                button.btn.primary type="submit" { (if d.status == DeckStatus::Archived { "Restore deck" } else { "Resume deck" }) }
+            @if !parents.is_empty() {
+                p.crumb { @for p in parents { (p) " / " } }
             }
-        } @else if summary.due_total() > 0 {
-            p { a.btn.primary.start href=(format!("/study?deck={id}")) { "Study" } }
-        }
-        p.actions.deck-menu id="deck-menu" {
-            a.btn href=(&format!("/cards/new?deck={id}")) { "Add card" }
-            a.btn href=(&format!("/decks/{id}/edit")) { "Edit deck" }
-            a.btn href=(&format!("/decks/{id}/edit#share")) { "Share" }
-            a.btn href=(&format!("/stats?deck={id}")) { "Stats" }
-            a.btn href=(format!("/decks/merge?with={id}")) { "Merge" }
-            a.btn href=(format!("/decks/{id}/export.csv")) { "Export CSV" }
-        }
-        }
-        div.deck-side {
-        p.muted.small { "Preset: " a href=(format!("/presets/{}", d.preset_id)) { (summary.preset_name) } }
-        @if attention > 0 {
-            p.small { a href=(format!("/attention?deck={id}")) { (count(attention, "card")) " " (format::agree(attention, "needs", "need")) " a look" } }
-        }
-        }
+            div.deck-title {
+                h1 { (leaf) }
+                div.deck-menu id="deck-menu" {
+                    a href=(format!("/decks/{id}/edit")) { "Edit" }
+                    a href=(format!("/decks/{id}/edit#share")) { "Share" }
+                    @if d.status.is_active() {
+                        form.inline method="post" action=(format!("/decks/{id}/pause")) {
+                            button.link type="submit" { "Pause" }
+                        }
+                    }
+                    @if !d.status.is_active() {
+                        form.inline method="post" action=(format!("/decks/{id}/resume")) {
+                            button.btn.primary type="submit" { (if d.status == DeckStatus::Archived { "Restore deck" } else { "Resume deck" }) }
+                        }
+                    } @else if due > 0 {
+                        a.btn.primary href=(format!("/study?deck={id}")) { "Study " span.num { (format::number(due)) } }
+                    }
+                }
+            }
+            @if !d.description.is_empty() || d.exam_date.is_some() {
+                p.muted.deck-about {
+                    (d.description)
+                    @if let Some(exam) = &d.exam_date { " Exam " (exam_words(user, *exam)) "." }
+                }
+            }
+            @if !d.status.is_active() { p.rest-note.muted { (rest_words(d.status)) } }
+            dl.deck-facts {
+                div { dt { "Cards" } dd { (format::number(summary.total)) } }
+                div.recall { dt { "Recall" } dd { (format::percent(recall)) } }
+                div { dt { "Due today" } dd { (format::number(summary.learning_due + summary.review_due)) } }
+                div { dt { "New today" } dd { (format::number(summary.new_today)) } }
+            }
+            p.deck-more.small {
+                a href=(format!("/cards/new?deck={id}")) { "Add card" }
+                a href=(format!("/stats?deck={id}")) { "Stats" }
+                @if attention > 0 {
+                    a href=(format!("/attention?deck={id}")) { (count(attention, "card")) " " (format::agree(attention, "needs", "need")) " a look" }
+                }
+                span.muted { "Preset " a href=(format!("/presets/{}", d.preset_id)) { (summary.preset_name) } }
+            }
         }
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "one page's parts, passed once")]
 fn deck_cards(
+    user: &User,
     id: i64,
     q: &DeckQuery,
     cards: &[Card],
+    decay: f32,
     total: i64,
     page: i64,
     base: &str,
 ) -> Markup {
     let per_page = DECK_PAGE_SIZE;
+    let clock = user.clock();
+    let state = q.state.as_deref().unwrap_or("");
+    let query = q.q.clone().unwrap_or_default();
     html! {
         div.cards-head {
-            h2 { "Cards" }
-        }
-        form.search method="get" action=(format!("/decks/{id}")) {
-            input type="search" name="q" value=(q.q.clone().unwrap_or_default()) placeholder="Search text" aria-label="Search";
-            select name="state" aria-label="Filter" {
-                @for (v, l) in [("", "All"), ("new", "New"), ("learning", "Learning"), ("review", "Review"), ("due", "Due"), ("suspended", "Suspended")] {
-                    option value=(v) selected[q.state.as_deref().unwrap_or("") == v] { (l) }
+            form.search method="get" action=(format!("/decks/{id}")) {
+                input type="search" name="q" value=(query) placeholder=(format!("Search {}", count(total, "card"))) aria-label="Search";
+                @if !state.is_empty() { input type="hidden" name="state" value=(state); }
+                button.link type="submit" { "Find" }
+            }
+            nav.filters aria-label="Filter" {
+                @for (v, l) in [("", "All"), ("due", "Due"), ("new", "New"), ("learning", "Learning"), ("suspended", "Suspended")] {
+                    a href=(format!("/decks/{id}?q={}&state={v}", urlenc(&query))) aria-current=[(state == v).then_some("page")] { (l) }
                 }
             }
-            button.btn type="submit" { "Find" }
         }
-        @let filtered = q.q.as_deref().is_some_and(|t| !t.trim().is_empty()) || q.state.as_deref().is_some_and(|t| !t.is_empty());
+        @let filtered = !query.trim().is_empty() || !state.is_empty();
         @if total == 0 && !filtered {
             p.empty.muted { "No cards yet. " a href=(format!("/cards/new?deck={id}")) { "Add the first card." } }
         } @else if total == 0 {
             p.empty.muted {
-                @if let Some(t) = q.q.as_deref().filter(|t| !t.trim().is_empty()) { "No cards match “" (t) "”. " } @else { "No cards match this filter. " }
+                @if !query.trim().is_empty() { "No cards match “" (query) "”. " } @else { "No cards match this filter. " }
                 a href=(format!("/decks/{id}")) { "Show all cards." }
             }
-        } @else {
-            p.muted.small { (count(total, "card")) }
         }
         ul.list.cards hidden[cards.is_empty()] {
             @for c in cards {
+                @let r = scheduler::retrievability(&c.sched(), decay, &clock);
                 li {
                     a.row href=(format!("/cards/{}", c.id)) {
-                        span.grow {
-                            @if c.front.is_empty() { "[image]" } @else { (truncate(&c.front, 80)) }
-                            br;
-                            span.muted.small { (truncate(&c.back, 80)) }
+                        span.front { @if c.front.is_empty() { "[image]" } @else { (truncate(&c.front, 60)) } }
+                        span.back { (truncate(&c.back, 60)) }
+                        span.num.recall.low[r.is_some_and(|r| r < 0.9)] {
+                            @if c.suspended { "–" } @else if let Some(r) = r { (format::percent(Some(f64::from(r)))) } @else { "new" }
                         }
-                        span.counts.small {
-                            (card_status(c))
+                        span.num.next {
+                            @if c.suspended { "paused" } @else if c.card_state() == CardState::New { "–" } @else { (due_short(&clock, c.due)) }
                         }
                     }
                 }
@@ -512,7 +541,21 @@ fn deck_cards(
                 @if (page + 1) * per_page < total { a.btn href=(format!("{base}&page={}", page + 1)) { "Next ›" } }
             }
         }
-        p.deck-export { a href=(&format!("/decks/{id}/export.csv")) { "Export as CSV" } }
+        p.deck-export.small {
+            a href=(format!("/decks/merge?with={id}")) { "Merge" }
+            a href=(&format!("/decks/{id}/export.csv")) { "Export as CSV" }
+        }
+    }
+}
+
+/// When a card comes back, in a word: "today", "3d", "2mo".
+fn due_short(clock: &scheduler::Clock, due: i64) -> String {
+    let days = (clock.date_of(due) - clock.today()).num_days();
+    match days {
+        ..=0 => "today".into(),
+        1..=59 => format!("{days}d"),
+        60..=729 => format!("{}mo", days / 30),
+        _ => format!("{}y", days / 365),
     }
 }
 
