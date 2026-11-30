@@ -86,6 +86,15 @@ pub(crate) fn study_foot(
                 // its clock stops (app.js).
                 @if card_id.is_some() {
                     button.link.pause-study type="button" { span { "Pause" } }
+                    button.link.scratch-toggle type="button" popovertarget="scratchpad" { span { "Scratchpad" } }
+                }
+            }
+            // Notes while answering, kept by nobody: in no form, never
+            // stored, gone with the next card. A popover, so it opens and
+            // closes without JavaScript and Esc closes it.
+            @if card_id.is_some() {
+                div #scratchpad.scratch-sheet popover {
+                    textarea aria-label="Scratchpad" placeholder="Notes for this card, never saved" autocomplete="off" autofocus rows="4" {}
                 }
             }
             @if card_id.is_some() {
