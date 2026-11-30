@@ -143,3 +143,12 @@ test('logged-out visitors are sent to the login and come back after', async ({ b
   await context.close();
   void loggedIn;
 });
+
+test('an unknown address gets a plain 404 page', async ({ page, allowErrors }) => {
+  allowErrors.push(/status of 404/);
+  const res = await page.goto('/no-such-page');
+  expect(res?.status()).toBe(404);
+  await expect(page.locator('main h1')).toHaveText('Nothing here.');
+  await page.getByRole('link', { name: 'Back home' }).click();
+  await expect(page).toHaveURL('/');
+});

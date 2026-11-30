@@ -323,6 +323,9 @@ pub fn router(app: AppState) -> Router {
         .merge(browser_routes)
         .merge(static_routes)
         .merge(client_routes)
+        .fallback(|| async {
+            sorry(StatusCode::NOT_FOUND, "This page doesn't exist, or it isn't yours.")
+        })
         .layer(middleware::from_fn(security::flash))
         .layer(middleware::from_fn_with_state(app.clone(), security::headers))
         // Pages are text: gzip or Brotli shrinks them to a fifth.
@@ -429,7 +432,11 @@ impl IntoResponse for WebError {
         };
         let msg = match &self.0 {
             AppError::Internal(_) => {
-                "Something went wrong on the server.".to_string()
+                "Something broke on the server. Try again in a moment."
+                    .to_string()
+            }
+            AppError::NotFound => {
+                "This page doesn't exist, or it isn't yours.".to_string()
             }
             e => capitalize(&e.to_string()),
         };
@@ -439,13 +446,22 @@ impl IntoResponse for WebError {
 
 /// The page for anything that stops a request, so every refusal looks alike.
 pub fn sorry(status: StatusCode, msg: &str) -> Response {
+    let title = match status.as_u16() {
+        404 => "Nothing here.",
+        403 => "Not allowed.",
+        500.. => "Something broke.",
+        _ => "That didn't work.",
+    };
     let body = layout(
-        "Sorry",
+        title,
         None,
         html! {
-            h1 { "Sorry" }
-            p.notice { (msg) }
-            p { a.btn href="/" { "Home" } }
+            section.sorry {
+                p.kicker { (status.as_u16()) }
+                h1 { (title) }
+                p.muted { (msg) }
+                p { a href="/" { "Back home" } }
+            }
         },
     );
     (status, body).into_response()
