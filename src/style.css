@@ -271,7 +271,7 @@
   dl.kv { display: grid; grid-template-columns: auto 1fr; gap: .3rem 1rem; & dt { color: var(--muted); } }
 
   /* Sheets over the page: the key list (a popover) and the quick find. */
-  .key-sheet, ainki-find dialog {
+  .key-sheet, ainki-find dialog, .scratch-sheet {
     width: min(36rem, calc(100% - 2rem));
     max-height: 80vh;
     margin: 12vh auto auto;
@@ -285,6 +285,13 @@
   }
   .key-sheet { & h2 { margin: 0; } & h3 { margin-top: 1rem; font-size: 1rem; } & .kv { grid-template-columns: 6rem 1fr; } }
   ainki-find #find-results { margin-top: .75rem; }
+  /* The scratchpad sits low and leaves the card in plain view. */
+  .scratch-sheet {
+    margin: auto auto 6vh;
+    padding: .75rem;
+    &::backdrop { background: none; }
+    & textarea { display: block; width: 100%; min-height: 6rem; border: 0; padding: .25rem; font-size: 1rem; &:focus { outline: none; } }
+  }
   .keys-hint { margin-top: 5rem; font-size: .8rem; color: var(--faint); & button { color: inherit; } }
   @media (hover: none) { .keys-hint { display: none; } }
 }

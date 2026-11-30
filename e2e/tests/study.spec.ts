@@ -297,3 +297,94 @@ test('the count swaps to cards left on click, and stays that way', async ({ page
   await foot.click();
   await expect(foot).toHaveText('2 of 3', { useInnerText: true });
 });
+
+test('N opens a scratchpad popup whose notes go nowhere', async ({ page, seed, account }) => {
+  await threeCards(seed);
+  const sent: string[] = [];
+  page.on('request', (r) => sent.push(`${r.url()} ${r.postData() ?? ''}`));
+  await page.goto('/study');
+  await expect(front(page)).toBeVisible();
+  const first = (await front(page).innerText()).trim();
+  const sheet = page.locator('main #scratchpad');
+  const pad = page.getByRole('textbox', { name: 'Scratchpad' });
+  const toggle = page.getByRole('button', { name: 'Scratchpad' });
+  await expect(sheet).toBeHidden();
+  // Its control is one of the faint tools, drawn exactly like Pause.
+  const look = (el: Element) => {
+    const s = getComputedStyle(el);
+    return [s.color, s.fontFamily, s.fontSize, s.fontWeight, s.minHeight, s.textDecorationLine, s.backgroundColor, s.borderStyle].join('|');
+  };
+  expect(await toggle.evaluate(look)).toBe(await page.getByRole('button', { name: 'Pause' }).evaluate(look));
+
+  // N opens it with the cursor inside; keys typed there stay there.
+  await page.keyboard.press('n');
+  await expect(sheet).toBeVisible();
+  await expect(pad).toBeFocused();
+  await page.keyboard.type('perro 3 dog ');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('n?');
+  await expect(pad).toHaveValue('perro 3 dog \nn?');
+  await expect(back(page)).toBeHidden();
+  await expect(page.locator('#keys')).toBeHidden();
+  // The card stays in plain view.
+  await expect(front(page)).toBeInViewport();
+
+  // Esc closes it; the notes wait there for this card, and keys work again.
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  await page.keyboard.press('n');
+  await expect(pad).toHaveValue('perro 3 dog \nn?');
+  await expect(pad).toBeFocused();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press(' ');
+  await expect(back(page)).toBeVisible();
+  await page.keyboard.press('3');
+  await expect(front(page)).not.toHaveText(first);
+
+  // The next card starts with an empty pad; the control opens and closes it.
+  await toggle.click();
+  await expect(pad).toBeFocused();
+  await expect(pad).toHaveValue('');
+  await page.keyboard.type('gato');
+  await toggle.click();
+  await expect(sheet).toBeHidden();
+
+  // Never sent, never stored, not even by the browser across a reload.
+  expect(sent.filter((s) => /perro 3 dog|gato/.test(s))).toEqual([]);
+  const stored = await page.evaluate(() => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }));
+  expect(stored).not.toMatch(/perro|gato/);
+  const box = page.locator('main #scratchpad textarea');
+  await expect(box).toHaveAttribute('autocomplete', 'off');
+  expect(await box.evaluate((el) => el.closest('form'))).toBeNull();
+  await page.reload();
+  await toggle.click();
+  await expect(pad).toHaveValue('');
+  expect(sql(`SELECT COUNT(*) AS n FROM review_log WHERE user_id = ?`, account.id)[0]).toEqual({ n: 1 });
+});
+
+test.describe('without JavaScript', () => {
+  test.use({ javaScriptEnabled: false });
+  test('the scratchpad still opens and closes', async ({ page, seed }) => {
+    await threeCards(seed);
+    await page.goto('/study');
+    const toggle = page.getByRole('button', { name: 'Scratchpad' });
+    await toggle.click();
+    await expect(page.getByRole('textbox', { name: 'Scratchpad' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('main #scratchpad')).toBeHidden();
+  });
+});
+
+test('with the sure check, S is still Sure and N the scratchpad', async ({ page, seed, account }) => {
+  const deck = await seed.deck('Sure');
+  const id = await seed.card(deck, 'q', 'a');
+  sql('UPDATE cards SET state = 2, stability = 5, difficulty = 5, reps = 3, last_review = unixepoch() - 20 * 86400, due = unixepoch() - 86400 WHERE id = ?', id);
+  sql('UPDATE users SET confidence_check = 1 WHERE id = ?', account.id);
+  await page.goto('/study');
+  await expect(page.locator('main .sure-ask')).toBeVisible();
+  await page.keyboard.press('n');
+  await expect(page.getByRole('textbox', { name: 'Scratchpad' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('s');
+  await expect(back(page)).toBeVisible();
+});
