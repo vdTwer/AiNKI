@@ -242,6 +242,10 @@ test('smart breaks: chosen in Settings, suggested when the work stretch is up', 
   const card = await seed.card(deck, 'q', 'a');
   await page.goto('/settings');
   await page.locator('select[name=session_minutes]').selectOption({ label: 'When I need one' });
+  // The choice saves at once and comes back to Settings; wait for that
+  // load, or it cuts off the next page.
+  await expect(page).toHaveURL(/\/settings#studying$/);
+  await page.waitForLoadState();
   await expect.poll(() => sql<{ m: number }>('SELECT session_minutes AS m FROM users WHERE id = ?', account.id)[0].m).toBe(-1);
 
   // 160 answers, one every 12 s and ending now, each 9 s on the front and
