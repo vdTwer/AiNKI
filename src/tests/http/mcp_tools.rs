@@ -252,6 +252,26 @@ async fn an_agent_can_run_a_whole_session() {
     let next = ok(&app, t, "get_next_card", json!({})).await;
     assert_eq!(next["done"], false);
     let first = next["card"]["id"].as_i64().unwrap();
+    // A new card comes first with its answer, and 'seen' rates nothing.
+    assert_eq!(next["card"]["first_look"], true);
+    let seen = ok(
+        &app,
+        t,
+        "answer_card",
+        json!({ "card_id": first, "rating": "seen" }),
+    )
+    .await;
+    assert_eq!(seen["seen"], true);
+    assert!(
+        call(
+            &app,
+            t,
+            "answer_card",
+            json!({ "card_id": first, "rating": "seen" })
+        )
+        .await
+        .is_err()
+    );
     let answered = ok(
         &app,
         t,

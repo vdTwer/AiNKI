@@ -39,6 +39,7 @@ test('the card form offers only the splits the back allows', async ({ page, seed
 test('studying a multicard: tap what you remembered', async ({ page, seed, account }) => {
   const deck = await seed.deck('Grammar');
   const card = await seed.card(deck, 'Future simple: when is it used?', TENSES, { multi: 'list' });
+  seed.looked(deck);
   await page.goto('/study');
   await page.evaluate(() => ((window as unknown as { __kept: number }).__kept = 1));
   const form = page.locator('main form.list-answer');
@@ -99,6 +100,7 @@ test('while relearning, only the forgotten items are asked', async ({ page, seed
 test('without JavaScript the list is one plain form', async ({ browser, page: loggedIn, seed }) => {
   const deck = await seed.deck('Lists');
   await seed.card(deck, 'Primary colours', '- red\n- yellow\n- blue', { multi: 'list' });
+  seed.looked(deck);
   // The same account, scripts off.
   const context = await browser.newContext({ javaScriptEnabled: false, storageState: await loggedIn.context().storageState() });
   const page = await context.newPage();
@@ -127,6 +129,7 @@ test('marked words: the editor picks them, and each is tapped in place', async (
   await expect(flash(page)).toHaveText('Card added.');
   const [card] = sql<{ id: number; multi: string }>('SELECT id, multi FROM cards WHERE user_id = ?', account.id);
   expect(card.multi).toBe('marked');
+  seed.looked(deck);
 
   await page.goto('/study');
   await page.keyboard.press(' ');

@@ -36,6 +36,12 @@ test('upload the chess type, write a card, play the move', async ({ page, seed, 
   expect(card.front).toBe(`Chess: ${RUY}`);
   expect(JSON.parse(card.fields)).toEqual({ fen: RUY, moves: 'Bb5' });
 
+  // First a look at the position with its answer, then Got it.
+  await page.goto('/study');
+  await expect(page.locator('main .study.first-look iframe.type-frame')).toBeVisible();
+  await page.keyboard.press(' ');
+  await expect(page.locator('main .study.first-look')).toHaveCount(0);
+
   await page.goto('/study');
   const board = page.frameLocator('iframe.type-frame').locator('.board svg').first();
   await expect(board).toBeVisible();
