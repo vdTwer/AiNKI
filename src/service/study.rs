@@ -77,6 +77,11 @@ fn prefer_new(summaries: &[DeckSummary]) -> bool {
                     / num::i64_f64((rev_done + rev_left).max(1))))
 }
 
+/// Cards being learned: learning, relearning, and new cards after their
+/// first look.
+const LEARNING: &str =
+    "(state IN (1, 3) OR (state = 0 AND first_look_at IS NOT NULL))";
+
 impl App {
     pub(crate) async fn sched_config(
         &self,
@@ -140,8 +145,9 @@ impl App {
             }
         };
 
+        // Cards looked at once wait like learning ones (see `look_card`).
         let learning =
-            pick(&all_ids, "state IN (1, 3) AND due <= ?", "due").await?;
+            pick(&all_ids, &format!("{LEARNING} AND due <= ?"), "due").await?;
         // Catching up, the cards most likely still remembered come first:
         // the least time gone relative to their stability.
         let review_order = if access.user.catch_up {
@@ -151,8 +157,12 @@ impl App {
         };
         let review =
             pick(&review_ids, "state = 2 AND due <= ?", &review_order).await?;
-        let new = pick(&new_ids, "state = 0 AND ? IS NOT NULL", "position, id")
-            .await?;
+        let new = pick(
+            &new_ids,
+            "state = 0 AND first_look_at IS NULL AND ? IS NOT NULL",
+            "position, id",
+        )
+        .await?;
 
         let prefer_new = prefer_new(&summaries);
 
@@ -162,9 +172,8 @@ impl App {
             (None, Some(r), None) => Some(r),
             (None, None, Some(nw)) => Some(nw),
             (None, None, None) => {
-                let ahead = format!(
-                    "state IN (1, 3) AND due <= ? + {LEARN_AHEAD_SECS}"
-                );
+                let ahead =
+                    format!("{LEARNING} AND due <= ? + {LEARN_AHEAD_SECS}");
                 pick(&all_ids, &ahead, "due").await?
             }
         };
@@ -283,6 +292,48 @@ impl App {
             interval_secs: out.interval_secs,
             interval: out.label(),
         })
+    }
+
+    /// A new card's first look: it was shown with its answer and "Got it"
+    /// pressed. Nothing is rated and nothing missed; the card stays new and
+    /// comes back like a missed one, after the first learning step, for its
+    /// first real test.
+    ///
+    /// # Errors
+    ///
+    /// - `Forbidden` if the token may not submit reviews.
+    /// - `NotFound` if the card isn't the user's or lies outside the token's decks.
+    /// - `Conflict` if the card had its first look already, or is no longer new.
+    /// - `Internal` if the database fails or the deck's preset is broken.
+    pub async fn look_card(
+        &self,
+        access: &Access,
+        card_id: i64,
+        expected_reps: Option<i64>,
+    ) -> Result<Card> {
+        access.require_review()?;
+        let card = self.card(access, card_id).await?;
+        if !card.first_look() || expected_reps.is_some_and(|r| r != card.reps) {
+            return Err(AppError::Conflict(
+                "this card was already seen".into(),
+            ));
+        }
+        let deck = self.deck(access, card.deck_id).await?;
+        let cfg = self.sched_config(access, &deck).await?;
+        let n = now();
+        let wait = cfg.learning_steps.first().copied().unwrap_or(60);
+        sqlx::query(
+            "UPDATE cards SET first_look_at = ?, due = ?, updated_at = ?
+             WHERE id = ? AND user_id = ? AND state = 0 AND first_look_at IS NULL",
+        )
+        .bind(n)
+        .bind(n + wait)
+        .bind(n)
+        .bind(card.id)
+        .bind(access.user_id())
+        .execute(&self.db)
+        .await?;
+        self.card(access, card.id).await
     }
 
     /// Answer a list card by naming the items that were missed (positions
@@ -419,8 +470,8 @@ impl App {
         if deck_ids.is_empty() {
             return Ok(None);
         }
-        let sql = "SELECT MIN(due) FROM cards WHERE user_id = ? AND suspended = 0 AND state != 0
-             AND due > ? AND deck_id IN (SELECT value FROM json_each(?))";
+        let sql = "SELECT MIN(due) FROM cards WHERE user_id = ? AND suspended = 0
+             AND (state != 0 OR first_look_at IS NOT NULL) AND due > ? AND deck_id IN (SELECT value FROM json_each(?))";
         let q = sqlx::query_scalar::<_, Option<i64>>(sql)
             .bind(access.user_id())
             .bind(now())

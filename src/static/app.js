@@ -616,6 +616,19 @@
     }).then(function () { busy = false; });
   }
 
+  // The scratchpad (a popover): N opens or closes it, and the cursor
+  // goes straight in. Closed, it lets go of the keys at once.
+  function scratch() {
+    var sheet = document.querySelector('main .study #scratchpad');
+    if (sheet) sheet.togglePopover();
+  }
+  document.addEventListener('toggle', function (e) {
+    if (e.target.id !== 'scratchpad') return;
+    var box = e.target.querySelector('textarea');
+    if (e.newState === 'open') box.focus({ preventScroll: true });
+    else if (document.activeElement === box) box.blur();
+  }, true);
+
   document.addEventListener('click', function (e) {
     if (e.target.closest && e.target.closest('.study .pause-study')) { pause(); return; }
     if (e.target.closest && e.target.closest('.study .pause-cover [data-resume]')) { resume(); return; }
@@ -666,11 +679,13 @@
   // Keyboard: space shows the answer (then means Good, or Done on a list
   // card), Enter shows it too (then means Again), 1-4 answer, left arrow
   // undoes the last answer; on a list card 1-9 mark items as remembered.
-  // With the sure check S and U show the answer, and + adds time to a
-  // timed card.
+  // With the sure check S and U show the answer, + adds time to a timed
+  // card, and N opens or closes the scratchpad.
   document.addEventListener('keydown', function (e) {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    var tag = e.target.tagName;
+    // A box in a popover that just closed may still hold the focus.
+    if (e.target.closest && e.target.closest('[popover]:not(:popover-open)')) e.target.blur();
+    var tag = document.activeElement === e.target ? e.target.tagName : 'BODY';
     if ((tag === 'INPUT' && e.target.type !== 'checkbox') || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if (e.key === 'ArrowLeft' && !paused()) {
       var undo = document.querySelector('main .study-foot form[action="/study/undo"] button, main .end-links form[action="/study/undo"] button');
@@ -687,6 +702,7 @@
       return;
     }
     if (e.key === 'p' || e.key === 'P') { pause(); return; }
+    if (e.key === 'n' || e.key === 'N') { e.preventDefault(); scratch(); return; }
     // Enter and space on a focused link or button do what it says.
     if ((e.key === ' ' || e.key === 'Enter') && (tag === 'A' || tag === 'BUTTON') && !e.target.matches('.reveal a.show')) return;
     var k = e.key === 'Enter' ? 'enter' : e.key.toLowerCase();

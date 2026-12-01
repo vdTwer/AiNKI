@@ -291,7 +291,7 @@ impl App {
             .await?;
         if !keep_progress {
             sqlx::query(
-                "UPDATE cards SET state = 0, step = 0, stability = NULL, difficulty = NULL, due = 0,
+                "UPDATE cards SET state = 0, step = 0, stability = NULL, difficulty = NULL, due = 0, first_look_at = NULL,
                     last_review = NULL, reps = 0, lapses = 0, updated_at = ? WHERE id = ?",
             )
             .bind(t)

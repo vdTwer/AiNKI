@@ -685,6 +685,7 @@ fn key_sheet() -> Markup {
                 ("2  4", "Hard and Easy, when shown"),
                 ("+", "Ten more seconds on a timed card"),
                 ("P", "Pause: the card waits, and the clock with it"),
+                ("N", "Scratchpad: notes for this card, never saved"),
             ],
         ),
         (

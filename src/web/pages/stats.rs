@@ -45,35 +45,38 @@ impl StatsPage {
                 None => Ok(None),
             }
         };
-        let (
-            the_deck,
-            s,
-            cal,
-            sure,
-            retention,
-            history,
-            summaries,
-            period,
-            presets,
-        ) = tokio::try_join!(
-            the_deck,
-            app.stats(access, deck),
-            app.calibration(access, deck),
-            app.confidence(access, deck),
-            app.deck_retention(access),
-            app.history(access, deck),
-            app.deck_summaries(access),
-            app.period(access, deck, days),
-            app.list_presets(access),
-        )?;
-        let active: Vec<_> = summaries
+        let active: Vec<_> = app
+            .deck_summaries(access)
+            .await?
             .into_iter()
             .filter(|d| {
                 d.deck.status != DeckStatus::Archived
                     && deck.is_none_or(|id| id == d.deck.id)
             })
             .collect();
-        let outlook = app.outlook(access, &active).await?;
+        // The forecast is mostly arithmetic on its own thread, so it reads
+        // first and then runs while the other reads wait on the database.
+        let (
+            outlook,
+            the_deck,
+            s,
+            cal,
+            sure,
+            retention,
+            history,
+            period,
+            presets,
+        ) = tokio::try_join!(
+            app.outlook(access, &active),
+            the_deck,
+            app.stats(access, deck),
+            app.calibration(access, deck),
+            app.confidence(access, deck),
+            app.deck_retention(access),
+            app.history(access, deck),
+            app.period(access, deck, days),
+            app.list_presets(access),
+        )?;
         let total_due =
             active.iter().map(crate::service::DeckSummary::due_total).sum();
         let retention = retention

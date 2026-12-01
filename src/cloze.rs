@@ -784,7 +784,7 @@ async fn match_items_to_back(
 
 /// The last migration before clozes: `cards.multi` still says how each
 /// multicard's back was split.
-pub const BEFORE_CLOZES: i64 = 21;
+pub const BEFORE_CLOZES: i64 = 23;
 
 /// A card as it was stored before clozes.
 #[derive(sqlx::FromRow)]

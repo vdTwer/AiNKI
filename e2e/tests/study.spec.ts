@@ -16,6 +16,7 @@ async function threeCards(seed: Seed) {
     ['el gato', 'the cat'],
     ['la casa', 'the house'],
   ]);
+  seed.looked(deck);
   return deck;
 }
 
@@ -122,6 +123,7 @@ test('undo brings the last card back, answer showing', async ({ page, seed, acco
 test('Again brings the card back in the same session', async ({ page, seed }) => {
   const deck = await seed.deck('One');
   await seed.card(deck, 'only card', 'answer');
+  seed.looked(deck);
   await page.goto('/study');
   await showAnswer(page).click();
   await answers(page).getByRole('button', { name: /again/i }).click();
@@ -196,6 +198,7 @@ const near = (got: number | null, want: number) => expect(Math.abs((got ?? -1e9)
 test('each answer carries its timing, and time in another tab is kept apart', async ({ page, seed, account }) => {
   const deck = await seed.deck('One');
   await seed.cards(deck, [['el perro', 'the dog'], ['el gato', 'the cat']]);
+  seed.looked(deck);
   // Time stands still and moves only when the test says so.
   const start = new Date('2026-11-20T10:00:00Z');
   await page.clock.install({ time: start });
@@ -238,6 +241,7 @@ test('each answer carries its timing, and time in another tab is kept apart', as
 test('a pause covers the card, and its time is kept apart', async ({ page, seed, account }) => {
   const deck = await seed.deck('One');
   await seed.cards(deck, [['el perro', 'the dog']]);
+  seed.looked(deck);
   const start = new Date('2026-11-20T10:00:00Z');
   await page.clock.install({ time: start });
   await page.clock.pauseAt(start);
@@ -295,4 +299,137 @@ test('the count swaps to cards left on click, and stays that way', async ({ page
   await expect(back(page)).toBeVisible();
   await foot.click();
   await expect(foot).toHaveText('2 / 3', { useInnerText: true });
+});
+
+test('N opens a scratchpad popup whose notes go nowhere', async ({ page, seed, account }) => {
+  await threeCards(seed);
+  const sent: string[] = [];
+  page.on('request', (r) => sent.push(`${r.url()} ${r.postData() ?? ''}`));
+  await page.goto('/study');
+  await expect(front(page)).toBeVisible();
+  const first = (await front(page).innerText()).trim();
+  const sheet = page.locator('main #scratchpad');
+  const pad = page.getByRole('textbox', { name: 'Scratchpad' });
+  const toggle = page.getByRole('button', { name: 'Scratchpad' });
+  await expect(sheet).toBeHidden();
+  // Its control is one of the faint tools, drawn exactly like Pause.
+  const look = (el: Element) => {
+    const s = getComputedStyle(el);
+    return [s.color, s.fontFamily, s.fontSize, s.fontWeight, s.minHeight, s.textDecorationLine, s.backgroundColor, s.borderStyle].join('|');
+  };
+  expect(await toggle.evaluate(look)).toBe(await page.getByRole('button', { name: 'Pause' }).evaluate(look));
+
+  // N opens it with the cursor inside; keys typed there stay there.
+  await page.keyboard.press('n');
+  await expect(sheet).toBeVisible();
+  await expect(pad).toBeFocused();
+  await page.keyboard.type('perro 3 dog ');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('n?');
+  await expect(pad).toHaveValue('perro 3 dog \nn?');
+  await expect(back(page)).toBeHidden();
+  await expect(page.locator('#keys')).toBeHidden();
+  // The card stays in plain view.
+  await expect(front(page)).toBeInViewport();
+
+  // Esc closes it; the notes wait there for this card, and keys work again.
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  await page.keyboard.press('n');
+  await expect(pad).toHaveValue('perro 3 dog \nn?');
+  await expect(pad).toBeFocused();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press(' ');
+  await expect(back(page)).toBeVisible();
+  await page.keyboard.press('3');
+  await expect(front(page)).not.toHaveText(first);
+
+  // The next card starts with an empty pad; the control opens and closes it.
+  await toggle.click();
+  await expect(pad).toBeFocused();
+  await expect(pad).toHaveValue('');
+  await page.keyboard.type('gato');
+  await toggle.click();
+  await expect(sheet).toBeHidden();
+
+  // Never sent, never stored, not even by the browser across a reload.
+  expect(sent.filter((s) => /perro 3 dog|gato/.test(s))).toEqual([]);
+  const stored = await page.evaluate(() => JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }));
+  expect(stored).not.toMatch(/perro|gato/);
+  const box = page.locator('main #scratchpad textarea');
+  await expect(box).toHaveAttribute('autocomplete', 'off');
+  expect(await box.evaluate((el) => el.closest('form'))).toBeNull();
+  await page.reload();
+  await toggle.click();
+  await expect(pad).toHaveValue('');
+  expect(sql(`SELECT COUNT(*) AS n FROM review_log WHERE user_id = ?`, account.id)[0]).toEqual({ n: 1 });
+});
+
+test.describe('without JavaScript', () => {
+  test.use({ javaScriptEnabled: false });
+  test('the scratchpad still opens and closes', async ({ page, seed }) => {
+    await threeCards(seed);
+    await page.goto('/study');
+    const toggle = page.getByRole('button', { name: 'Scratchpad' });
+    await toggle.click();
+    await expect(page.getByRole('textbox', { name: 'Scratchpad' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('main #scratchpad')).toBeHidden();
+  });
+});
+
+test('with the sure check, S is still Sure and N the scratchpad', async ({ page, seed, account }) => {
+  const deck = await seed.deck('Sure');
+  const id = await seed.card(deck, 'q', 'a');
+  sql('UPDATE cards SET state = 2, stability = 5, difficulty = 5, reps = 3, last_review = unixepoch() - 20 * 86400, due = unixepoch() - 86400 WHERE id = ?', id);
+  sql('UPDATE users SET confidence_check = 1 WHERE id = ?', account.id);
+  await page.goto('/study');
+  await expect(page.locator('main .sure-ask')).toBeVisible();
+  await page.keyboard.press('n');
+  await expect(page.getByRole('textbox', { name: 'Scratchpad' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('s');
+  await expect(back(page)).toBeVisible();
+});
+
+test('a new card comes first with its answer, and Got it rates nothing', async ({ page, seed, account }) => {
+  const deck = await seed.deck('Fresh');
+  await seed.cards(deck, [['el perro', 'the dog'], ['el gato', 'the cat']]);
+  await page.goto('/study');
+  await markWindow(page);
+  const gotIt = page.locator('main .study.first-look').getByRole('button', { name: /got it/i });
+
+  // Front and back at once, one button, no ratings.
+  await expect(back(page)).toBeVisible();
+  await expect(showAnswer(page)).toHaveCount(0);
+  await expect(page.locator('main .study button[name=rating]')).toHaveCount(0);
+  const first = (await front(page).innerText()).trim();
+  await gotIt.click();
+
+  // Enter presses Got it as well.
+  await expect(front(page)).not.toHaveText(first);
+  await expect(back(page)).toBeVisible();
+  await page.keyboard.press('Enter');
+
+  // Then each comes back for its first test: the front alone.
+  await expect(page.locator('main .study.first-look')).toHaveCount(0);
+  await expect(back(page)).toBeHidden();
+  await expect(showAnswer(page)).toBeVisible();
+  await expectSameWindow(page);
+  expect(sql('SELECT 1 FROM review_log WHERE user_id = ?', account.id)).toHaveLength(0);
+
+  // The first test is rated from new.
+  await page.keyboard.press(' ');
+  await page.keyboard.press(' ');
+  await expect.poll(() => sql<{ state_before: number }>('SELECT state_before FROM review_log WHERE user_id = ?', account.id)).toEqual([{ state_before: 0 }]);
+});
+
+test('a cloze\'s first look shows every part, none to tap', async ({ page, seed }) => {
+  const deck = await seed.deck('Lists');
+  await seed.card(deck, 'Primary colours', '- {{red}}\n- {{yellow}}\n- {{blue}}');
+  await page.goto('/study');
+  await expect(page.locator('main .study.first-look .face.back li')).toHaveCount(3);
+  await expect(page.locator('main .study input[type=checkbox]')).toHaveCount(0);
+  await page.keyboard.press(' ');
+  await expect(page.locator('main form.list-answer')).toBeVisible();
 });

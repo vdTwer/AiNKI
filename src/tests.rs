@@ -21,6 +21,7 @@ use crate::{
 mod anki;
 mod card_types;
 mod concurrency;
+mod first_look;
 mod merge;
 mod upgrade;
 
@@ -1352,6 +1353,63 @@ mod http {
     }
 
     #[tokio::test]
+    async fn a_new_card_shows_its_answer_with_got_it() {
+        let app = app().await;
+        let a = user(&app, "kolja").await;
+        let deck = app.create_deck(&a, "Spanish", "", None).await.unwrap();
+        let card = app
+            .create_card(&a, deck.id, NewCard::new("el perro", "the dog"))
+            .await
+            .unwrap();
+        let cookie = login_cookie(&app, "kolja").await;
+        let get = |path: &str| {
+            send(
+                &app,
+                Request::get(path)
+                    .header(header::COOKIE, cookie.clone())
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+
+        let page = text(get("/study").await).await;
+        assert!(
+            page.contains("first-look")
+                && page.contains("the dog")
+                && page.contains("Got it"),
+            "{page}"
+        );
+        assert!(!page.contains(r#"name="rating""#), "no rating buttons");
+
+        let body = format!(
+            "card={}&reps=0&t={}&look=1&think_ms=900",
+            card.id,
+            now() - 3
+        );
+        assert_eq!(
+            location(&submit(&app, &cookie, "/study/answer", &body).await),
+            "/study"
+        );
+        let logged: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM review_log")
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+        assert_eq!(logged, 0);
+
+        // Back for its first test: the front alone, then the usual buttons.
+        let page = text(get("/study").await).await;
+        assert!(
+            !page.contains("first-look") && page.contains(r#"name="rating""#),
+            "{page}"
+        );
+        // A second Got it (a double submit) changes nothing.
+        assert_eq!(
+            location(&submit(&app, &cookie, "/study/answer", &body).await),
+            "/study"
+        );
+    }
+
+    #[tokio::test]
     async fn the_browser_timing_is_kept_with_the_answer() {
         let app = app().await;
         let a = user(&app, "kolja").await;
@@ -2073,9 +2131,12 @@ mod http {
         let a = user(&app, "kolja").await;
         let deck =
             app.create_deck(&a, "Languages::Spanish", "", None).await.unwrap();
-        app.create_card(&a, deck.id, NewCard::new("el perro", "the dog"))
+        let card = app
+            .create_card(&a, deck.id, NewCard::new("el perro", "the dog"))
             .await
             .unwrap();
+        // Past its first look, the front comes alone.
+        app.look_card(&a, card.id, None).await.unwrap();
         let cookie = login_cookie(&app, "kolja").await;
         let res = send(
             &app,
@@ -2138,6 +2199,7 @@ mod http {
             .unwrap();
         let card = &cards[0];
         assert!(card.cloze);
+        app.look_card(&a, card.id, None).await.unwrap();
         let res = send(
             &app,
             Request::get(format!("/cards/{}?edit=1", card.id))
@@ -2230,6 +2292,7 @@ mod http {
             .await
             .unwrap();
         let card = &cards[0];
+        app.look_card(&a, card.id, None).await.unwrap();
         // The pasted indent became a real list.
         assert!(card.back.contains("\n- {{guesses"));
         assert_eq!(app.card_items(card).await.unwrap().len(), 3);
@@ -2957,6 +3020,55 @@ async fn the_coach_reads_recall_and_pace_from_the_log() {
         notes.iter().all(|n| n.rule != Rule::DeckLags),
         "one deck is the whole picture"
     );
+}
+
+#[tokio::test]
+async fn the_last_review_of_each_deck_skips_imports_and_ratingless_rows() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let other = user(&app, "other").await;
+    let (facts, words, idle) = (
+        app.create_deck(&a, "Facts", "", None).await.unwrap(),
+        app.create_deck(&a, "Words", "", None).await.unwrap(),
+        app.create_deck(&a, "Idle", "", None).await.unwrap(),
+    );
+    let fact = app
+        .create_card(&a, facts.id, NewCard::new("Capital of Peru", "Lima"))
+        .await
+        .unwrap();
+    let word = app
+        .create_card(&a, words.id, NewCard::new("Hund", "dog"))
+        .await
+        .unwrap();
+    log_answer(&app, &a, fact.id, facts.id, 5, 2, true).await;
+    log_answer(&app, &a, fact.id, facts.id, 3, 2, false).await;
+    log_answer(&app, &a, word.id, words.id, 9, 2, true).await;
+    // Later rows that do not count: an import, and a row without a rating.
+    let clock = a.user.clock();
+    for (rating, source) in [(3, "import"), (0, "web")] {
+        sqlx::query(
+            "INSERT INTO review_log (user_id, card_id, deck_id, rating, reviewed_at, state_before, elapsed_days,
+                scheduled_secs, duration_ms, source) VALUES (?, ?, ?, ?, ?, 2, 1, 86400, 6000, ?)",
+        )
+        .bind(a.user_id())
+        .bind(word.id)
+        .bind(words.id)
+        .bind(rating)
+        .bind(clock.now)
+        .bind(source)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    }
+    let at = |days_ago: i64| {
+        clock.day_start(clock.today() - chrono::Duration::days(days_ago))
+            + 8 * 3600
+    };
+    let mut last = app.last_reviews(&a).await.unwrap();
+    last.sort_unstable();
+    assert_eq!(last, [(facts.id, at(3)), (words.id, at(9))]);
+    assert!(last.iter().all(|(d, _)| *d != idle.id));
+    assert_eq!(app.last_reviews(&other).await.unwrap(), []);
 }
 
 #[tokio::test]

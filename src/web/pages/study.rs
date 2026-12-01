@@ -88,6 +88,15 @@ pub(crate) fn study_foot(
                 // its clock stops (app.js).
                 @if card_id.is_some() {
                     button.link.pause-study type="button" { span { "Pause" } }
+                    button.link.scratch-toggle type="button" popovertarget="scratchpad" { span { "Scratchpad" } }
+                }
+            }
+            // Notes while answering, kept by nobody: in no form, never
+            // stored, gone with the next card. A popover, so it opens and
+            // closes without JavaScript and Esc closes it.
+            @if card_id.is_some() {
+                div #scratchpad.scratch-sheet popover {
+                    textarea aria-label="Scratchpad" placeholder="Notes for this card, never saved" autocomplete="off" autofocus rows="4" {}
                 }
             }
             @if card_id.is_some() {
@@ -150,6 +159,12 @@ pub(crate) async fn study_card(
     q_deck: Option<i64>,
     shown: &Shown,
 ) -> Result<Markup, AppError> {
+    if card.first_look() {
+        return first_look(
+            app, access, user, msg, card, deck, q_deck, shown.at,
+        )
+        .await;
+    }
     let revealed = shown.revealed;
     let previews = app.previews(access, card, deck).await?;
     let preset = app.preset(access, deck.preset_id).await?;
@@ -242,6 +257,71 @@ pub(crate) async fn study_card(
         html! { (card_faces(card, revealed, &echo)) (timer) (reveal) (timeout) (answers) (foot) }
     };
     let body = html! { (flash(msg)) section.study.revealed[revealed].timed-out[timed_out] { (body) } };
+    Ok(page(Some(Nav::Study), "Study", Some(user), Some("study"), body))
+}
+
+/// A new card's first look: front and answer at once, and "Got it", which
+/// rates nothing (see `App::look_card`). Space and Enter both press it.
+#[allow(clippy::too_many_arguments)]
+async fn first_look(
+    app: &App,
+    access: &Access,
+    user: &User,
+    msg: Option<&str>,
+    card: &Card,
+    deck: &Deck,
+    q_deck: Option<i64>,
+    at: i64,
+) -> Result<Markup, AppError> {
+    let (done, total) = app.session_progress(access, q_deck).await?;
+    let foot = study_foot(
+        &deck.name,
+        deck.id,
+        done,
+        total,
+        q_deck,
+        Some(card.id),
+        false,
+    );
+    // A brought card type shows its solution side, which holds both.
+    let brought = app.typed_card(card).await?;
+    let back = if card.cloze {
+        let items = app.card_items(card).await?;
+        let asked = vec![true; items.len()];
+        html! {
+            section.face.back.list id="answer" {
+                @if let Some(img) = &card.back_image { img src=(format!("/media/{img}")) alt=""; }
+                (cloze_answer(card, &items, &asked, false))
+            }
+        }
+    } else {
+        html! { section.face.back id="answer" { (face(&card.back, card.back_image.as_deref())) } }
+    };
+    let body = html! {
+        (flash(msg))
+        section.study.revealed.first-look {
+            @if let Some(b) = &brought {
+                (typed_faces(card, b, true))
+            } @else {
+                div.card-area {
+                    section.face.front { (face(&card.front, card.front_image.as_deref())) }
+                    hr.divider;
+                    (back)
+                }
+            }
+            form.answers.cols-1 method="post" action="/study/answer" {
+                input type="hidden" name="card" value=(card.id);
+                input type="hidden" name="reps" value=(card.reps);
+                input type="hidden" name="t" value=(at);
+                input type="hidden" name="look" value="1";
+                @if let Some(d) = q_deck { input type="hidden" name="deck" value=(d); }
+                button.btn.primary type="submit" data-key=" " {
+                    span.label { "Got it" " " span.key { "space" } }
+                }
+            }
+            (foot)
+        }
+    };
     Ok(page(Some(Nav::Study), "Study", Some(user), Some("study"), body))
 }
 
@@ -910,6 +990,8 @@ pub(crate) struct AnswerForm {
     pub(crate) input: Option<String>,
     /// A brought card type's record of what the learner did, as JSON.
     pub(crate) response: Option<String>,
+    /// A new card's first look: "Got it" was pressed, nothing is rated.
+    pub(crate) look: Option<u8>,
 }
 
 pub(crate) async fn study_answer(
@@ -926,6 +1008,14 @@ pub(crate) async fn study_answer(
         Some("0") => Some(false),
         _ => None,
     };
+    if f.look == Some(1) {
+        return match app.look_card(&access, f.card, Some(f.reps)).await {
+            Ok(_) | Err(AppError::Conflict(_)) => {
+                Ok(redirect(study_url(f.deck)))
+            }
+            Err(e) => Err(e.into()),
+        };
+    }
     let answered = match f.rating {
         // A timeout misses a cloze's asked parts all at once too.
         _ if timed_out => {

@@ -33,6 +33,7 @@ test('marking parts on the back makes a cloze, with nothing to pick', async ({ p
 test('studying a cloze: tap what you remembered', async ({ page, seed, account }) => {
   const deck = await seed.deck('Grammar');
   const card = await seed.card(deck, 'Future simple: when is it used?', TENSES);
+  seed.looked(deck);
   await page.goto('/study');
   await page.evaluate(() => ((window as unknown as { __kept: number }).__kept = 1));
   const form = page.locator('main form.list-answer');
@@ -92,6 +93,7 @@ test('while relearning, only the forgotten parts are asked', async ({ page, seed
 test('without JavaScript a cloze is one plain form', async ({ browser, page: loggedIn, seed }) => {
   const deck = await seed.deck('Lists');
   await seed.card(deck, 'Primary colours', '- {{red}}\n- {{yellow}}\n- {{blue}}');
+  seed.looked(deck);
   // The same account, scripts off.
   const context = await browser.newContext({ javaScriptEnabled: false, storageState: await loggedIn.context().storageState() });
   const page = await context.newPage();
@@ -119,6 +121,7 @@ test('marked words: Ctrl+M marks them, and each is tapped in place', async ({ pa
   await expect(flash(page)).toHaveText('Card added.');
   const [card] = sql<{ id: number; cloze: number }>('SELECT id, cloze FROM cards WHERE user_id = ?', account.id);
   expect(card.cloze).toBe(1);
+  seed.looked(deck);
 
   await page.goto('/study');
   await page.keyboard.press(' ');
@@ -166,6 +169,7 @@ test('relearning marked words: the known ones stay, the missed ones are gaps', a
 test('the hint says how many parts are asked, only when asked for', async ({ page, seed }) => {
   const deck = await seed.deck('Life');
   await seed.card(deck, 'What is life?', 'Both {{good}} and {{bad}}, often at the {{same time}}.');
+  seed.looked(deck);
   await page.goto('/study');
   const hint = page.locator('main details.hint');
   await expect(hint.locator('summary')).toHaveText('Hint');
