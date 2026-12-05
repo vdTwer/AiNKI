@@ -272,3 +272,42 @@ async fn a_session_starts_when_its_first_card_showed() {
     let due = app.break_due(&a).await.unwrap().expect("21 minutes studied");
     assert_eq!(due.studied, 21);
 }
+
+#[tokio::test]
+async fn first_looks_count_as_time_studied() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let deck = app.create_deck(&a, "Facts", "", None).await.unwrap();
+    let card =
+        app.create_card(&a, deck.id, NewCard::new("q", "a")).await.unwrap();
+    let looked =
+        app.create_card(&a, deck.id, NewCard::new("q2", "a")).await.unwrap();
+    // A look two minutes ago that took 30 s, then an answer of 30 s.
+    sqlx::query(
+        "UPDATE cards SET first_look_at = ?, first_look_ms = 30000 WHERE id = ?",
+    )
+    .bind(crate::now() - 120)
+    .bind(looked.id)
+    .execute(&app.db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO review_log (user_id, card_id, deck_id, rating, reviewed_at, state_before,
+            elapsed_days, scheduled_secs, duration_ms, source)
+         VALUES (?, ?, ?, 3, ?, 2, 1, 0, 30000, 'web')",
+    )
+    .bind(a.user_id())
+    .bind(card.id)
+    .bind(deck.id)
+    .bind(crate::now() - 60)
+    .execute(&app.db)
+    .await
+    .unwrap();
+    let s = app.stats(&a, None).await.unwrap();
+    assert!((s.minutes_today - 1.0).abs() < 1e-9, "{}", s.minutes_today);
+    let p = app.period(&a, None, 7).await.unwrap();
+    assert_eq!(p.ms, 60_000);
+    // The session began when the look's card showed.
+    let start = app.session_start(&a).await.unwrap().unwrap();
+    assert!((crate::now() - 151..=crate::now() - 149).contains(&start));
+}

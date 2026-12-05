@@ -1383,7 +1383,7 @@ mod http {
         assert!(!page.contains(r#"name="rating""#), "no rating buttons");
 
         let body = format!(
-            "card={}&reps=0&t={}&look=1&think_ms=900",
+            "card={}&reps=0&t={}&look=1&answer_ms=9000",
             card.id,
             now() - 3
         );
@@ -1396,6 +1396,16 @@ mod http {
             .await
             .unwrap();
         assert_eq!(logged, 0);
+        // No answer, but time on the card all the same.
+        let look: Option<i64> =
+            sqlx::query_scalar("SELECT first_look_ms FROM cards WHERE id = ?")
+                .bind(card.id)
+                .fetch_one(&app.db)
+                .await
+                .unwrap();
+        assert_eq!(look, Some(9000));
+        let s = app.stats(&a, None).await.unwrap();
+        assert!((s.minutes_today - 0.2).abs() < 1e-9, "{}", s.minutes_today);
 
         // Back for its first test: the front alone, then the usual buttons.
         let page = text(get("/study").await).await;

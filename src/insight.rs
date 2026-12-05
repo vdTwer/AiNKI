@@ -186,6 +186,8 @@ impl App {
                 target_sum += targets.get(&r.deck_id).copied().unwrap_or(0.9);
             }
         }
+        let ids: Vec<i64> = targets.keys().copied().collect();
+        ms += self.look_ms(access, &ids, start, start).await?.0;
         let retention =
             (sample > 0).then(|| num::i64_f64(passed) / num::i64_f64(sample));
         let target = (sample > 0).then(|| target_sum / num::i64_f64(sample));

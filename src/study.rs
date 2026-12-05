@@ -124,6 +124,14 @@ impl Timing {
                 .find(|k| input == Some(*k)),
         }
     }
+
+    /// Time on the card, front and back, paused and hidden time left out,
+    /// at most `COUNTED_MAX_MS`; `None` when the back's time wasn't
+    /// measured.
+    pub fn on_card(&self) -> Option<i64> {
+        self.answer_ms
+            .map(|a| (self.think_ms.unwrap_or(0) + a).min(COUNTED_MAX_MS))
+    }
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -171,7 +179,7 @@ impl App {
         }
         sqlx::query(
             "UPDATE review_log SET confidence = ?, timed_out = ?, think_ms = ?, answer_ms = ?, away_ms = ?, paused_ms = ?, input = ?,
-                duration_ms = COALESCE(MIN(COALESCE(?, 0) + ?, ?), duration_ms)
+                duration_ms = COALESCE(?, duration_ms)
              WHERE id = (SELECT MAX(id) FROM review_log WHERE user_id = ? AND card_id = ?)",
         )
         .bind(sure)
@@ -181,12 +189,33 @@ impl App {
         .bind(timing.away_ms)
         .bind(timing.paused_ms)
         .bind(timing.input)
-        // SET reads the row as it was, so the new times are bound again.
-        .bind(timing.think_ms)
-        .bind(timing.answer_ms)
-        .bind(COUNTED_MAX_MS)
+        .bind(timing.on_card())
         .bind(access.user_id())
         .bind(card_id)
+        .execute(&self.db)
+        .await?;
+        Ok(())
+    }
+
+    /// After a first look on the website: how long it took, as the browser
+    /// measured it (see `Timing::on_card`).
+    ///
+    /// # Errors
+    ///
+    /// `Internal` if the database fails.
+    pub async fn note_look(
+        &self,
+        access: &Access,
+        card_id: i64,
+        timing: &Timing,
+    ) -> Result<()> {
+        let Some(ms) = timing.on_card() else { return Ok(()) };
+        sqlx::query(
+            "UPDATE cards SET first_look_ms = ? WHERE id = ? AND user_id = ? AND first_look_at IS NOT NULL",
+        )
+        .bind(ms)
+        .bind(card_id)
+        .bind(access.user_id())
         .execute(&self.db)
         .await?;
         Ok(())
@@ -227,10 +256,13 @@ impl App {
     /// showed: its answer less its time on the card.
     async fn session_began(&self, access: &Access) -> Result<Option<i64>> {
         let n = now();
+        // Answers, and first looks timed in the browser.
         let answers: Vec<(i64, Option<i64>)> = sqlx::query_as(
             "SELECT reviewed_at, duration_ms FROM review_log
-             WHERE user_id = ? AND source = 'web' AND reviewed_at >= ? AND rating > 0
-             ORDER BY reviewed_at DESC",
+             WHERE user_id = ?1 AND source = 'web' AND reviewed_at >= ?2 AND rating > 0
+             UNION ALL SELECT first_look_at, first_look_ms FROM cards
+             WHERE user_id = ?1 AND first_look_at >= ?2 AND first_look_ms IS NOT NULL
+             ORDER BY 1 DESC",
         )
         .bind(access.user_id())
         .bind(n - 6 * 3600)
@@ -301,8 +333,9 @@ impl App {
         }))
     }
 
-    /// Today's answers on the website (the last twelve hours), oldest first,
-    /// each with its card's usual front time from the last `RECOVERY_DAYS`.
+    /// Today's answers and timed first looks on the website (the last twelve
+    /// hours), oldest first, each answer with its card's usual front time
+    /// from the last `RECOVERY_DAYS`.
     /// Clozes and timed-out answers count as work but measure nothing:
     /// their times mean something else.
     async fn break_steps(&self, access: &Access) -> Result<Vec<breaks::Step>> {
@@ -332,7 +365,16 @@ impl App {
                 .map(|r| (r.card_id, r.think_ms.filter(|_| r.plain)))
                 .collect::<Vec<_>>(),
         );
-        Ok(rows
+        // First looks are work too, but measure nothing.
+        let looks: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT first_look_at, first_look_ms FROM cards
+             WHERE user_id = ? AND first_look_at >= ? AND first_look_ms IS NOT NULL",
+        )
+        .bind(access.user_id())
+        .bind(n - 12 * 3600)
+        .fetch_all(&self.db)
+        .await?;
+        let mut steps: Vec<breaks::Step> = rows
             .iter()
             .zip(usuals)
             .filter(|(r, _)| r.reviewed_at >= n - 12 * 3600)
@@ -343,7 +385,16 @@ impl App {
                 away_ms: r.away_ms,
                 usual: usual.filter(|_| r.plain),
             })
-            .collect())
+            .chain(looks.into_iter().map(|(at, ms)| breaks::Step {
+                at,
+                think_ms: Some(0),
+                answer_ms: Some(ms),
+                away_ms: None,
+                usual: None,
+            }))
+            .collect();
+        steps.sort_by_key(|s| s.at);
+        Ok(steps)
     }
 
     /// After an answer with smart breaks on: a pause the user took on their

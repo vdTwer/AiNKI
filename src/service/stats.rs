@@ -311,10 +311,14 @@ impl App {
         stats.right_today = (cards > 0).then(|| {
             num::i64_f64(stats.cards_right_today) / num::i64_f64(cards)
         });
+        let thirty = clock.day_start(today - Duration::days(30));
+        let (look_today, look_30d) = self
+            .look_ms(access, deck_ids, clock.start_of_today(), thirty)
+            .await?;
         stats.minutes_today =
-            (num::i64_f64(ms) / 60_000.0 * 10.0).round() / 10.0;
+            (num::i64_f64(ms + look_today) / 60_000.0 * 10.0).round() / 10.0;
         let (n, _, _, review_total, passed, timed_ms, timed) =
-            since(clock.day_start(today - Duration::days(30))).await?;
+            since(thirty).await?;
         stats.reviews_30d = n;
         stats.retention_sample_30d = review_total;
         if review_total > 0 {
@@ -322,11 +326,36 @@ impl App {
                 Some(num::i64_f64(passed) / num::i64_f64(review_total));
         }
         if timed >= 10 {
-            stats.seconds_per_card =
-                Some(num::i64_f64(timed_ms) / num::i64_f64(timed) / 1000.0);
+            stats.seconds_per_card = Some(
+                num::i64_f64(timed_ms + look_30d)
+                    / num::i64_f64(timed)
+                    / 1000.0,
+            );
         }
 
         Ok(())
+    }
+
+    /// Time on first looks (no answer is logged for them) from `recent`
+    /// on, and from `from` on.
+    pub(crate) async fn look_ms(
+        &self,
+        access: &Access,
+        deck_ids: &[i64],
+        recent: i64,
+        from: i64,
+    ) -> Result<(i64, i64)> {
+        Ok(sqlx::query_as(
+            "SELECT COALESCE(SUM(CASE WHEN first_look_at >= ? THEN first_look_ms END), 0),
+                COALESCE(SUM(first_look_ms), 0)
+             FROM cards WHERE user_id = ? AND first_look_at >= ? AND deck_id IN (SELECT value FROM json_each(?))",
+        )
+        .bind(recent)
+        .bind(access.user_id())
+        .bind(from)
+        .bind(id_list(deck_ids))
+        .fetch_one(&self.db)
+        .await?)
     }
 
     /// Days in a row with a review, up to a year back; today counts once it
@@ -403,6 +432,7 @@ impl App {
         .bind(ids)
         .fetch_all(&self.db)
         .await?;
+        p.ms = self.look_ms(access, &deck_ids, from, from).await?.0;
         for (deck_id, now, previous, ms, reviews, recalled) in per_deck {
             p.reviews += now;
             p.previous += previous;
