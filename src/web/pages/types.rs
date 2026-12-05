@@ -53,37 +53,45 @@ fn types_view(
             (flash(msg))
             (parent("/settings", "Settings"))
             h1 { "Card types" }
-            p { "A card type draws cards its own way: a chess board, a map, a keyboard. You bring it as a .zip with a "
+            p.lede { "A card type draws cards its own way: a chess board, a map, a keyboard. You bring it as a .zip with a "
                 code { "card-type.json" } " and a JavaScript module. " a href=(GUIDE) { "How to make one" } }
-            p.muted.small { "Its code runs only in your browser, in a sealed frame: it sees the card it draws and nothing else, not your other cards, not your account, not the internet. You rate the card yourself, as always." }
-            p.muted.small { "To try one, " a href="/settings/types/chess.zip" download { "download the chess type" } " and upload it here." }
             (form_error(error))
-            form method="post" action="/settings/types" enctype="multipart/form-data" {
-                label.file.drop {
-                    span.drop-text { "Choose a card type" }
-                    span.muted.small { ".zip, at most 2 MB, or drop it here" }
-                    input type="file" name="file" accept=".zip,application/zip" required;
+            section.set {
+                div.set-about { h2 { "Add one" } p { "Its code runs only in your browser, in a sealed frame: it sees the card it draws and nothing else, not your other cards, not your account, not the internet. You rate the card yourself, as always." } }
+                div.set-rows {
+                    form method="post" action="/settings/types" enctype="multipart/form-data" {
+                        label.file.drop {
+                            span.drop-text { "Choose a card type" }
+                            span.muted.small { ".zip, at most 2 MB, or drop it here" }
+                            input type="file" name="file" accept=".zip,application/zip" required;
+                        }
+                        p.set-note { "To try one, " a href="/settings/types/chess.zip" download { "download the chess type" } " and upload it here." }
+                        div.form-foot { button.btn.primary type="submit" { "Upload" } }
+                    }
                 }
-                div.form-foot.end { button.btn.primary type="submit" { "Upload" } }
             }
             @if !types.is_empty() {
-                h2 { "Yours" }
-                ul.list.type-list {
-                    @for (i, t) in types.iter().enumerate() {
-                        @let newest = i == 0 || types.get(i - 1).is_none_or(|p| p.name != t.name);
-                        li {
-                            div.grow {
-                                span { (t.name) " " span.version { "v" (t.version) } }
-                                span.sub.muted.small {
-                                    (count(t.cards, "card")) " · " ((t.bytes + 1023) / 1024) " KB · added " (format::when(&clock, t.created_at))
-                                    @if newest { " · new cards use it" }
-                                }
-                                @if newest && !t.manifest.description.is_empty() { span.sub.small { (t.manifest.description) } }
-                            }
-                            @if newest { a href=(format!("/cards/new?type={}", t.id)) { "Add card" } }
-                            @if t.cards == 0 {
-                                form method="post" action=(format!("/settings/types/{}/delete", t.id)) {
-                                    button.link type="submit" { "Delete" }
+                section.set {
+                    div.set-about { h2 { "Yours" } }
+                    div.set-rows {
+                        ul.list.type-list {
+                            @for (i, t) in types.iter().enumerate() {
+                                @let newest = i == 0 || types.get(i - 1).is_none_or(|p| p.name != t.name);
+                                li {
+                                    div.grow {
+                                        span { (t.name) " " span.version { "v" (t.version) } }
+                                        span.sub.muted.small {
+                                            (count(t.cards, "card")) " · " ((t.bytes + 1023) / 1024) " KB · added " (format::when(&clock, t.created_at))
+                                            @if newest { " · new cards use it" }
+                                        }
+                                        @if newest && !t.manifest.description.is_empty() { span.sub.small { (t.manifest.description) } }
+                                    }
+                                    @if newest { a href=(format!("/cards/new?type={}", t.id)) { "Add card" } }
+                                    @if t.cards == 0 {
+                                        form method="post" action=(format!("/settings/types/{}/delete", t.id)) {
+                                            button.link type="submit" { "Delete" }
+                                        }
+                                    }
                                 }
                             }
                         }

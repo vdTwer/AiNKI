@@ -20,42 +20,45 @@ pub(crate) async fn presets_page(
             (flash(msg.as_deref()))
             (parent("/settings", "Settings"))
             h1 { "Presets" }
-            p {
+            p.lede {
                 "A preset sets how much you want to remember (desired retention) and your daily limits. "
                 "Scheduling uses FSRS-6, which predicts when you would forget each card."
             }
-            ul.list {
-                @for p in &presets {
-                    li {
-                        a.row href=(format!("/presets/{}", p.id)) {
-                            span.grow {
-                                (p.name) br;
-                                span.muted.small { (p.description) }
-                            }
-                            span.counts { (format!("{:.0}%", p.desired_retention * 100.0)) }
-                        }
-                    }
-                }
-            }
-            h2 { "New preset" }
-            form method="get" action="/presets/new" {
-                div.sheet.form {
-                    label.line { "Start from"
-                        span.select {
-                            select name="template" {
-                                @for t in presets::TEMPLATES { option value=(t.key) { (t.name) } }
+            section.set {
+                div.set-about { h2 { "Yours" } p { "Each deck uses one. Open one to change it." } }
+                ul.set-rows.list.preset-list {
+                    @for p in &presets {
+                        li {
+                            a.row href=(format!("/presets/{}", p.id)) {
+                                span.grow {
+                                    (p.name) br;
+                                    span.muted.small { (p.description) }
+                                }
+                                span.counts { (format!("{:.0}%", p.desired_retention * 100.0)) }
                             }
                         }
                     }
                 }
-                div.form-foot.end { button.btn type="submit" { "New preset" } }
             }
-            h2 { "How to choose" }
-            ul.prose {
-                li { strong { "Desired retention" } " is the chance you still remember a card when it comes up. 90% suits most people. Higher costs a lot more time: 95% needs about twice the reviews of 90%. Below 80% you relearn too much." }
-                li { strong { "Learning steps" } " are short waits for new cards, such as 10m. Keep them under a day; longer gaps are FSRS's job." }
-                li { strong { "Daily limits" } ": each new card leads to about 10 reviews in its first month, so keep the review limit at least 10 times the new card limit." }
-                li { "After about 1,000 reviews, run " a href="/settings#fsrs" { "Optimize" } " in settings to fit FSRS to your own memory." }
+            section.set {
+                div.set-about { h2 { "New preset" } p { "Starts as a copy of a built-in one." } }
+                form.set-rows method="get" action="/presets/new" {
+                    label.set-row { span { "Start from" }
+                        select name="template" {
+                            @for t in presets::TEMPLATES { option value=(t.key) { (t.name) } }
+                        }
+                    }
+                    div.form-foot { button.btn type="submit" { "New preset" } }
+                }
+            }
+            section.set {
+                div.set-about { h2 { "How to choose" } }
+                ul.set-rows.prose {
+                    li { strong { "Desired retention" } " is the chance you still remember a card when it comes up. 90% suits most people. Higher costs a lot more time: 95% needs about twice the reviews of 90%. Below 80% you relearn too much." }
+                    li { strong { "Learning steps" } " are short waits for new cards, such as 10m. Keep them under a day; longer gaps are FSRS's job." }
+                    li { strong { "Daily limits" } ": each new card leads to about 10 reviews in its first month, so keep the review limit at least 10 times the new card limit." }
+                    li { "After about 1,000 reviews, run " a href="/settings#fsrs" { "Optimize" } " in settings to fit FSRS to your own memory." }
+                }
             }
         },
     )
