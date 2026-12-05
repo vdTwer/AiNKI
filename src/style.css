@@ -1030,8 +1030,13 @@
 }
 
 @layer pages {
-  /* Sign in, as drawn: a narrow column a little above the middle. */
-  body:has(form.auth) main { max-width: calc(360px + 2.5rem); padding-top: 18vh; }
+  /* Sign in: the name on the left, the form on the right, a little above
+     the middle, like a Settings section. */
+  body:has(form.auth) main { padding-top: 18vh; }
+  main section.auth-set {
+    & .set-rows { max-width: 360px; & form.auth { margin-top: 0; } & .auth-foot { margin-top: 28px; } & .notice { margin-bottom: 20px; } }
+    & .tagline { margin-top: 8px; font-size: 15px; }
+  }
   body:has(form.auth) .brand-big { gap: 20px; font-size: 32px; font-weight: 500; }
   p.tagline { margin-top: 8px; }
   form.auth {

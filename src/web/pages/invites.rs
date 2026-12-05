@@ -119,18 +119,21 @@ pub(crate) fn invite_form(
                 "Each card comes back just before you would forget it, so a few minutes a day are enough."
             }
             @if let Some(e) = error { p.notice role="alert" { (e) } }
-            form.invite method="post" action=(format!("/invite/{token}")) {
-                label {
-                    "Choose a name"
-                    input type="text" name="username" value=(name) required minlength="2" maxlength="32"
-                        autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false";
+            section.set {
+                div.set-about { h2 { "Your account" } p { "A name others can find you by, and a password." } }
+                form.invite.set-rows method="post" action=(format!("/invite/{token}")) {
+                    label.set-field {
+                        "Choose a name"
+                        input type="text" name="username" value=(name) required minlength="2" maxlength="32"
+                            autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false";
+                    }
+                    label.set-field {
+                        "Choose a password"
+                        input type="password" name="password" required minlength="8" autocomplete="new-password";
+                    }
+                    input type="hidden" name="timezone" id="tz" value="";
+                    div.form-foot { button.btn.primary type="submit" { "Begin" } }
                 }
-                label {
-                    "Choose a password"
-                    input type="password" name="password" required minlength="8" autocomplete="new-password";
-                }
-                input type="hidden" name="timezone" id="tz" value="";
-                button.btn.primary type="submit" { "Begin" }
             }
             p.small.muted.after { "Already have an account? " a href="/login" { "Log in" } }
         },
