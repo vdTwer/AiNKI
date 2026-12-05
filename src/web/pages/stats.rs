@@ -233,9 +233,18 @@ fn reviews_chart(user: &User, d: &StatsPage) -> Markup {
         format!("Reviews, last {} days", bars.len())
     };
     let label = |day: chrono::NaiveDate| {
-        let l = format::short_day(&clock, day);
-        if weekly { format!("Week of {l}") } else { l }
+        if weekly {
+            format!("Week of {}", day.format("%-d %b"))
+        } else if day == clock.today() {
+            "Today".into()
+        } else {
+            day.format("%a %-d %b").to_string()
+        }
     };
+    // The first bar's day, with its year once the bars span one.
+    let first = bars.first().map(|(day, _)| {
+        day.format(if weekly { "%b %Y" } else { "%-d %b" }).to_string()
+    });
     html! {
         section.chart {
             div.chart-head { h2 { (title) } span.num data-tip="Reviews a day, counted from your first review if that came later." { (avg) " a day" } }
@@ -244,7 +253,7 @@ fn reviews_chart(user: &User, d: &StatsPage) -> Markup {
                     span.today[i + 1 == bars.len()].none[*n == 0] data-tip=(format!("{}: {}", label(*day), count(*n, "review"))) style=(format!("height: {}px", if *n == 0 { 2 } else { (n * 96 / most).max(2) })) {}
                 }
             }
-            div.axis { span { @if let Some((f, _)) = bars.first() { (format::short_day(&clock, *f)) } } span { (if weekly { "this week" } else { "today" }) } }
+            div.axis { span { @if let Some(f) = &first { (f) } } span { (if weekly { "this week" } else { "today" }) } }
         }
     }
 }
