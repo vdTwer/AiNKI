@@ -1,6 +1,6 @@
 /* AiNKI's one look: white, ink and one memory blue. Geist for the
    interface, Geist Mono for numbers and labels in caps, Newsreader for card
-   text only. One column (608px to do things, 880px to read), one ink button
+   text only. One column, 880px wide on every page, one ink button
    per page, hairlines instead of boxes, progress as a segmented bar.
    Light, dark and e-ink share tokens. Modern browsers only: @layer,
    nesting, light-dark(), :has(). */
@@ -34,6 +34,7 @@
     --serif: Newsreader, Georgia, serif;
     --r: 6px;
     --tap: 2.75rem;
+    --col: 880px;
     --scale: 1;
   }
   /* E-ink: black on white, every line visible. */
@@ -50,9 +51,8 @@
   html { font: calc(16px * var(--scale)) / 1.55 var(--sans); -webkit-text-size-adjust: 100%; text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; }
   /* 15px text, as drawn; rem stays 16px so spacing reads in px / 16. */
   body { background: var(--bg); color: var(--ink); font-size: calc(15px * var(--scale)); font-variant-numeric: tabular-nums; }
-  main, nav.top { max-width: calc(608px + 2.5rem); margin-inline: auto; padding-inline: 1.25rem; }
-  /* Pages to read (stats, a card, a deck) get the wide column. */
-  body:has(:is(.chart-sec, .big3)) :is(main, nav.top) { max-width: calc(880px + 2.5rem); }
+  /* One column for every page: a page lays itself out inside it. */
+  main, nav.top { max-width: calc(var(--col) + 2.5rem); margin-inline: auto; padding-inline: 1.25rem; }
   main { padding-block: 56px 6rem; }
   :where(main, section, .sheet, .card-area, .chart-sec) > * + * { margin-top: 1rem; }
 
@@ -629,7 +629,6 @@
 
   /* Stats, as drawn: title and stretch, four numbers under an ink rule,
      then six small charts in two columns, each under a hairline. */
-  body:has(.stats-grid) :is(main, nav.top) { max-width: calc(880px + 2.5rem); }
   body:has(:is(.stats-grid, .card-detail, .deck-hero)) main { padding-top: 40px; }
   .stats-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 1rem; & h1 { font-size: 32px; letter-spacing: -.03em; } }
   nav.ranges { display: flex; gap: 16px; font-size: 14px; & a[aria-current="page"] { font-weight: 500; } & a:not([aria-current]) { color: var(--ink); } }
@@ -701,7 +700,7 @@
     background: #0e0f12;
     color: #ececee;
     color-scheme: dark;
-    & .sleep-col { width: 100%; max-width: 608px; margin-inline: auto; }
+    & .sleep-col { width: 100%; max-width: var(--col); margin-inline: auto; }
     & p.label { color: #8b8e96; }
     & h1 { font-size: 44px; font-weight: 500; letter-spacing: -.035em; }
     & p.why { margin-top: 12px; color: #a3a6ad; }
@@ -720,8 +719,6 @@
     color: var(--muted);
     & a { color: inherit; &:hover { color: var(--ink); text-decoration: none; } }
   }
-  /* Reading pages (card, deck) take the wide column. */
-  body:has(:is(.card-detail, .deck-hero)) :is(main, nav.top) { max-width: calc(880px + 2.5rem); }
 
   /* Card, as drawn: the card on the left with Edit and its history, how
      well you know it on the right, behind a hairline. */
@@ -849,7 +846,6 @@
 @layer pages {
   /* Settings, as drawn: sections under ink rules, a title and a line on the
      left, rows with their control at the right edge. */
-  body:has(.set) :is(main, nav.top) { max-width: calc(880px + 2.5rem); }
   body:has(.set) main { padding-top: 32px; }
   .settings-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .5rem 1rem; & h1 { font-size: 32px; letter-spacing: -.03em; } & .faint { font-size: 13px; } }
   main section.set {
@@ -1027,7 +1023,6 @@
 @layer pages {
   /* Needs a look, as drawn: one row per flag under an ink rule: the front
      in the serif, what was noticed, then one blue action, Edit and Keep. */
-  body:has(ul.looks) :is(main, nav.top) { max-width: calc(880px + 2.5rem); }
   ul.looks {
     list-style: none; margin: 40px 0 0; padding: 0; border-top: 1px solid var(--ink);
     & li { display: grid; grid-template-columns: minmax(0, 1fr) 220px auto; align-items: center; gap: 12px 40px; margin: 0; padding: 20px 0; border-bottom: 1px solid var(--line); @media (width < 40rem) { grid-template-columns: minmax(0, 1fr); } }
