@@ -206,3 +206,36 @@ async fn today_counts_cards_right_the_first_time_and_time_per_card() {
     let s = app.stats(&a, None).await.unwrap();
     assert!((s.seconds_per_card.unwrap() - 15.0).abs() < 1e-9);
 }
+
+#[tokio::test]
+async fn the_simulation_learns_only_the_cards_you_have_or_add() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let deck = app.create_deck(&a, "Facts", "", None).await.unwrap();
+    let mut cards = vec![];
+    for i in 0..12 {
+        let front = format!("q{i}");
+        let c = NewCard::new(&front, "a");
+        cards.push(app.create_card(&a, deck.id, c).await.unwrap().id);
+    }
+    // No history: the twelve cards there are, not twenty new ones a day.
+    let w = app.workload(&a, deck.preset_id, 365).await.unwrap();
+    for o in &w {
+        assert!(o.remembered <= 12.0 + 1e-3, "{o:?}");
+        assert!((o.new_per_day - 12.0 / 365.0).abs() < 1e-9, "{o:?}");
+    }
+
+    // Started six days ago with two new cards a day: about two a day more
+    // from here on, on top of the twelve still waiting.
+    for (n, &card) in cards.iter().enumerate() {
+        let days_ago = 5 - i64::try_from(n / 2).unwrap();
+        let l = Log { days_ago, state_before: 0, ..Log::default() };
+        log(&app, &a, card, deck.id, l).await;
+    }
+    let w = app.workload(&a, deck.preset_id, 30).await.unwrap();
+    for o in &w {
+        let twelve_and_two_a_day = (2.0..=3.0).contains(&o.new_per_day);
+        assert!(twelve_and_two_a_day, "{o:?}");
+        assert!(o.remembered <= 12.0 + 75.0, "{o:?}");
+    }
+}

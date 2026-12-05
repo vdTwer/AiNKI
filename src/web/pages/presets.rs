@@ -283,7 +283,7 @@ fn preset_cost(
         "It uses your FSRS parameters.".to_string()
     };
     html! {
-        div.cost role="table" aria-label="What each aim costs" title=(format!("A simulation of the next {days} days with your memory model and {} a day. {own}", count(p.new_per_day, "new card"))) {
+        div.cost role="table" aria-label="What each aim costs" title=(format!("A simulation of the next {days} days with your memory model, your own answer times, and {} a day: the new cards you have, and more at your pace of the last four weeks. {own}", new_cards(workload))) {
             @for w in workload {
                 div.current[w.current] role="row" {
                     span role="cell" { (format!("{:.0}%", w.retention * 100.0)) }
@@ -292,6 +292,18 @@ fn preset_cost(
                 }
             }
         }
+    }
+}
+
+/// "about 9 new cards", "no new cards": the simulation's pace.
+fn new_cards(workload: &[crate::tuning::Workload]) -> String {
+    let pace = workload.first().map_or(0.0, |w| w.new_per_day);
+    if pace < 0.05 {
+        "no new cards".into()
+    } else if pace < 10.0 {
+        format!("about {pace:.1} new cards")
+    } else {
+        format!("about {pace:.0} new cards")
     }
 }
 
