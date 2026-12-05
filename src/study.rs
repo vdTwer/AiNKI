@@ -101,6 +101,9 @@ pub struct Timing {
 
 /// Longer than this is no answer time but a page left open.
 const TIMING_MAX_MS: i64 = 24 * 3600 * 1000;
+/// An answer counts as at most this much time on the card: past it, the
+/// learner has stepped away with the tab still showing.
+pub const COUNTED_MAX_MS: i64 = 5 * 60 * 1000;
 
 impl Timing {
     pub fn checked(
@@ -149,6 +152,8 @@ impl Confidence {
 impl App {
     /// After an answer on the website: whether the user felt sure, whether
     /// time ran out, and how long it took. Goes onto the review just logged.
+    /// The browser's measure (front, then back, without paused or hidden
+    /// time) replaces the server's rough one as the answer's duration.
     ///
     /// # Errors
     ///
@@ -165,7 +170,8 @@ impl App {
             return Ok(());
         }
         sqlx::query(
-            "UPDATE review_log SET confidence = ?, timed_out = ?, think_ms = ?, answer_ms = ?, away_ms = ?, paused_ms = ?, input = ?
+            "UPDATE review_log SET confidence = ?, timed_out = ?, think_ms = ?, answer_ms = ?, away_ms = ?, paused_ms = ?, input = ?,
+                duration_ms = COALESCE(MIN(COALESCE(?, 0) + ?, ?), duration_ms)
              WHERE id = (SELECT MAX(id) FROM review_log WHERE user_id = ? AND card_id = ?)",
         )
         .bind(sure)
@@ -175,6 +181,10 @@ impl App {
         .bind(timing.away_ms)
         .bind(timing.paused_ms)
         .bind(timing.input)
+        // SET reads the row as it was, so the new times are bound again.
+        .bind(timing.think_ms)
+        .bind(timing.answer_ms)
+        .bind(COUNTED_MAX_MS)
         .bind(access.user_id())
         .bind(card_id)
         .execute(&self.db)

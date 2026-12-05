@@ -1439,6 +1439,27 @@ mod http {
             timing(card.id).await.unwrap(),
             (Some(2345), Some(812), Some(0), Some(60000), Some("key".into()))
         );
+        let duration = |id: i64| {
+            sqlx::query_scalar::<_, Option<i64>>(
+                "SELECT duration_ms FROM review_log WHERE card_id = ?",
+            )
+            .bind(id)
+            .fetch_one(&app.db)
+        };
+        // The time on the card: front and back, the minute paused left out.
+        assert_eq!(duration(card.id).await.unwrap(), Some(3157));
+
+        // A card left showing counts five minutes at most.
+        let card = app
+            .create_card(&a, deck.id, NewCard::new("el sol", "the sun"))
+            .await
+            .unwrap();
+        let body = format!(
+            "card={}&reps=0&rating=3&think_ms=900000&answer_ms=1000",
+            card.id
+        );
+        submit(&app, &cookie, "/study/answer", &body).await;
+        assert_eq!(duration(card.id).await.unwrap(), Some(300_000));
 
         // Nonsense is dropped, not stored and not an error.
         let card = app
@@ -1472,6 +1493,23 @@ mod http {
             timing(card.id).await.unwrap(),
             (None, None, None, None, None)
         );
+        // The server's rough measure stays (a second may tick meanwhile).
+        let rough = duration(card.id).await.unwrap().unwrap();
+        assert!((4000..=5000).contains(&rough), "{rough}");
+
+        // Answers from before take the browser's measure too.
+        sqlx::query(
+            "UPDATE review_log SET duration_ms = 60000, think_ms = 1500, answer_ms = 500 WHERE card_id = ?",
+        )
+        .bind(card.id)
+        .execute(&app.db)
+        .await
+        .unwrap();
+        sqlx::raw_sql(include_str!("../migrations/0025_measured_duration.sql"))
+            .execute(&app.db)
+            .await
+            .unwrap();
+        assert_eq!(duration(card.id).await.unwrap(), Some(2000));
     }
 
     #[tokio::test]
