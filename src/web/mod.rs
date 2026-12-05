@@ -30,12 +30,11 @@ use crate::{
     App, AppState,
     advice::{self, Advice},
     auth::{Access, User},
+    cloze::{self, Piece, Split},
     coach,
     error::AppError,
     format::{self, count},
-    fuzzy, import, insight, invites, markdown, mcp, media,
-    multi::{self, Piece, Split},
-    now, num, oauth,
+    fuzzy, import, insight, invites, markdown, mcp, media, now, num, oauth,
     outlook::Outlook,
     presets,
     scheduler::{self, CardState, Rating},
@@ -49,7 +48,6 @@ use crate::{
 
 /// One module per area of the site. Each sees everything here and in its
 /// siblings, so moving a function between pages changes no imports.
-pub mod charts;
 mod pages {
     pub mod admin;
     pub mod auth;
@@ -323,6 +321,12 @@ pub fn router(app: AppState) -> Router {
         .merge(browser_routes)
         .merge(static_routes)
         .merge(client_routes)
+        .fallback(|| async {
+            sorry(
+                StatusCode::NOT_FOUND,
+                "This page doesn't exist, or it isn't yours.",
+            )
+        })
         .layer(middleware::from_fn(security::flash))
         .layer(middleware::from_fn_with_state(app.clone(), security::headers))
         // Pages are text: gzip or Brotli shrinks them to a fifth.
@@ -429,7 +433,11 @@ impl IntoResponse for WebError {
         };
         let msg = match &self.0 {
             AppError::Internal(_) => {
-                "Something went wrong on the server.".to_string()
+                "Something broke on the server. Try again in a moment."
+                    .to_string()
+            }
+            AppError::NotFound => {
+                "This page doesn't exist, or it isn't yours.".to_string()
             }
             e => capitalize(&e.to_string()),
         };
@@ -439,13 +447,22 @@ impl IntoResponse for WebError {
 
 /// The page for anything that stops a request, so every refusal looks alike.
 pub fn sorry(status: StatusCode, msg: &str) -> Response {
+    let title = match status.as_u16() {
+        404 => "Nothing here.",
+        403 => "Not allowed.",
+        500.. => "Something broke.",
+        _ => "That didn't work.",
+    };
     let body = layout(
-        "Sorry",
+        title,
         None,
         html! {
-            h1 { "Sorry" }
-            p.notice { (msg) }
-            p { a.btn href="/" { "Home" } }
+            section.sorry {
+                p.kicker { (status.as_u16()) }
+                h1 { (title) }
+                p.muted { (msg) }
+                p { a href="/" { "Back home" } }
+            }
         },
     );
     (status, body).into_response()
@@ -639,7 +656,7 @@ fn page(
                 main inert[user.is_some_and(|u| study::quiet_until(u, now()).is_some())] {
                     (body)
                     @if user.is_some_and(|u| !u.is_admin) {
-                        p.keys-hint { "Press " button.link type="button" popovertarget="keys" { "?" } " for keys" }
+                        p.keys-hint { "Press " button.link type="button" popovertarget="keys" { "?" } " for keys." }
                     }
                 }
                 @if user.is_some_and(|u| !u.is_admin) {
@@ -660,7 +677,7 @@ fn key_sheet() -> Markup {
         (
             "Studying",
             &[
-                ("Space", "Show the answer, then Good, or Done on a multicard"),
+                ("Space", "Show the answer, then Good, or Done on a cloze"),
                 ("Enter", "Show the answer, then Again"),
                 ("1", "Again"),
                 ("3", "Good"),
@@ -679,7 +696,13 @@ fn key_sheet() -> Markup {
                 ("Enter", "Check a typed answer"),
             ],
         ),
-        ("Multicards", &[("1 – 9", "Mark an item as remembered")]),
+        (
+            "Clozes",
+            &[
+                ("H", "Show how many parts are asked"),
+                ("1 – 9", "Mark a part as remembered"),
+            ],
+        ),
         (
             "Anywhere",
             &[
@@ -705,27 +728,29 @@ fn main_nav(nav: Option<Nav>) -> Markup {
     let current = |n: Nav| (nav == Some(n)).then_some("page");
     html! {
         nav.top aria-label="Main" {
-            a.brand href="/" data-label="AiNKI" aria-current=[current(Nav::Decks)] { (logo(16)) "AiNKI" }
-            a href="/study" data-label="Study" aria-current=[current(Nav::Study)] { "Study" }
+            a.brand href="/" data-label="AiNKI" { (logo(16)) "AiNKI" }
+            a href="/" data-label="Today" aria-current=[current(Nav::Decks)] { "Today" }
             a href="/cards/new" data-label="Add" aria-current=[current(Nav::Add)] { "Add" }
             a href="/stats" data-label="Stats" aria-current=[current(Nav::Stats)] { "Stats" }
             a href="/settings" data-label="Settings" aria-current=[current(Nav::Settings)] { "Settings" }
-            a href="/find" aria-label="Find" { "Find" }
+            a.find-key href="/find" aria-label="Find" title="Find (/)" { kbd { "/" } }
         }
     }
 }
 
 /// Quiet hours: one dark screen over everything. The
-/// only way past is a faint "study anyway" at the bottom that asks twice.
+/// only way past is a faint "I really need to study now" at the bottom that asks twice.
 /// Two folds, so it works without JavaScript.
 fn sleep_wall(u: &User) -> Markup {
     html! {
         @if let Some(until) = study::quiet_until(u, now()) {
             div.sleep-wall role="dialog" aria-modal="true" aria-labelledby="sleep-title" {
-                h1 #sleep-title { "Go to sleep." }
-                p { "Your cards open again at " (clock_time(&u.clock(), until)) "." }
+                div.sleep-col {
+                p.label { "Quiet hours" }
+                h1 #sleep-title { "Rest until " (clock_time(&u.clock(), until)) "." }
+                p.why { "Sleep keeps what you studied today. Agents won't quiz you now either." }
                 details.sleep-anyway {
-                    summary { "study anyway" }
+                    summary { "I really need to study now" }
                     p { "Sleep is when today's cards settle. Studying now costs more than it brings." }
                     details {
                         summary { "I know. Study anyway." }
@@ -733,6 +758,7 @@ fn sleep_wall(u: &User) -> Markup {
                             button type="submit" { "Yes, open my cards until " (clock_time(&u.clock(), until)) }
                         }
                     }
+                }
                 }
             }
         }
@@ -765,7 +791,7 @@ fn done_check(size: u32, class: &'static str) -> Markup {
 /// The page this one belongs to, as one quiet line above the heading:
 /// "‹ Spanish".
 fn parent(href: &str, label: &str) -> Markup {
-    html! { p.parent { a href=(href) { span aria-hidden="true" { "‹ " } (label) } } }
+    html! { p.crumb { a href=(href) { (label) } " /" } }
 }
 
 fn flash(msg: Option<&str>) -> Markup {

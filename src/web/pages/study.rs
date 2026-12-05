@@ -34,7 +34,7 @@ impl Shown {
 
 /// What a card's study page adds around the card itself.
 pub(crate) struct StudyExtras {
-    /// The plain "Show answer" link, inside a multicard's form; empty when
+    /// The plain "Show answer" link, inside a cloze's form; empty when
     /// the reveal is a form of its own (typed answers, the sure check).
     pub(crate) reveal_inside: Markup,
     pub(crate) sure_field: Markup,
@@ -60,28 +60,30 @@ pub(crate) fn study_foot(
     card_id: Option<i64>,
     leech: bool,
 ) -> Markup {
-    let pct = if total > 0 { (done * 50 / total).clamp(0, 100) } else { 0 };
     let total = total.max(1);
     let position = (done / 2 + 1).min(total);
+    // Fourteen blocks of 8px: the ones done in ink, the last (this card)
+    // in blue.
+    let blocks = (position * 14 + total - 1) / total;
+    let pct = blocks * 800 / 110;
     html! {
         div.study-foot {
-            div.progress role="progressbar" aria-label="Today's progress" aria-valuemin="0" aria-valuemax=(total) aria-valuenow=(done / 2) {
+            div.progress role="progressbar" aria-label=(format!("Today's progress, in {}", deck_plain(deck_name))) aria-valuemin="0" aria-valuemax=(total) aria-valuenow=(done / 2) {
                 div.bar data-progress=(pct) style=(format!("width:{pct}%")) {}
             }
             div.study-meta {
-                a href=(format!("/decks/{deck_id}")) { (deck_title(deck_name)) }
                 // Click to see what is left instead (app.js remembers it).
-                button.link.count type="button" {
-                    span.of { (position) " of " (total) }
+                button.link.count type="button" title=(format!("In {}", deck_plain(deck_name))) data-deck=(deck_id) {
+                    span.of { (position) " / " (total) }
                     span.left { (format::count(total - position + 1, "card")) " left" }
                 }
             }
             div.study-tools {
                 form method="post" action="/study/undo" {
                     @if let Some(d) = q_deck { input type="hidden" name="deck" value=(d); }
-                    button.link type="submit" { span { "Undo last answer" } }
+                    button.link type="submit" title="Undo the last answer" { span { "Undo" } }
                 }
-                @if let Some(id) = card_id { a href=(format!("/cards/{id}{}", CardFrom::study(q_deck).query())) { "Edit card" } }
+                @if let Some(id) = card_id { a href=(format!("/cards/{id}{}", CardFrom::study(q_deck).query())) title="Edit this card" { "Card" } }
                 // Desktop only: a break of your own. The card is covered and
                 // its clock stops (app.js).
                 @if card_id.is_some() {
@@ -120,11 +122,6 @@ pub(crate) const fn state_label(state: CardState) -> &'static str {
     }
 }
 
-/// A card's state, or "Suspended", for lists.
-pub(crate) const fn card_status(card: &Card) -> &'static str {
-    if card.suspended { "Suspended" } else { state_label(card.card_state()) }
-}
-
 /// Stored rating names as button words.
 pub(crate) fn rating_label(stored: &str) -> &str {
     match stored {
@@ -146,15 +143,6 @@ pub(crate) fn source_label(stored: &str) -> &str {
         "web" | "manual" => "On the website",
         other => other,
     }
-}
-
-pub(crate) fn state_tag(state: CardState) -> Markup {
-    let class = match state {
-        CardState::New => "new",
-        CardState::Learning | CardState::Relearning => "learning",
-        CardState::Review => "review",
-    };
-    html! { p.card-state { span.dot.(class) aria-hidden="true" {} (state_label(state)) } }
 }
 
 /// One card. The answer side and the rating buttons are always on the page;
@@ -222,9 +210,9 @@ pub(crate) async fn study_card(
         Some(card.id),
         leech,
     );
-    // A multicard asks its items in its own body, with the reveal and the
+    // A cloze asks its parts in its own body, with the reveal and the
     // answers inside; a plain card shows its faces and the buttons below.
-    let body = if let Some(how) = card.multi {
+    let body = if card.cloze {
         let extras = StudyExtras {
             reveal_inside: if reveal_form {
                 html! {}
@@ -235,15 +223,14 @@ pub(crate) async fn study_card(
             echo,
             timed_out,
         };
-        let multi = multi_study(
+        let cloze = cloze_study(
             card,
-            how,
             &app.card_items(card).await?,
             q_deck,
             shown,
             &extras,
         );
-        html! { (multi) (timer) @if reveal_form { (reveal) } (timeout) (foot) }
+        html! { (cloze) (timer) @if reveal_form { (reveal) } (timeout) (foot) }
     } else if let Some(b) = &brought {
         // What the learner did in the frame goes with the rating.
         let fields = html! { (sure_field) input.response-field type="hidden" name="response"; };
@@ -298,13 +285,13 @@ async fn first_look(
     );
     // A brought card type shows its solution side, which holds both.
     let brought = app.typed_card(card).await?;
-    let back = if let Some(how) = card.multi {
+    let back = if card.cloze {
         let items = app.card_items(card).await?;
         let asked = vec![true; items.len()];
         html! {
             section.face.back.list id="answer" {
                 @if let Some(img) = &card.back_image { img src=(format!("/media/{img}")) alt=""; }
-                (multi_answer(card, how, &items, &asked, false))
+                (cloze_answer(card, &items, &asked, false))
             }
         }
     } else {
@@ -317,7 +304,6 @@ async fn first_look(
                 (typed_faces(card, b, true))
             } @else {
                 div.card-area {
-                    (state_tag(card.card_state()))
                     section.face.front { (face(&card.front, card.front_image.as_deref())) }
                     hr.divider;
                     (back)
@@ -343,7 +329,6 @@ async fn first_look(
 fn card_faces(card: &Card, revealed: bool, echo: &Markup) -> Markup {
     html! {
         div.card-area {
-            (state_tag(card.card_state()))
             section.face.front { (face(&card.front, card.front_image.as_deref())) }
             hr.divider hidden[!revealed];
             section.face.back id="answer" hidden[!revealed] {
@@ -503,10 +488,10 @@ pub(crate) fn item_md(text: &str) -> Markup {
     PreEscaped(inner.unwrap_or(t).to_string())
 }
 
-/// A multicard's back as it is studied: everything on it in order, every
-/// item a row. Asked items are rows to tap when you remembered them (when
+/// A cloze's parts as rows, for a back that no longer marks its stored
+/// items: everything in order, every item a row. Asked items are rows to tap when you remembered them (when
 /// `tap`; the editor's preview only shows them), the others show as known.
-pub(crate) fn multi_back(
+pub(crate) fn parts_as_rows(
     pieces: &[Piece],
     asked: &[bool],
     tap: bool,
@@ -560,12 +545,16 @@ pub(crate) fn multi_back(
 }
 
 /// A back with marked segments, rendered as it is written with every
-/// segment drawn by `segment` (its number and words). The marks become
-/// placeholders before the Markdown is rendered, so segments sit where they
-/// were written, inside sentences and list items alike.
-fn marked_with(back: &str, segment: impl Fn(usize, &str) -> Markup) -> Markup {
+/// segment drawn by `segment` (its number, words, and whether it stands as
+/// a block of its own). The marks become placeholders before the Markdown
+/// is rendered, so segments sit where they were written, inside sentences,
+/// list items and as whole paragraphs or sections alike.
+fn marked_with(
+    back: &str,
+    segment: impl Fn(usize, &str, bool) -> Markup,
+) -> Markup {
     let src = markdown::tidy(back);
-    let marks = multi::marks(&src);
+    let marks = cloze::marks(&src);
     let hole = |n: usize| format!("\u{E000}{n}\u{E001}");
     let mut text = String::with_capacity(src.len());
     let mut at = 0;
@@ -577,7 +566,14 @@ fn marked_with(back: &str, segment: impl Fn(usize, &str) -> Markup) -> Markup {
     text.push_str(src.get(at..).unwrap_or(""));
     let mut html = markdown::render(&text);
     for (n, (_, words)) in marks.iter().enumerate() {
-        html = html.replace(&hole(n), &segment(n, words).into_string());
+        // A mark alone in its paragraph is a block: drawn in the
+        // paragraph's place, so its own paragraphs don't nest in one.
+        let alone = format!("<p>{}</p>", hole(n));
+        html = if html.contains(&alone) {
+            html.replace(&alone, &segment(n, words, true).into_string())
+        } else {
+            html.replace(&hole(n), &segment(n, words, false).into_string())
+        };
     }
     html! { div.md.marked { (PreEscaped(html)) } }
 }
@@ -586,19 +582,28 @@ fn marked_with(back: &str, segment: impl Fn(usize, &str) -> Markup) -> Markup {
 /// you remembered it (when `tap`; the editor's preview only shows them),
 /// the others plain, as known.
 pub(crate) fn marked_back(back: &str, asked: &[bool], tap: bool) -> Markup {
-    marked_with(back, |n, words| {
-        if !tap {
-            html! { span.seg.shown { (item_md(words)) } }
+    marked_with(back, |n, words, block| {
+        let md = if block {
+            PreEscaped(markdown::render(words))
+        } else {
+            item_md(words)
+        };
+        if !tap && block {
+            html! { div.seg.shown.block { (md) } }
+        } else if !tap {
+            html! { span.seg.shown { (md) } }
         } else if asked.get(n).copied().unwrap_or(true) {
             html! {
-                label.seg data-key=[(n < 9).then(|| (n + 1).to_string())] {
+                label.seg.block[block] data-key=[(n < 9).then(|| (n + 1).to_string())] {
                     input type="hidden" name="asked" value=(n);
                     input type="checkbox" name="recalled" value=(n);
-                    (item_md(words))
+                    (md)
                 }
             }
+        } else if block {
+            html! { div.seg.known.block { (md) } }
         } else {
-            html! { span.seg.known { (item_md(words)) } }
+            html! { span.seg.known { (md) } }
         }
     })
 }
@@ -607,70 +612,74 @@ pub(crate) fn marked_back(back: &str, asked: &[bool], tap: bool) -> Markup {
 /// know in place, and a gap for each segment you are asked again. Every
 /// gap is as wide as the others, so none hints at its answer's length.
 pub(crate) fn marked_skeleton(back: &str, asked: &[bool]) -> Markup {
-    marked_with(back, |n, words| {
+    marked_with(back, |n, words, block| {
         if asked.get(n).copied().unwrap_or(true) {
             html! { span.seg.gap aria-label="a part to recall" {} }
+        } else if block {
+            html! { div.seg.known.block { (PreEscaped(markdown::render(words))) } }
         } else {
             html! { span.seg.known { (item_md(words)) } }
         }
     })
 }
 
-/// The back still marks exactly the stored items.
-fn marked_fits(card: &Card, how: Split, items: &[multi::CardItem]) -> bool {
-    how == Split::Marked
-        && multi::items(&card.back, how).is_some_and(|i| i.len() == items.len())
+/// The back still marks exactly the stored items (it always does after a
+/// save).
+fn marked_fits(card: &Card, items: &[cloze::CardItem]) -> bool {
+    cloze::items(&card.back, Split::Marked)
+        .is_some_and(|i| i.len() == items.len())
 }
 
-/// A multicard's back for its stored items: marked segments in place when
-/// the back still marks exactly those, else rows (see [`multi_back`]).
-pub(crate) fn multi_answer(
+/// A cloze's back for its stored items: marked parts in place when the
+/// back still marks exactly those, else the items alone as rows (see
+/// [`parts_as_rows`]).
+pub(crate) fn cloze_answer(
     card: &Card,
-    how: Split,
-    items: &[multi::CardItem],
+    items: &[cloze::CardItem],
     asked: &[bool],
     tap: bool,
 ) -> Markup {
-    if marked_fits(card, how, items) {
+    if marked_fits(card, items) {
         return marked_back(&card.back, asked, tap);
     }
-    multi_back(&pieces_for(card, how, items), asked, tap)
+    let pieces: Vec<Piece> =
+        items.iter().map(|i| Piece::Item(i.text.clone())).collect();
+    parts_as_rows(&pieces, asked, tap)
 }
 
-/// The back's pieces for its stored items. Should the back no longer split
-/// into those (it always does after a save), the items alone are shown.
-pub(crate) fn pieces_for(
-    card: &Card,
-    how: Split,
-    items: &[multi::CardItem],
-) -> Vec<Piece> {
-    match multi::split(&card.back, how) {
-        Some(p)
-            if p.iter().filter(|p| matches!(p, Piece::Item(_))).count()
-                == items.len() =>
-        {
-            p
+/// How many parts a cloze asks, as a hint kept closed until asked for (H):
+/// a short gap for each part, as the relearning skeleton draws them, and
+/// the count in words. A plain `<details>`, so it opens without
+/// JavaScript too.
+pub(crate) fn blanks_hint(n: usize) -> Markup {
+    html! {
+        details.hint {
+            summary data-key="h" { "Hint" }
+            p.hint-text {
+                span.hint-gaps aria-hidden="true" {
+                    @for _ in 0..n.min(12) { i {} }
+                }
+                (format::count_words(num::usize_i64(n), "part"))
+            }
         }
-        _ => items.iter().map(|i| Piece::Item(i.text.clone())).collect(),
     }
 }
 
-/// A multicard: the front (with the items you already know while
+/// A cloze: the front (with the items you already know while
 /// relearning), then the whole back with every item as a row to tap when
 /// you remembered it, and one Done. It is all one form, so it also works
 /// without JavaScript.
-pub(crate) fn multi_study(
+pub(crate) fn cloze_study(
     card: &Card,
-    how: Split,
-    items: &[multi::CardItem],
+    items: &[cloze::CardItem],
     q_deck: Option<i64>,
     shown: &Shown,
     extras: &StudyExtras,
 ) -> Markup {
     let revealed = shown.revealed;
-    let asked = multi::asked(card, items, now());
+    let asked = cloze::asked(card, items, now());
     let n_asked = asked.iter().filter(|a| **a).count();
-    let known: Vec<&multi::CardItem> = items
+    let known: Vec<&cloze::CardItem> = items
         .iter()
         .zip(&asked)
         .filter(|(_, a)| !**a)
@@ -684,16 +693,18 @@ pub(crate) fn multi_study(
             @if let Some(d) = q_deck { input type="hidden" name="deck" value=(d); }
             (extras.sure_field)
             div.card-area {
-                (state_tag(card.card_state()))
                 section.face.front { (face(&card.front, card.front_image.as_deref())) }
-                @if !known.is_empty() && marked_fits(card, how, items) {
+                @if known.is_empty() && !revealed {
+                    (blanks_hint(n_asked))
+                }
+                @if !known.is_empty() && marked_fits(card, items) {
                     @if !revealed {
                         div.skeleton { (marked_skeleton(&card.back, &asked)) }
                     }
                 } @else if !known.is_empty() {
                     div.list-known {
                         p.known-label { "You know" }
-                        ul { @for i in &known { li { (item_md(multi::title(&i.text))) } } }
+                        ul { @for i in &known { li { (item_md(cloze::title(&i.text))) } } }
                         p.more { "and " (n_asked) " more?" }
                     }
                 }
@@ -701,8 +712,8 @@ pub(crate) fn multi_study(
                 section.face.back.list id="answer" hidden[!revealed] {
                     (extras.echo)
                     @if let Some(img) = &card.back_image { img src=(format!("/media/{img}")) alt=""; }
-                    p.list-how { "Tap the ones you remembered." }
-                    (multi_answer(card, how, items, &asked, true))
+                    (cloze_answer(card, items, &asked, true))
+                    p.list-how { "Tap what you remembered." }
                 }
             }
             (extras.reveal_inside)
@@ -798,23 +809,36 @@ async fn session_end(
     let stats = app.stats(access, deck).await?;
     let next = app.next_review_at(access, deck).await?;
     let clock = access.user.clock();
+    let per_card = (stats.reviews_today > 0).then(|| {
+        stats.minutes_today * 60.0 / num::i64_f64(stats.reviews_today)
+    });
     Ok(html! {
     section.session-end {
         @if any_cards {
-            div.end-mark aria-hidden="true" { div.line {} (done_check(26, "check")) }
-            h1 { "All done." }
-            @if stats.cards_today > 0 {
-                p.summary {
-                    "Today you studied " (count(stats.cards_today, "card"))
-                    @if stats.minutes_today >= 0.5 { " in " (format::minutes(stats.minutes_today)) }
-                    "."
-                }
+            div.end-head {
+                div.progress.full role="img" aria-label="Everything done" { div.bar {} }
+                @if stats.cards_today > 0 { span.num { (stats.cards_today) " / " (stats.cards_today) } }
             }
+            div.end-mark aria-hidden="true" { (done_check(40, "check")) }
+            h1 { "All done." }
             p.summary {
+                @if stats.cards_today > 0 {
+                    (count(stats.cards_today, "card"))
+                    @if stats.minutes_today >= 0.5 { " in " (format::minutes(stats.minutes_today).trim_start_matches("about ")) }
+                    @if let Some(r) = stats.right_today { ", " (num::f64_i64((r * num::i64_f64(stats.reviews_today)).round())) " right" }
+                    ". "
+                }
                 @if let Some(t) = next {
-                    "Next cards are due " (format::when(&clock, t)) "."
+                    "Next cards come " (format::when(&clock, t)) "."
                 } @else {
                     "Nothing else is scheduled yet."
+                }
+            }
+            @if stats.cards_today > 0 {
+                dl.end-facts {
+                    div { dd { (format::percent(stats.right_today)) } dt { "right" } }
+                    @if let Some(s) = per_card { div { dd { (format!("{s:.1} s")) } dt { "per card" } } }
+                    @if let Some(r) = stats.average_retrievability { div { dd { (format::percent(Some(r))) } dt { "recall" } } }
                 }
             }
         } @else {
@@ -823,8 +847,11 @@ async fn session_end(
             p { a.btn.primary href=(match deck { Some(d) => format!("/cards/new?deck={d}"), None => "/cards/new".into() }) { "Add cards" } }
         }
         div.end-links {
-            a href="/" { "Back to decks" }
-            form method="post" action="/study/undo" {
+            a href="/" { "Back home" }
+            a.quiet href=(match deck { Some(d) => format!("/cards/new?deck={d}"), None => "/cards/new".into() }) { "Add cards" }
+            a.quiet href="/stats" { "Stats" }
+            // The ← key still undoes the last answer (app.js).
+            form hidden method="post" action="/study/undo" {
                 @if let Some(d) = deck { input type="hidden" name="deck" value=(d); }
                 button.link type="submit" { span { "Undo last answer" } }
             }
@@ -888,30 +915,31 @@ pub(crate) fn break_page(
         html! {
             (flash(msg))
             section.session-end.rest.break {
-                h1 { "Time for a break" }
-                @if due.smart && due.slowing {
-                    p.summary { "You have studied for " (format::count(due.studied, "minute")) ", and your answers are slowing down. A " (length) " break should bring you back." }
-                } @else if due.long {
-                    p.summary { "You have studied for " (format::count(due.studied, "minute")) " since your last break. Time for a longer one: " (format::count(due.length, "minute")) ". Get up and move about." }
-                } @else if due.smart {
-                    p.summary { "You have studied for " (format::count(due.studied, "minute")) " since your last break. A " (length) " break keeps you fresh for the next stretch." }
-                } @else {
-                    p.summary { "You have studied for " (format::count(due.studied, "minute")) ". Stand up, look out of the window, then carry on if you like." }
+                h1.break-title { "Time for a break" }
+                // With JavaScript the break runs here: parts.js counts it
+                // down and sends the Keep going form when it is over.
+                ainki-break seconds=(due.length * 60) {
+                    p.break-clock role="timer" aria-live="off" { (due.length) ":00" }
+                    div.break-line aria-hidden="true" { div.break-fill {} }
+                }
+                p.summary {
+                    @if due.smart && due.slowing {
+                        "You have studied for " (format::count(due.studied, "minute")) ", and your answers are slowing down. A " (length) " break should bring you back."
+                    } @else if due.long {
+                        "You have studied for " (format::count(due.studied, "minute")) " since your last break. Time for a longer one: " (format::count(due.length, "minute")) ". Get up and move about."
+                    } @else if due.smart {
+                        "You have studied for " (format::count(due.studied, "minute")) " since your last break. A " (length) " break keeps you fresh for the next stretch."
+                    } @else {
+                        "You have studied for " (format::count(due.studied, "minute")) ". Stand up, look out of the window, then carry on if you like."
+                    }
+                    span.auto { " The next card comes back by itself when the time is up." }
                 }
                 div.end-links {
-                    a href="/" { "Stop here" }
                     form id="keep-going" method="post" action="/study/keep-going" {
                         @if let Some(d) = deck { input type="hidden" name="deck" value=(d); }
                         button.link type="submit" { "Keep going" }
                     }
-                }
-                // With JavaScript the break runs here: parts.js counts it
-                // down and sends the form above when it is over.
-                ainki-break seconds=(due.length * 60) {
-                    p.break-clock role="timer" aria-live="off" { (due.length) ":00" }
-                    div.break-line aria-hidden="true" { div.break-fill {} }
-                    p.summary { "The next card comes back by itself when the time is up." }
-                    p { button.btn type="submit" form="keep-going" { "End break now" } }
+                    a.quiet href="/" { "Stop for today" }
                 }
             }
         },
@@ -989,7 +1017,7 @@ pub(crate) async fn study_answer(
         };
     }
     let answered = match f.rating {
-        // A timeout misses a multicard's asked items all at once too.
+        // A timeout misses a cloze's asked parts all at once too.
         _ if timed_out => {
             app.answer_card(
                 &access,
@@ -1097,5 +1125,32 @@ pub(crate) fn catch_up_note(user: &User, overdue: i64) -> Markup {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marks_alone_in_a_paragraph_are_blocks() {
+        let html = marked_back("{{## One\n\nfirst}}\n\nBoth {{x}}.", &[], true)
+            .into_string();
+        // The block takes the paragraph's place: no <p> around it.
+        assert!(!html.contains("<p><label"), "{html}");
+        assert!(html.contains(r#"<label class="seg block""#), "{html}");
+        assert!(html.contains("<h2>One</h2>"), "{html}");
+        // An inline mark stays in its sentence.
+        assert!(html.contains(r#"<p>Both <label class="seg""#), "{html}");
+    }
+
+    #[test]
+    fn the_hint_counts_the_parts_in_words() {
+        let html = blanks_hint(3).into_string();
+        assert!(html.starts_with(r#"<details class="hint">"#), "{html}");
+        assert!(html.contains(r#"<summary data-key="h">Hint</summary>"#));
+        assert_eq!(html.matches("<i></i>").count(), 3);
+        assert!(html.contains("three parts"));
+        assert!(blanks_hint(1).into_string().contains("one part<"));
     }
 }

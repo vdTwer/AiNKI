@@ -33,10 +33,9 @@ use serde_json::{Value, json};
 use crate::{
     AppState,
     auth::{Access, Actor},
+    cloze::Split,
     error::AppError,
-    import,
-    multi::Split,
-    num, presets,
+    import, num, presets,
     scheduler::Rating,
     service::{CardFilter, CardInput, DeckStatus, Patch, PresetInput},
 };
@@ -47,17 +46,17 @@ their API token (see get_overview).
 
 Concepts:
 - Cards have a front and a back. Each side is Markdown text plus at most one optional image. Nothing else: \
-no templates, no note types, no cloze. Make one card per fact; keep fronts short and unambiguous.
+no templates, no note types. Make one card per fact; keep fronts short and unambiguous.
 - Cards live in decks. Each deck uses a preset that sets desired retention (target recall probability), \
 daily new/review limits and short learning steps. Scheduling is FSRS-6. \
 A deck can be paused or archived (update_deck status): its cards rest until it is active again.
 - Images: upload with upload_image (base64), then pass the returned image_id when creating or updating a card.
-- Multicards: when the back holds several things to recall (\"the seven theses on monsters\"), make one card \
-and set multi to how its back splits into items: 'marked' (the parts marked {{like this}}, inline or as whole \
-list items; the rest of the back is shown, not asked), 'list' (the items of its lists, numbered or not), 'sections' \
-(one item per heading) or 'parts' (split at --- lines). Each item then has its own memory, and partial recall \
-(4 of 7) is tracked item by item. Text on the back that is no item (a line above a group, a closing remark) \
-stays and is shown with the answer. Such cards have a multi field and an items array.
+- Clozes: when the back holds several things to recall (\"the seven theses on monsters\"), make one card \
+and mark each thing on the back {{like this}}: words in a sentence (\"Both {{good}} and {{bad}}.\"), whole \
+list items (\"- {{Cultural body}}\"), or a whole paragraph or section (the braces on lines of their own). \
+One marked part is enough. Each part then has its own memory, and partial recall (4 of 7) is tracked part by \
+part. Everything not marked (a line above a group, a closing remark) is shown with the answer, never asked. \
+Such cards have cloze true and an items array (the parts, in order).
 
 Quizzing the user (needs a token that can review):
 1. get_next_card returns the next due card, front and back.
@@ -66,10 +65,11 @@ then call answer_card with rating 'seen'. That rates nothing; the card comes bac
 2. Otherwise show the user ONLY the front. Wait for their answer.
 3. Compare with the back, tell them the answer, then call answer_card with rating 'good' if they \
 recalled it, 'again' if they did not. ('hard' and 'easy' exist but two buttons is the default.)
-   For a multicard, get_next_card marks each item asked or not. Show the front, and if some items are not \
-asked, name those as already known and ask only for the rest. Compare the answer item by item (order does \
-not matter, meaning counts more than wording), tell the user which ones they missed, and call answer_card \
-with missed set to the numbers of the asked items they missed (an empty list if they got them all).
+   For a cloze, get_next_card marks each part (item) asked or not. Show the front, and if some parts are not \
+asked, name those as already known and ask only for the rest. If the user wants a hint, tell them how many \
+parts are asked, nothing more. Compare the answer part by part (order does not matter, meaning counts more \
+than wording), tell the user which ones they missed, and call answer_card with missed set to the numbers of \
+the asked parts they missed (an empty list if they got them all).
 4. Repeat until get_next_card says nothing is due. undo_last_answer reverts a mistaken rating.
 Reviews made through you are labelled as agent reviews.
 Quiet hours: when get_next_card says it is quiet hours, the user asked not to be quizzed then. Don't start a quiz and don't keep asking.
@@ -323,16 +323,21 @@ pub struct NewCard {
     pub front_image_id: Option<String>,
     /// Image id from `upload_image` to show on the back.
     pub back_image_id: Option<String>,
-    /// Learn the back item by item, split this way (needs at least two items).
+    /// Older way to make a cloze; mark parts {{like this}} instead. 'list',
+    /// 'sections' or 'parts' marks those on the back.
     pub multi: Option<Split>,
-    /// Same as multi: 'list' (older name).
+    /// Same as multi 'list' (older name).
     #[serde(default)]
     pub list: bool,
 }
 
 impl NewCard {
-    fn split(&self) -> Option<Split> {
-        self.multi.or_else(|| self.list.then_some(Split::List))
+    /// The back, with the parts an older call named marked.
+    fn back(&self) -> Result<String, String> {
+        match self.multi.or_else(|| self.list.then_some(Split::List)) {
+            Some(how) => crate::cloze::as_cloze(&self.back, how).map_err(err),
+            None => Ok(self.back.clone()),
+        }
     }
 }
 
@@ -357,7 +362,8 @@ pub struct UpdateCardParams {
     pub back_image_id: Option<String>,
     /// Move the card to this deck.
     pub deck_id: Option<i64>,
-    /// Learn the back item by item: 'marked', 'list', 'sections' or 'parts'; 'none' makes it a plain card again.
+    /// Older way to make a cloze; mark parts {{like this}} instead. 'list', 'sections' or 'parts' marks
+    /// those on the back; 'none' takes the marks out, a plain card again.
     pub multi: Option<String>,
     /// true is multi 'list', false is 'none' (older name).
     pub list: Option<bool>,
@@ -401,9 +407,9 @@ pub enum RatingParam {
 #[derive(Deserialize, JsonSchema)]
 pub struct AnswerParams {
     pub card_id: i64,
-    /// 'good' if the user recalled the answer, 'again' if not; 'seen' after a first look. Leave out for multicards when giving missed.
+    /// 'good' if the user recalled the answer, 'again' if not; 'seen' after a first look. Leave out for clozes when giving missed.
     pub rating: Option<RatingParam>,
-    /// List cards only: numbers of the asked items the user missed (as in card.items). [] means all recalled.
+    /// Clozes only: numbers of the asked parts the user missed (as in card.items). [] means all recalled.
     pub missed: Option<Vec<i64>>,
 }
 
@@ -710,6 +716,13 @@ impl AinkiMcp {
         let mut ids = Vec::new();
         let mut errors = Vec::new();
         for (i, c) in p.cards.into_iter().enumerate() {
+            let back = match c.back() {
+                Ok(b) => b,
+                Err(e) => {
+                    errors.push(json!({ "index": i, "error": e }));
+                    continue;
+                }
+            };
             match self
                 .app
                 .create_card(
@@ -718,8 +731,7 @@ impl AinkiMcp {
                     crate::service::NewCard {
                         front_image: c.front_image_id.clone(),
                         back_image: c.back_image_id.clone(),
-                        multi: c.split(),
-                        ..crate::service::NewCard::new(&c.front, &c.back)
+                        ..crate::service::NewCard::new(&c.front, &back)
                     },
                 )
                 .await
@@ -742,20 +754,38 @@ impl AinkiMcp {
         Extension(parts): Extension<Parts>,
     ) -> ToolResult {
         let a = access(&parts)?;
+        // Older calls say how to split the back: it is marked (or its
+        // marks taken out) before it is saved.
+        let how = match (p.multi.as_deref(), p.list) {
+            (Some("none"), _) | (None, Some(false)) => Some(None),
+            (Some(m), _) => Some(Some(Split::parse(m).ok_or(
+                "multi is 'marked', 'list', 'sections', 'parts' or 'none'",
+            )?)),
+            (None, Some(true)) => Some(Some(Split::List)),
+            (None, None) => None,
+        };
+        let back = match (how, p.back) {
+            (None, back) => back,
+            (Some(how), back) => {
+                let back = match back {
+                    Some(b) => b,
+                    None => {
+                        self.app.card(&a, p.card_id).await.map_err(err)?.back
+                    }
+                };
+                Some(match how {
+                    Some(how) => {
+                        crate::cloze::as_cloze(&back, how).map_err(err)?
+                    }
+                    None => crate::cloze::unmark(&back),
+                })
+            }
+        };
         let input = CardInput {
             front: p.front,
-            back: p.back,
+            back,
             front_image: image_patch(p.front_image_id),
             back_image: image_patch(p.back_image_id),
-            multi: match (p.multi.as_deref(), p.list) {
-                (Some("none"), _) => Patch::Set(None),
-                (Some(m), _) => Patch::Set(Some(Split::parse(m).ok_or(
-                    "multi is 'marked', 'list', 'sections', 'parts' or 'none'",
-                )?)),
-                (None, l) => l.map_or(Patch::Keep, |l| {
-                    Patch::Set(l.then_some(Split::List))
-                }),
-            },
         };
         let mut card =
             self.app.update_card(&a, p.card_id, input).await.map_err(err)?;
@@ -881,7 +911,7 @@ impl AinkiMcp {
     }
 
     #[tool(
-        description = "Record the user's answer for a card: 'good' (remembered) or 'again' (forgot). Hard/easy are optional. For a multicard, give missed: the numbers of the asked items the user did not recall."
+        description = "Record the user's answer for a card: 'good' (remembered) or 'again' (forgot). Hard/easy are optional. For a cloze, give missed: the numbers of the asked parts the user did not recall."
     )]
     async fn answer_card(
         &self,
@@ -931,7 +961,7 @@ impl AinkiMcp {
             }
             (None, None) => {
                 return Err(
-                    "give a rating, or for a multicard the missed items".into(),
+                    "give a rating, or for a cloze the missed parts".into()
                 );
             }
         };

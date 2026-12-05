@@ -110,7 +110,7 @@ test('an image goes on the card and is served back', async ({ page, seed }) => {
   expect(await img.evaluate((i) => (i as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
 
   // Removing it from the card: then the front needs words.
-  await page.goto(`/cards/${card.id}`);
+  await page.goto(`/cards/${card.id}?edit=1`);
   await page.locator('input[name=remove_front_image]').check({ force: true });
   await page.locator('#front').fill('Which flag?');
   await page.getByRole('button', { name: /^save/i }).click();
@@ -160,6 +160,9 @@ test('editing, suspending, forgetting and deleting a card', async ({ page, seed 
   await page.goto(`/decks/${deck}`);
   await page.locator(`a.row[href="/cards/${id}"]`).click();
   await expect(page).toHaveURL(`/cards/${id}`);
+  // The card page shows the card; Edit opens the form.
+  await expect(page.locator('main .face.front')).toContainText('Hund');
+  await page.getByRole('link', { name: 'Edit', exact: true }).click();
   await page.locator('#back').fill('dog (der)');
   await page.getByRole('button', { name: /^save/i }).click();
   expect(sql<{ back: string }>('SELECT back FROM cards WHERE id = ?', id)[0].back).toBe('dog (der)');
@@ -174,13 +177,11 @@ test('editing, suspending, forgetting and deleting a card', async ({ page, seed 
   expect(sql<{ suspended: number }>('SELECT suspended FROM cards WHERE id = ?', id)[0].suspended).toBe(0);
 
   await page.goto(`/cards/${id}`);
-  await open(page.locator('details.danger'));
   await page.getByRole('button', { name: 'Forget progress' }).click();
   expect(sql<{ state: number; reps: number }>('SELECT state, reps FROM cards WHERE id = ?', id)[0]).toEqual({ state: 0, reps: 0 });
 
   await page.goto(`/cards/${id}`);
-  await open(page.locator('details.danger'));
-  await page.getByRole('button', { name: 'Delete card' }).click();
+  await page.locator('main').getByRole('button', { name: 'Delete', exact: true }).click();
   // The redirect to the deck comes after the delete; check the database then.
   await expect(page).toHaveURL(new RegExp(`/decks/${deck}`));
   expect(sql('SELECT 1 FROM cards WHERE id = ?', id)).toHaveLength(0);
@@ -193,7 +194,7 @@ test('deck page: search, filter, edit, export and delete', async ({ page, seed, 
   await page.goto(`/decks/${deck}`);
   await expect(page.locator('main a.row')).toHaveCount(3);
   await page.locator('main input[name=q]').fill('water');
-  await page.locator('form.search').getByRole('button', { name: 'Find' }).click();
+  await page.locator('main input[name=q]').press('Enter');
   await expect(page.locator('main a.row')).toHaveCount(1);
   await expect(page.locator('main a.row')).toContainText('Waterloo');
 

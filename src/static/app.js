@@ -74,30 +74,23 @@
   // Files: every file field takes a dropped (or pasted) file the same
   // way. The first file that fits goes into the input as if it had been
   // picked, so the field's own change handler shows it.
-  // Card form: while you write, the server says which ways the back can be
-  // learned item by item (only those are offered), and Preview shows the
-  // card as it will be studied. Both use the server's Markdown, so what you
-  // see is what you get.
-  var multiPick = document.querySelector('.card-form .multi-pick');
+  // Card form: while you write, Preview shows the card as it will be
+  // studied (a back that marks parts {{like this}} is a cloze). It uses the
+  // server's Markdown, so what you see is what you get.
   var previewBox = document.querySelector('.card-form .card-preview');
   var previewToggle = document.querySelector('.card-form .preview-toggle');
   var frontText = document.getElementById('front');
   var backText = document.getElementById('back');
-  if (multiPick && previewBox && previewToggle && frontText && backText) {
+  if (previewBox && previewToggle && frontText && backText) {
     var sheet = previewBox.previousElementSibling;
     // The coach's hints while writing: a long list, or a card like this one.
     var hintBox = document.querySelector('.card-form .write-hints');
     var previewing = false;
-    var picked = multiPick.querySelector('input[name=multi]:checked:not([value=""])') !== null;
     var asked = 0;
-    var chosen = function () {
-      var r = multiPick.querySelector('input[name=multi]:checked');
-      return r ? r.value : '';
-    };
     var refresh = function () {
       var n = ++asked;
-      var body = new URLSearchParams({ front: frontText.value, back: backText.value, multi: chosen() });
-      var editing = multiPick.closest('form').getAttribute('data-card');
+      var body = new URLSearchParams({ front: frontText.value, back: backText.value });
+      var editing = backText.closest('form').getAttribute('data-card');
       if (editing) body.append('card', editing);
       fetch('/cards/preview', {
         method: 'POST',
@@ -109,23 +102,6 @@
         return r.json();
       }).then(function (v) {
         if (n !== asked) return;
-        var any = false;
-        Array.prototype.forEach.call(multiPick.querySelectorAll('[data-split]'), function (label) {
-          var input = label.querySelector('input');
-          var ok = v.splits.indexOf(label.getAttribute('data-split')) >= 0;
-          // A choice already made stays visible; saving says what's wrong.
-          label.hidden = !ok && !input.checked;
-          any = any || !label.hidden;
-        });
-        multiPick.hidden = !any;
-        // Marking words means learning them one by one: picked for you
-        // until you pick something yourself.
-        var marked = multiPick.querySelector('[data-split=marked] input');
-        if (marked && !picked && v.splits.indexOf('marked') >= 0 && !marked.checked) {
-          marked.checked = true;
-          refresh();
-          return;
-        }
         previewBox.innerHTML = v.html;
         setup(previewBox);
         if (hintBox && typeof v.hints === 'string') hintBox.innerHTML = v.hints;
@@ -138,7 +114,6 @@
     };
     frontText.addEventListener('input', later);
     backText.addEventListener('input', later);
-    multiPick.addEventListener('change', function () { picked = true; refresh(); });
     // Ctrl/Cmd+M marks the selected words on the back, or unmarks them.
     backText.addEventListener('keydown', function (e) {
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.key.toLowerCase() !== 'm') return;
@@ -174,7 +149,7 @@
     var dt = new DataTransfer();
     dt.items.add(f);
     input.files = dt.files;
-    input.dispatchEvent(new Event('change'));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
     return true;
   }
 
@@ -249,7 +224,7 @@
     });
     var key = cardForm.querySelector('.submit-key');
     if (key) {
-      if (/Mac|iPhone|iPad/.test(navigator.platform || '')) key.textContent = '⌘ ⏎';
+      if (/Mac|iPhone|iPad/.test(navigator.platform || '')) key.textContent = '⌘ + Enter';
       key.hidden = false;
     }
     cardForm.addEventListener('keydown', function (e) {
@@ -260,11 +235,25 @@
     });
   }
 
+  // A slider shows its value as it moves (the aim on a preset).
+  document.addEventListener('input', function (e) {
+    var sel = e.target.getAttribute && e.target.getAttribute('data-show');
+    var out = sel && document.querySelector(sel);
+    if (out) out.textContent = e.target.value + '%';
+  });
+
+  // A link to a folded part (#share) opens it.
+  if (location.hash) {
+    var folded = document.getElementById(location.hash.slice(1));
+    if (folded && folded.tagName === 'DETAILS') folded.open = true;
+  }
+
   // A form marked data-autosubmit saves as soon as it changes (a switch);
   // without JavaScript it has its own button.
   document.addEventListener('change', function (e) {
-    var form = e.target.closest && e.target.closest('form[data-autosubmit]');
-    if (!form) return;
+    // A field may sit outside its form and name it (form="prefs").
+    var form = e.target.form || (e.target.closest && e.target.closest('form'));
+    if (!form || !form.hasAttribute('data-autosubmit')) return;
     if (form.requestSubmit) form.requestSubmit(); else form.submit();
   });
 
@@ -717,7 +706,7 @@
     // Enter and space on a focused link or button do what it says.
     if ((e.key === ' ' || e.key === 'Enter') && (tag === 'A' || tag === 'BUTTON') && !e.target.matches('.reveal a.show')) return;
     var k = e.key === 'Enter' ? 'enter' : e.key.toLowerCase();
-    if (!/^([ 1-9su+]|enter)$/.test(k)) return;
+    if (!/^([ 1-9suh+]|enter)$/.test(k)) return;
     var visible = function (sel) {
       var els = document.querySelectorAll('main ' + sel);
       for (var i = 0; i < els.length; i++) if (!els[i].closest('[hidden]')) return els[i];
@@ -725,7 +714,7 @@
     };
     var key = function (c) { return visible('[data-key="' + c + '"]'); };
     // Enter is Again (or Continue after a timeout) once the answer shows,
-    // and like space before that and on a multicard's Done.
+    // and like space before that and on a cloze's Done.
     var el = k === 'enter' ? visible('button.again') || key(' ')
       : key(k) || (k === ' ' ? key('3') : null);
     if (!el && !/^([ 1-9]|enter)$/.test(k)) return;

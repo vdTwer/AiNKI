@@ -44,6 +44,8 @@ pub(crate) struct Found {
     pub(crate) kind: &'static str,
     pub(crate) title: String,
     pub(crate) sub: String,
+    /// A card's back, shown after its front.
+    pub(crate) back: String,
     pub(crate) href: String,
     pub(crate) score: i32,
 }
@@ -107,41 +109,83 @@ pub(crate) async fn find_page(
         find(q, &decks, &app.card_texts(&access).await?)
     };
     let body = html! {
-        h1 { "Find" }
+        h1.sr-only { "Find" }
         (find_form(q))
         (find_results(q, &found))
     };
     Ok(layout("Find", Some(&user.0), body).into_response())
 }
 
-/// The search field, on the page and in the dialog alike.
+/// The search field, on the page and in the dialog alike. Enter sends
+/// it; there is no button.
 pub(crate) fn find_form(q: &str) -> Markup {
     html! {
-        form.search.find-form method="get" action="/find" role="search" {
+        form.find-form method="get" action="/find" role="search" {
+            svg.find-icon viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" {
+                circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.5" {}
+                path d="M11 11 L14.5 14.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" {}
+            }
             input type="search" name="q" value=(q) placeholder="Decks, cards, places" aria-label="Find"
                 autocomplete="off" spellcheck="false";
-            button type="submit" { "Find" }
+            kbd.esc { "esc" }
         }
     }
 }
 
+/// Results under small labels: cards, decks, places, in the order of
+/// each group's best match.
 fn find_results(q: &str, found: &[Found]) -> Markup {
+    let mut groups: Vec<&str> = Vec::new();
+    for f in found {
+        if !groups.contains(&f.kind) {
+            groups.push(f.kind);
+        }
+    }
     html! {
         div #find-results {
             @if found.is_empty() && !q.is_empty() {
-                p.muted { "Nothing found." }
+                p.muted.nothing { "Nothing found." }
             }
-            ul.list.find-list {
-                @for f in found {
-                    li {
-                        a.row href=(f.href) {
-                            span.grow { (f.title) @if !f.sub.is_empty() { span.sub { (f.sub) } } }
-                            @if f.kind != "place" { span.small.muted { (f.kind) } }
+            @for g in groups {
+                p.label { (match g { "card" => "Cards", "deck" => "Decks", _ => "Go to" }) }
+                ul.find-list {
+                    @for f in found.iter().filter(|f| f.kind == g) {
+                        li {
+                            a.row href=(f.href) {
+                                @if f.kind == "card" {
+                                    span.grow { span.front { (marked(&f.title, q)) } " " span.back { (f.back) } }
+                                    span.where { (f.sub.rsplit(" › ").next().unwrap_or_default()) }
+                                } @else {
+                                    span.grow { (marked(&f.title, q)) }
+                                    @if f.kind == "deck" && f.sub != "Deck" { span.where { (f.sub) } }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+/// The text with the typed words in bold where they appear as they are.
+fn marked(text: &str, q: &str) -> Markup {
+    let lower = text.to_lowercase();
+    let q = q.trim().to_lowercase();
+    let at = (!q.is_empty() && lower.len() == text.len())
+        .then(|| lower.find(&q))
+        .flatten();
+    let parts = at.and_then(|i| {
+        Some((
+            text.get(..i)?,
+            text.get(i..i + q.len())?,
+            text.get(i + q.len()..)?,
+        ))
+    });
+    if let Some((a, b, c)) = parts {
+        html! { (a) b { (b) } (c) }
+    } else {
+        html! { (text) }
     }
 }
 
@@ -151,6 +195,7 @@ impl Found {
             kind: "place",
             title: name.to_string(),
             sub: String::new(),
+            back: String::new(),
             href: href.to_string(),
             score,
         }
@@ -161,6 +206,7 @@ impl Found {
             kind: "deck",
             title,
             sub: deck_kind(d.status).into(),
+            back: String::new(),
             href: format!("/decks/{}", d.id),
             score,
         }
@@ -211,6 +257,10 @@ fn find(
                 kind: "card",
                 title: find_line(&c.front, 80),
                 sub: names.get(&c.deck_id).cloned().unwrap_or_default(),
+                back: find_line(
+                    &c.back.replace("{{", "").replace("}}", ""),
+                    60,
+                ),
                 href: format!("/cards/{}", c.id),
                 score: s,
             })

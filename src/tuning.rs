@@ -46,8 +46,8 @@ impl ParamBook {
     }
 }
 
-/// One review in the optimizer's input, keyed by card (negative: an item
-/// of a multicard).
+/// One review in the optimizer's input, keyed by card (negative: a part
+/// of a cloze).
 #[derive(sqlx::FromRow)]
 struct Row {
     card_id: i64,
@@ -339,7 +339,7 @@ impl App {
     }
 
     async fn histories(&self, user: &User) -> Result<Vec<History>> {
-        // A multicard's own rows only summarize its items, so the optimizer
+        // A cloze's own rows only summarize its parts (items), so the optimizer
         // learns from the items instead: each item is a card of its own
         // (keyed by its negative id), reset along with its card.
         let rows: Vec<Row> = sqlx::query_as(

@@ -1,33 +1,27 @@
-// Multicards: one card whose back splits into items, each remembered on
-// its own. Tap what you remembered; the rest come back sooner.
+// Clozes: one card whose back marks parts {{like this}}, each remembered
+// on its own. Tap what you remembered; the rest come back sooner.
 import { test, expect, sql } from '../support/fixtures.ts';
 import { flash } from '../support/ui.ts';
 
-const TENSES = '**will**\n\n- spontaneous decisions\n- predictions without evidence\n\n**be going to**\n\n- plans\n- predictions with evidence\n\n⚠️ Never in time clauses.';
+const TENSES = '**will**\n\n- {{spontaneous decisions}}\n- {{predictions without evidence}}\n\n**be going to**\n\n- {{plans}}\n- {{predictions with evidence}}\n\n⚠️ Never in time clauses.';
 
-test('the card form offers only the splits the back allows', async ({ page, seed, account }) => {
+test('marking parts on the back makes a cloze, with nothing to pick', async ({ page, seed, account }) => {
   const deck = await seed.deck('Grammar');
   await page.goto(`/cards/new?deck=${deck}`);
-  const pick = (how: string) => page.locator(`.multi-pick [data-split=${how}]`);
+  await expect(page.locator('.multi-pick')).toHaveCount(0);
   await page.locator('#front').fill('Future simple: when is it used?');
-  await page.locator('#back').fill('just one answer');
-  await expect(pick('list')).toBeHidden();
-
   await page.locator('#back').fill(TENSES);
-  await expect(pick('list')).toBeVisible();
-  await expect(pick('parts')).toBeHidden();
-  await pick('list').locator('input').check();
 
-  // The preview shows the items, with the text between them kept.
+  // The preview shows the parts in place, with the text between them kept.
   await page.locator('.preview-toggle').click();
   await expect(page.locator('.card-preview')).toContainText('Never in time clauses');
-  await expect(page.locator('.card-preview li')).toHaveCount(4);
+  await expect(page.locator('.card-preview .seg')).toHaveCount(4);
   await page.locator('.preview-toggle').click();
 
   await page.getByRole('button', { name: /add card/i }).click();
   await expect(flash(page)).toHaveText('Card added.');
-  const [card] = sql<{ id: number; multi: string }>('SELECT id, multi FROM cards WHERE user_id = ?', account.id);
-  expect(card.multi).toBe('list');
+  const [card] = sql<{ id: number; cloze: number }>('SELECT id, cloze FROM cards WHERE user_id = ?', account.id);
+  expect(card.cloze).toBe(1);
   expect(sql<{ text: string }>('SELECT text FROM card_items WHERE card_id = ? ORDER BY position', card.id).map((i) => i.text)).toEqual([
     'spontaneous decisions',
     'predictions without evidence',
@@ -36,9 +30,9 @@ test('the card form offers only the splits the back allows', async ({ page, seed
   ]);
 });
 
-test('studying a multicard: tap what you remembered', async ({ page, seed, account }) => {
+test('studying a cloze: tap what you remembered', async ({ page, seed, account }) => {
   const deck = await seed.deck('Grammar');
-  const card = await seed.card(deck, 'Future simple: when is it used?', TENSES, { multi: 'list' });
+  const card = await seed.card(deck, 'Future simple: when is it used?', TENSES);
   seed.looked(deck);
   await page.goto('/study');
   await page.evaluate(() => ((window as unknown as { __kept: number }).__kept = 1));
@@ -46,14 +40,14 @@ test('studying a multicard: tap what you remembered', async ({ page, seed, accou
   await expect(form.locator('.face.back')).toBeHidden();
   await page.keyboard.press(' ');
   await expect(form.locator('.face.back')).toBeVisible();
-  // Group labels and the closing remark are shown with the items.
+  // Group labels and the closing remark are shown with the parts.
   await expect(form.locator('.face.back')).toContainText('be going to');
   await expect(form.locator('.face.back')).toContainText('Never in time clauses');
 
   const done = form.getByRole('button', { name: /done/i });
   await expect(done).toContainText('0 of 4 remembered');
-  await form.locator('label.item').nth(0).click();
-  await page.keyboard.press('3'); // the third item, by key
+  await form.locator('label.seg').nth(0).click();
+  await page.keyboard.press('3'); // the third part, by key
   await expect(done).toContainText('2 of 4 remembered');
   await done.click();
   await expect(page.locator('main .session-end, main .study')).toBeVisible();
@@ -74,9 +68,9 @@ test('studying a multicard: tap what you remembered', async ({ page, seed, accou
   void account;
 });
 
-test('while relearning, only the forgotten items are asked', async ({ page, seed }) => {
+test('while relearning, only the forgotten parts are asked', async ({ page, seed }) => {
   const deck = await seed.deck('Lists');
-  const card = await seed.card(deck, 'Primary colours', '- red\n- yellow\n- blue', { multi: 'list' });
+  const card = await seed.card(deck, 'Primary colours', '- {{red}}\n- {{yellow}}\n- {{blue}}');
   // Red and yellow are known for weeks; blue was forgotten and is due.
   sql(
     `UPDATE card_items SET state = 2, stability = 30, difficulty = 5, reps = 3,
@@ -88,32 +82,31 @@ test('while relearning, only the forgotten items are asked', async ({ page, seed
   sql('UPDATE cards SET state = 3, reps = 3, lapses = 1, due = unixepoch() - 60, stability = 1, last_review = unixepoch() - 600 WHERE id = ?', card);
 
   await page.goto('/study');
-  const known = page.locator('main .list-known');
-  await expect(known).toContainText('You know');
-  await expect(known).toContainText('red');
-  await expect(known).toContainText('and 1 more?');
+  const skeleton = page.locator('main .skeleton');
+  await expect(skeleton).toContainText('red');
+  await expect(skeleton.locator('.seg.gap')).toHaveCount(1);
   await page.locator('main .study .reveal a.show, main .reveal a.show').first().click();
-  await expect(page.locator('main form.list-answer label.item')).toHaveCount(1);
-  await expect(page.locator('main form.list-answer label.item')).toContainText('blue');
+  await expect(page.locator('main form.list-answer label.seg')).toHaveCount(1);
+  await expect(page.locator('main form.list-answer label.seg')).toContainText('blue');
 });
 
-test('without JavaScript the list is one plain form', async ({ browser, page: loggedIn, seed }) => {
+test('without JavaScript a cloze is one plain form', async ({ browser, page: loggedIn, seed }) => {
   const deck = await seed.deck('Lists');
-  await seed.card(deck, 'Primary colours', '- red\n- yellow\n- blue', { multi: 'list' });
+  await seed.card(deck, 'Primary colours', '- {{red}}\n- {{yellow}}\n- {{blue}}');
   seed.looked(deck);
   // The same account, scripts off.
   const context = await browser.newContext({ javaScriptEnabled: false, storageState: await loggedIn.context().storageState() });
   const page = await context.newPage();
   await page.goto('/study');
   await page.locator('main .reveal a.show').click();
-  await page.locator('main form.list-answer label.item').nth(1).click();
+  await page.locator('main form.list-answer label.seg').nth(1).click();
   await page.locator('main form.list-answer').getByRole('button', { name: /done/i }).click();
   await expect(page.locator('main')).toBeVisible();
   expect(sql<{ items_recalled: number }>('SELECT items_recalled FROM review_log r JOIN cards c ON c.id = r.card_id WHERE c.deck_id = ?', deck)[0].items_recalled).toBe(1);
   await context.close();
 });
 
-test('marked words: the editor picks them, and each is tapped in place', async ({ page, seed, account }) => {
+test('marked words: Ctrl+M marks them, and each is tapped in place', async ({ page, seed, account }) => {
   const deck = await seed.deck('Life');
   await page.goto(`/cards/new?deck=${deck}`);
   await page.locator('#front').fill('What is life?');
@@ -124,11 +117,10 @@ test('marked words: the editor picks them, and each is tapped in place', async (
   await page.locator('#back').evaluate((t: HTMLTextAreaElement) => t.setSelectionRange(18, 21));
   await page.locator('#back').press('Control+m');
   await expect(page.locator('#back')).toHaveValue('Both {{good}} and {{bad}}.');
-  await expect(page.locator('.multi-pick [data-split=marked] input')).toBeChecked();
   await page.getByRole('button', { name: /add card/i }).click();
   await expect(flash(page)).toHaveText('Card added.');
-  const [card] = sql<{ id: number; multi: string }>('SELECT id, multi FROM cards WHERE user_id = ?', account.id);
-  expect(card.multi).toBe('marked');
+  const [card] = sql<{ id: number; cloze: number }>('SELECT id, cloze FROM cards WHERE user_id = ?', account.id);
+  expect(card.cloze).toBe(1);
   seed.looked(deck);
 
   await page.goto('/study');
@@ -150,7 +142,7 @@ test('marked words: the editor picks them, and each is tapped in place', async (
 
 test('relearning marked words: the known ones stay, the missed ones are gaps', async ({ page, seed }) => {
   const deck = await seed.deck('Life');
-  const card = await seed.card(deck, 'What is life?', 'Both {{good}} and {{bad}}.', { multi: 'marked' });
+  const card = await seed.card(deck, 'What is life?', 'Both {{good}} and {{bad}}.');
   // Good is known for weeks; bad was forgotten and is due again.
   sql(
     `UPDATE card_items SET state = 2, stability = 30, difficulty = 5, reps = 3,
@@ -172,4 +164,20 @@ test('relearning marked words: the known ones stay, the missed ones are gaps', a
   await expect(skeleton).toBeHidden();
   // Only the missed word is asked again.
   await expect(page.locator('main .face.back label.seg')).toHaveText(['bad']);
+});
+
+test('the hint says how many parts are asked, only when asked for', async ({ page, seed }) => {
+  const deck = await seed.deck('Life');
+  await seed.card(deck, 'What is life?', 'Both {{good}} and {{bad}}, often at the {{same time}}.');
+  seed.looked(deck);
+  await page.goto('/study');
+  const hint = page.locator('main details.hint');
+  await expect(hint.locator('summary')).toHaveText('Hint');
+  await expect(hint.locator('.hint-text')).toBeHidden();
+  await page.keyboard.press('h');
+  await expect(hint.locator('.hint-text')).toHaveText('three parts');
+  await expect(hint.locator('.hint-gaps i')).toHaveCount(3);
+  // The answer says it all; the hint steps back.
+  await page.keyboard.press(' ');
+  await expect(hint).toBeHidden();
 });

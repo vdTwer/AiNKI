@@ -1,11 +1,15 @@
-//! Multicards. A card whose back holds several things to recall (the items
-//! of a list, the sections under its headings, or parts between `---`
-//! lines) can be learned item by item: after the reveal you mark the items
-//! you remembered, and every item keeps its own FSRS memory. Everything on
-//! the back that is not an item (a line above a group, a closing remark)
-//! stays and is shown with the answer. The card's own scheduling fields
-//! always hold a summary of its items (see [`summarize`]), so queues, counts
-//! and stats work as for any other card.
+//! Clozes. A card whose back marks parts to recall `{{like this}}` (words
+//! in a sentence, whole list items, whole paragraphs or sections) is
+//! learned part by part: the front asks, after the reveal you mark the
+//! parts you remembered, and every part keeps its own FSRS memory (the
+//! card's *items*). Everything on the back that is not marked stays and is
+//! shown with the answer. The card's own scheduling fields always hold a
+//! summary of its items (see [`summarize`]), so queues, counts and stats
+//! work as for any other card.
+//!
+//! Clozes replaced multicards, whose backs were split into items as a list,
+//! sections or parts ([`Split`]); those backs were written out with their
+//! items marked (see [`mark`]), and the API still accepts the older way.
 
 use std::cmp::Ordering;
 use std::ops::Range;
@@ -24,10 +28,11 @@ use crate::{
 };
 
 /// Raised whenever splitting changes, so stored items are matched to the
-/// backs again on the next start (see [`App::resplit_multicards`]).
-const SPLIT_VERSION: i64 = 1;
+/// backs again on the next start (see [`App::resync_clozes`]).
+const SPLIT_VERSION: i64 = 2;
 
-/// How a multicard's back is split into items.
+/// How a back is split into items: the parts it marks, or how multicards
+/// were split before clozes (the API still takes those, and marks them).
 #[derive(
     Debug,
     Clone,
@@ -71,19 +76,9 @@ impl Split {
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|k| k.as_str() == s)
     }
-
-    /// What the editor calls it.
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Marked => "Marked words",
-            Self::List => "List items",
-            Self::Sections => "Sections",
-            Self::Parts => "Parts",
-        }
-    }
 }
 
-/// A piece of a multicard's back, in order: text shown as it is, or an
+/// A piece of a cloze's back, in order: text shown as it is, or an
 /// item to recall. Both are Markdown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Piece {
@@ -100,7 +95,10 @@ pub fn split(back: &str, how: Split) -> Option<Vec<Piece>> {
         Split::Sections => sections(back),
         Split::Parts => parts(back),
     };
-    if items.len() < 2 {
+    // One marked part makes a cloze; a list, sections or parts split only
+    // when there are at least two.
+    let least = if how == Split::Marked { 1 } else { 2 };
+    if items.len() < least {
         return None;
     }
     let mut pieces = Vec::new();
@@ -130,6 +128,68 @@ pub fn items(back: &str, how: Split) -> Option<Vec<String>> {
             })
             .collect()
     })
+}
+
+/// The back with the items of `how` marked `{{like this}}`, so it asks
+/// the same items as a cloze: the way older multicards were split, written
+/// out. Each item is marked where it stands; should that not ask the same
+/// items again, the back is written anew, its texts as paragraphs and every
+/// item a marked block. `None` when the back doesn't split this way.
+pub fn mark(back: &str, how: Split) -> Option<String> {
+    let src = markdown::tidy(back);
+    let want: Vec<String> = items(&src, how)?.iter().map(|t| key(t)).collect();
+    let asks_the_same = |b: &str| {
+        items(b, Split::Marked).is_some_and(|got| {
+            got.iter().map(|t| key(t)).collect::<Vec<_>>() == want
+        })
+    };
+    if how == Split::Marked {
+        return Some(src);
+    }
+    let spans: Vec<Range<usize>> = match how {
+        Split::List => list_items(&src)
+            .into_iter()
+            .map(|(r, _)| item_body(&src, r))
+            .collect(),
+        Split::Sections => sections(&src),
+        Split::Parts => parts(&src),
+        Split::Marked => vec![],
+    }
+    .into_iter()
+    .map(|(r, text)| {
+        let lead = src[r.start..].len() - src[r.start..].trim_start().len();
+        let start = r.start + lead;
+        start..start + text.len()
+    })
+    .collect();
+    let mut out = src.clone();
+    for r in spans.iter().rev() {
+        out.insert_str(r.end, "}}");
+        out.insert_str(r.start, "{{");
+    }
+    if asks_the_same(&out) {
+        return Some(out);
+    }
+    let anew = split(&src, how)?
+        .into_iter()
+        .map(|p| match p {
+            Piece::Text(t) => t,
+            Piece::Item(t) => format!("{{{{{t}}}}}"),
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    asks_the_same(&anew).then_some(anew)
+}
+
+/// A list item's own text in the source, without its marker: its range,
+/// and the text as written there (trimmed, lines keeping their indent).
+fn item_body(src: &str, range: Range<usize>) -> (Range<usize>, String) {
+    let raw = &src[range.clone()];
+    let digits = raw.bytes().take_while(u8::is_ascii_digit).count();
+    let marker = if digits > 0 { digits + 1 } else { 1 };
+    let start = range.start + marker.min(raw.len());
+    let body = src[start..range.end].trim();
+    (start..range.end, body.to_string())
 }
 
 /// The splits this back allows.
@@ -232,9 +292,10 @@ pub fn marks(src: &str) -> Vec<(Range<usize>, String)> {
             at = open + 2;
             continue;
         }
+        let blocks = inner.contains("\n\n");
         if inner.contains("{{")
-            || inner.contains("\n\n")
             || inner.trim().is_empty()
+            || (blocks && !fills_lines(src, open, close + 2))
         {
             at = open + 2;
             continue;
@@ -243,6 +304,23 @@ pub fn marks(src: &str) -> Vec<(Range<usize>, String)> {
         at = close + 2;
     }
     out
+}
+
+/// A mark fills whole lines when only a list marker (or nothing) stands
+/// before its `{{` and nothing after its `}}`. Only such a mark may run
+/// across blank lines: it holds whole blocks (paragraphs, a section), while
+/// a stray pair of braces in running text never swallows half the back.
+fn fills_lines(src: &str, open: usize, close: usize) -> bool {
+    let line_start = src[..open].rfind('\n').map_or(0, |i| i + 1);
+    let before = src[line_start..open].trim();
+    let digits = before.bytes().take_while(u8::is_ascii_digit).count();
+    let marker = before.is_empty()
+        || matches!(before, "-" | "*" | "+")
+        || (digits > 0
+            && digits + 1 == before.len()
+            && before.ends_with(['.', ')']));
+    let after = src[close..].split('\n').next().unwrap_or("");
+    marker && after.trim().is_empty()
 }
 
 /// One item per heading of the highest level used at the top of the back,
@@ -452,7 +530,7 @@ impl App {
     ///
     /// `Internal` if the database fails.
     pub async fn card_items(&self, card: &Card) -> Result<Vec<CardItem>> {
-        if card.multi.is_none() {
+        if !card.cloze {
             return Ok(vec![]);
         }
         Ok(sqlx::query_as(
@@ -463,87 +541,21 @@ impl App {
         .await?)
     }
 
-    /// Make the card a multicard split as `multi`, or a plain card again,
-    /// and match its items to the back. Items whose words stay the same keep
-    /// their memory, and so does an item that only gained or lost words at
-    /// its end; a studied card that becomes a multicard starts every item
-    /// from its memory.
-    pub(crate) async fn sync_items(
-        &self,
-        card: &Card,
-        multi: Option<Split>,
-    ) -> Result<()> {
+    /// Match the card's items to the parts its back marks, or drop them
+    /// when it marks none (a plain card). Items whose words stay the same
+    /// keep their memory, and so does an item that only gained or lost
+    /// words at its end; a studied card that becomes a cloze starts every
+    /// item from its memory.
+    pub(crate) async fn sync_items(&self, card: &Card) -> Result<()> {
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
-        let Some(how) = multi else {
-            sqlx::query("DELETE FROM card_items WHERE card_id = ?")
-                .bind(card.id)
-                .execute(&mut *tx)
+        let cloze = card.type_id.is_none()
+            && match_items_to_back(&mut tx, card.id, &card.back, &card.sched())
                 .await?;
-            sqlx::query("UPDATE cards SET multi = NULL WHERE id = ?")
-                .bind(card.id)
-                .execute(&mut *tx)
-                .await?;
-            tx.commit().await?;
-            return Ok(());
-        };
-        let texts = items(&card.back, how).ok_or_else(|| no_items(how))?;
-        let old: Vec<CardItem> = sqlx::query_as(
-            "SELECT * FROM card_items WHERE card_id = ? ORDER BY position, id",
-        )
-        .bind(card.id)
-        .fetch_all(&mut *tx)
-        .await?;
-        let first_time = old.is_empty();
-        let keys: Vec<String> = texts.iter().map(|t| key(t)).collect();
-        let old_keys: Vec<String> = old.iter().map(|o| key(&o.text)).collect();
-        let pick = match_items(&old_keys, &keys);
-        for (pos, (text, picked)) in texts.iter().zip(&pick).enumerate() {
-            if let Some(item) = picked.and_then(|n| old.get(n)) {
-                sqlx::query(
-                    "UPDATE card_items SET position = ?, text = ? WHERE id = ?",
-                )
-                .bind(num::usize_i64(pos))
-                .bind(text)
-                .bind(item.id)
-                .execute(&mut *tx)
-                .await?;
-            } else {
-                let s = if first_time {
-                    card.sched()
-                } else {
-                    CardSched::new_card()
-                };
-                insert_item(&mut tx, card.id, num::usize_i64(pos), text, &s)
-                    .await?;
-            }
-        }
-        for (n, item) in old.iter().enumerate() {
-            if !pick.contains(&Some(n)) {
-                sqlx::query("DELETE FROM card_items WHERE id = ?")
-                    .bind(item.id)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-        }
-        let items: Vec<CardItem> = sqlx::query_as(
-            "SELECT * FROM card_items WHERE card_id = ? ORDER BY position, id",
-        )
-        .bind(card.id)
-        .fetch_all(&mut *tx)
-        .await?;
-        let s = summarize(&items, &card.sched());
-        sqlx::query(
-            "UPDATE cards SET multi = ?, state = ?, step = ?, stability = ?, difficulty = ?, due = ? WHERE id = ?",
-        )
-        .bind(how)
-        .bind(s.state as i64)
-        .bind(s.step)
-        .bind(s.stability.map(f64::from))
-        .bind(s.difficulty.map(f64::from))
-        .bind(s.due)
-        .bind(card.id)
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query("UPDATE cards SET cloze = ? WHERE id = ?")
+            .bind(cloze)
+            .bind(card.id)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -560,7 +572,7 @@ impl App {
     ) -> Result<AnswerResult> {
         let mut items = self.card_items(card).await?;
         if items.is_empty() {
-            return Err(AppError::bad("this multicard has no items"));
+            return Err(AppError::bad("this cloze has no parts"));
         }
         let clock = access.user.clock();
         let asked = asked(card, &items, clock.now);
@@ -627,30 +639,29 @@ impl App {
         })
     }
 
-    /// Split every multicard's back again, once after an update that
-    /// changed how backs are split (`SPLIT_VERSION`), so items match the
-    /// backs as they are now shown. Items keep their memory (see
-    /// [`App::sync_items`]).
+    /// Match every cloze's items to its back again, once after an update
+    /// that changed which parts a back marks (`SPLIT_VERSION`). Items keep
+    /// their memory (see [`App::sync_items`]).
     ///
     /// # Errors
     ///
     /// `Internal` if the database fails.
-    pub async fn resplit_multicards(&self) -> Result<()> {
+    pub async fn resync_clozes(&self) -> Result<()> {
         let version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(&self.db)
             .await?;
         if version >= SPLIT_VERSION {
             return Ok(());
         }
-        let cards: Vec<Card> =
-            sqlx::query_as("SELECT * FROM cards WHERE multi IS NOT NULL")
-                .fetch_all(&self.db)
-                .await?;
+        let cards: Vec<Card> = sqlx::query_as(
+            "SELECT * FROM cards WHERE cloze = 1 OR instr(back, '{{') > 0",
+        )
+        .fetch_all(&self.db)
+        .await?;
         for card in &cards {
-            let how = card.multi.filter(|&h| split(&card.back, h).is_some());
-            if let Err(e) = self.sync_items(card, how).await {
+            if let Err(e) = self.sync_items(card).await {
                 tracing::warn!(
-                    "card {}: could not split its back again: {e}",
+                    "card {}: could not match its items again: {e}",
                     card.id
                 );
             }
@@ -696,16 +707,196 @@ impl App {
     }
 }
 
+/// Match a card's items to the parts its back marks, in one transaction:
+/// stored items continue by their words (see `match_items`), new parts
+/// start from the card's memory when it has no items yet (else as new),
+/// and items no longer marked are dropped. The card's scheduling fields
+/// become the items' summary. Returns whether the back marks anything; if
+/// not, the card has no items left and its fields are as they were.
+async fn match_items_to_back(
+    tx: &mut Tx<'_>,
+    card_id: i64,
+    back: &str,
+    card: &CardSched,
+) -> Result<bool> {
+    let texts = items(back, Split::Marked).unwrap_or_default();
+    let old: Vec<CardItem> = sqlx::query_as(
+        "SELECT * FROM card_items WHERE card_id = ? ORDER BY position, id",
+    )
+    .bind(card_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    if texts.is_empty() {
+        sqlx::query("DELETE FROM card_items WHERE card_id = ?")
+            .bind(card_id)
+            .execute(&mut **tx)
+            .await?;
+        return Ok(false);
+    }
+    let first_time = old.is_empty();
+    let keys: Vec<String> = texts.iter().map(|t| key(t)).collect();
+    let old_keys: Vec<String> = old.iter().map(|o| key(&o.text)).collect();
+    let pick = match_items(&old_keys, &keys);
+    for (n, item) in old.iter().enumerate() {
+        if !pick.contains(&Some(n)) {
+            sqlx::query("DELETE FROM card_items WHERE id = ?")
+                .bind(item.id)
+                .execute(&mut **tx)
+                .await?;
+        }
+    }
+    for (pos, (text, picked)) in texts.iter().zip(&pick).enumerate() {
+        if let Some(item) = picked.and_then(|n| old.get(n)) {
+            sqlx::query(
+                "UPDATE card_items SET position = ?, text = ? WHERE id = ?",
+            )
+            .bind(num::usize_i64(pos))
+            .bind(text)
+            .bind(item.id)
+            .execute(&mut **tx)
+            .await?;
+        } else {
+            let s =
+                if first_time { card.clone() } else { CardSched::new_card() };
+            insert_item(tx, card_id, num::usize_i64(pos), text, &s).await?;
+        }
+    }
+    let items: Vec<CardItem> = sqlx::query_as(
+        "SELECT * FROM card_items WHERE card_id = ? ORDER BY position, id",
+    )
+    .bind(card_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let s = summarize(&items, card);
+    sqlx::query(
+        "UPDATE cards SET state = ?, step = ?, stability = ?, difficulty = ?, due = ? WHERE id = ?",
+    )
+    .bind(s.state as i64)
+    .bind(s.step)
+    .bind(s.stability.map(f64::from))
+    .bind(s.difficulty.map(f64::from))
+    .bind(s.due)
+    .bind(card_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(true)
+}
+
+/// The last migration before clozes: `cards.multi` still says how each
+/// multicard's back was split.
+pub const BEFORE_CLOZES: i64 = 23;
+
+/// A card as it was stored before clozes.
+#[derive(sqlx::FromRow)]
+struct OldCard {
+    id: i64,
+    back: String,
+    multi: Option<String>,
+    state: CardState,
+    step: i64,
+    stability: Option<f64>,
+    difficulty: Option<f64>,
+    due: i64,
+    last_review: Option<i64>,
+    reps: i64,
+    lapses: i64,
+}
+
+/// Every multicard becomes a cloze: its back is written with its items
+/// marked (see [`mark`]), and its items, matched by their words, keep
+/// their memory and their review history. A plain card whose back already
+/// marks parts becomes a cloze too, every part starting from the card's
+/// memory. Runs once, between the migrations before clozes and the one
+/// that drops `cards.multi`; a back that can't be written as a cloze any
+/// more (its items no longer split) is left a plain card, and said so.
+///
+/// # Errors
+///
+/// `Internal` if the database fails.
+pub async fn write_multicards_as_clozes(db: &sqlx::SqlitePool) -> Result<()> {
+    let has_multi: bool = sqlx::query_scalar(
+        "SELECT COUNT(*) > 0 FROM pragma_table_info('cards') WHERE name = 'multi'",
+    )
+    .fetch_one(db)
+    .await?;
+    if !has_multi {
+        return Ok(());
+    }
+    let cards: Vec<OldCard> = sqlx::query_as(
+        "SELECT id, back, multi, state, step, stability, difficulty, due, last_review, reps, lapses
+         FROM cards WHERE multi IS NOT NULL OR instr(back, '{{') > 0",
+    )
+    .fetch_all(db)
+    .await?;
+    for c in cards {
+        let back = match c.multi.as_deref().map(Split::parse) {
+            None => markdown::tidy(&c.back),
+            Some(Some(how)) => mark(&c.back, how).unwrap_or_else(|| {
+                tracing::warn!(
+                    "card {}: its back no longer splits as {how:?}; it stays a plain card",
+                    c.id
+                );
+                c.back.clone()
+            }),
+            Some(None) => {
+                tracing::warn!("card {}: unknown split {:?}", c.id, c.multi);
+                c.back.clone()
+            }
+        };
+        let sched = CardSched {
+            state: c.state,
+            step: c.step,
+            stability: c.stability.map(num::f64_f32),
+            difficulty: c.difficulty.map(num::f64_f32),
+            due: c.due,
+            last_review: c.last_review,
+            reps: c.reps,
+            lapses: c.lapses,
+        };
+        let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+        let cloze = match_items_to_back(&mut tx, c.id, &back, &sched).await?;
+        sqlx::query("UPDATE cards SET back = ?, multi = ? WHERE id = ?")
+            .bind(if cloze { &back } else { &c.back })
+            .bind(cloze.then_some("marked"))
+            .bind(c.id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+    }
+    Ok(())
+}
+
 pub fn no_items(how: Split) -> AppError {
     let what = match how {
-        Split::Marked => "marked parts, like {{this}},",
-        Split::List => "list items",
-        Split::Sections => "sections with headings",
-        Split::Parts => "parts between --- lines",
+        Split::Marked => "a part marked {{like this}}",
+        Split::List => "two list items",
+        Split::Sections => "two sections with headings",
+        Split::Parts => "two parts between --- lines",
     };
-    AppError::bad(format!(
-        "learning item by item this way needs at least two {what} on the back"
-    ))
+    AppError::bad(format!("a cloze this way needs at least {what} on the back"))
+}
+
+/// The back as a cloze split `how`, for callers that still say how a
+/// multicard splits (`multi` in the API): marked parts must be there, and
+/// a list, sections or parts are marked (see [`mark`]).
+///
+/// # Errors
+///
+/// `BadRequest` if the back doesn't split that way.
+pub fn as_cloze(back: &str, how: Split) -> Result<String> {
+    mark(back, how).ok_or_else(|| no_items(how))
+}
+
+/// The back with its marks taken out, the words left in place: a plain
+/// card again.
+pub fn unmark(back: &str) -> String {
+    let src = markdown::tidy(back);
+    let mut out = src.clone();
+    for (r, _) in marks(&src).iter().rev() {
+        let inner = src.get(r.start + 2..r.end - 2).unwrap_or("");
+        out.replace_range(r.clone(), inner);
+    }
+    out
 }
 
 /// Items as the MCP API shows them: numbered from 1, with recall chances,
@@ -1002,15 +1193,95 @@ mod tests {
     #[test]
     fn marks_skip_code_and_broken_braces() {
         // Braces in code are code, an empty or unclosed mark is text, and a
-        // mark never runs across a blank line.
-        assert!(split("`{{a}}` and {{b}}", Split::Marked).is_none());
-        assert!(split("```\n{{a}}\n```\n{{b}}", Split::Marked).is_none());
-        assert!(split("{{}} {{ }} {{a}}", Split::Marked).is_none());
-        assert!(split("{{a}} {{b", Split::Marked).is_none());
-        assert!(split("{{a\n\nb}} {{c}}", Split::Marked).is_none());
+        // mark in running text never runs across a blank line.
+        assert_eq!(texts("`{{a}}` and {{b}}", Split::Marked), ["b"]);
+        assert_eq!(texts("```\n{{a}}\n```\n{{b}}", Split::Marked), ["b"]);
+        assert_eq!(texts("{{}} {{ }} {{a}}", Split::Marked), ["a"]);
+        assert_eq!(texts("{{a}} {{b", Split::Marked), ["a"]);
+        assert_eq!(texts("{{a\n\nb}} {{c}}", Split::Marked), ["c"]);
+        assert!(split("`{{a}}` and {{}}", Split::Marked).is_none());
         assert_eq!(texts("{{a}}{{b}}", Split::Marked), ["a", "b"]);
         // Marked comes first: it is what you meant when you marked words.
         assert_eq!(splits("- {{a}}\n- {{b}}"), [Split::Marked, Split::List]);
+    }
+
+    /// Kolja's own list cards, as they are.
+    const LISTS: [&str; 6] = [
+        "- To perform the tricks of a juggler; \n- to handle or deal with usually several things at one time",
+        "- Key terms in textbooks. \n- Headings\n\n*Not* for emphasis in running text.",
+        "Tell stories: \n- ballad, \n- epic. \n\nExpress feelings: \n- sonnet, \n- ode.",
+        "1. the **duration** of an activity: *I've been learning.*\n2. a repeated effort\n3. an activity that **may not be finished**: *Who's been drinking?*\n  Compare: *Who's drunk?* (it's all gone)\n\nCommon with *wait, rain, work*",
+        "1. Activities happening *now*.\n1. Mild surprise or irritation.\n1. Conversational simple future",
+        "Verbs that convey:\n1. Cognition \"Verbs of the mind\"\n2. Relation\n3. A use of the senses\n\n*Static verbs* don't usually take the progressive.",
+    ];
+
+    fn keys(back: &str, how: Split) -> Vec<String> {
+        texts(back, how).iter().map(|t| key(t)).collect()
+    }
+
+    #[test]
+    fn lists_become_marked_items() {
+        assert_eq!(
+            mark("- a\n- b c\n\nAfter.", Split::List).unwrap(),
+            "- {{a}}\n- {{b c}}\n\nAfter."
+        );
+        assert_eq!(
+            mark("1. a\n2. b\n   - sub", Split::List).unwrap(),
+            "1. {{a}}\n2. {{b\n   - sub}}"
+        );
+        for back in LISTS {
+            let marked = mark(back, Split::List).unwrap();
+            assert_eq!(keys(&marked, Split::Marked), keys(back, Split::List));
+            // The words around the items stay as they were.
+            assert_eq!(marked.replace("{{", "").replace("}}", ""), back.trim());
+        }
+        // A loose list's items hold paragraphs.
+        let loose = "- a\n\n  more a\n\n- b";
+        assert_eq!(
+            keys(&mark(loose, Split::List).unwrap(), Split::Marked),
+            keys(loose, Split::List)
+        );
+    }
+
+    #[test]
+    fn sections_and_parts_become_marked_blocks() {
+        let back = "Intro\n\n## One\n\nfirst\n\n## Two\nsecond";
+        assert_eq!(
+            mark(back, Split::Sections).unwrap(),
+            "Intro\n\n{{## One\n\nfirst}}\n\n{{## Two\nsecond}}"
+        );
+        let back = "first\n\n---\n\nsecond\n\nmore";
+        assert_eq!(
+            mark(back, Split::Parts).unwrap(),
+            "{{first}}\n\n---\n\n{{second\n\nmore}}"
+        );
+        assert_eq!(mark("just text", Split::List), None);
+    }
+
+    #[test]
+    fn marks_filling_lines_may_hold_blocks() {
+        // A mark that fills its lines may hold paragraphs or a section.
+        assert_eq!(
+            texts("{{## One\n\nfirst}}\n\n{{## Two\n\nsecond}}", Split::Marked),
+            ["## One\n\nfirst", "## Two\n\nsecond"]
+        );
+        assert_eq!(
+            texts("- {{a\n\n  more}}\n- {{b}}", Split::Marked),
+            ["a\n\n  more", "b"]
+        );
+        assert_eq!(
+            texts("1. {{a\n\n   more}}\n2. {{b}}", Split::Marked),
+            ["a\n\n   more", "b"]
+        );
+        // In running text it may not: the pair is left as text.
+        assert_eq!(
+            texts("x {{a\n\nb}} {{c}} {{d}}", Split::Marked),
+            ["c", "d"]
+        );
+        assert_eq!(
+            texts("{{a\n\nb}} y {{c}} {{d}}", Split::Marked),
+            ["c", "d"]
+        );
     }
 
     #[test]

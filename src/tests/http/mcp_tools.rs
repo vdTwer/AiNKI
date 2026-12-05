@@ -186,7 +186,7 @@ async fn an_agent_can_run_a_whole_session() {
         1
     );
 
-    // Cards, an image and a multicard; a bad card is reported, not fatal.
+    // Cards, an image and a cloze; a bad card is reported, not fatal.
     let image =
         ok(&app, t, "upload_image", json!({ "data_base64": format!("data:image/png;base64,{}", png_base64()) })).await;
     let image_id = image["image_id"].as_str().unwrap();
@@ -204,7 +204,7 @@ async fn an_agent_can_run_a_whole_session() {
         json!({ "deck_id": deck_id, "cards": [
             { "front": "hablar", "back": "to speak", "front_image_id": image_id },
             { "front": "comer", "back": "to eat" },
-            { "front": "Three verbs", "back": "- ser\n- estar\n- ir", "multi": "list" },
+            { "front": "Three verbs", "back": "- {{ser}}\n- {{estar}}\n- {{ir}}" },
             { "front": "", "back": "no front" },
         ] }),
     )
@@ -237,8 +237,32 @@ async fn an_agent_can_run_a_whole_session() {
     )
     .await;
     assert_eq!(listed["total"], 1);
-    let multi = ok(&app, t, "get_card", json!({ "card_id": ids[2] })).await;
-    assert_eq!(multi["items"].as_array().unwrap().len(), 3);
+    let cloze = ok(&app, t, "get_card", json!({ "card_id": ids[2] })).await;
+    assert_eq!(cloze["cloze"], true);
+    assert_eq!(cloze["items"].as_array().unwrap().len(), 3);
+    // Older calls that say how to split still work: the back is marked.
+    let old = ok(
+        &app,
+        t,
+        "update_card",
+        json!({ "card_id": ids[2], "multi": "none" }),
+    )
+    .await;
+    assert_eq!(
+        (old["back"].as_str(), old["cloze"].as_bool()),
+        (Some("- ser\n- estar\n- ir"), Some(false))
+    );
+    let old = ok(
+        &app,
+        t,
+        "update_card",
+        json!({ "card_id": ids[2], "multi": "list" }),
+    )
+    .await;
+    assert_eq!(
+        (old["back"].as_str(), old["cloze"].as_bool()),
+        (Some("- {{ser}}\n- {{estar}}\n- {{ir}}"), Some(true))
+    );
     let edited = ok(
         &app,
         t,
@@ -445,7 +469,7 @@ async fn an_agent_can_run_a_whole_session() {
             .find(|r| r.0 == "Three verbs")
             .unwrap()
             .1,
-        "- ser\n- estar\n- ir"
+        "- {{ser}}\n- {{estar}}\n- {{ir}}"
     );
     assert!(
         call(&app, t, "import_apkg", json!({ "data_base64": "bm90IGEgemlw" }))

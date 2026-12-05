@@ -243,8 +243,8 @@ impl App {
                 "this card was already answered".into(),
             ));
         }
-        if card.multi.is_some() {
-            // A plain rating on a multicard: Again missed every asked item,
+        if card.cloze {
+            // A plain rating on a cloze: Again missed every asked item,
             // anything else remembered them all.
             let missed = if rating == Rating::Again {
                 Missed::All
@@ -343,7 +343,7 @@ impl App {
     ///
     /// - `Forbidden` if the token may not submit reviews.
     /// - `NotFound` if the card isn't the user's or lies outside the token's decks.
-    /// - `BadRequest` if the card is no multicard.
+    /// - `BadRequest` if the card is no cloze.
     /// - `Conflict` if the card was answered since it was shown.
     /// - `Internal` if the database fails or the FSRS parameters are broken.
     pub async fn answer_list(
@@ -356,9 +356,9 @@ impl App {
     ) -> Result<AnswerResult> {
         access.require_review()?;
         let card = self.card(access, card_id).await?;
-        if card.multi.is_none() {
+        if !card.cloze {
             return Err(AppError::bad(
-                "this card is not learned item by item; answer it with a rating",
+                "this card is no cloze; answer it with a rating",
             ));
         }
         if let Some(reps) = expected_reps
@@ -499,10 +499,11 @@ impl App {
             source: String,
             items_asked: Option<i64>,
             items_recalled: Option<i64>,
+            duration_ms: Option<i64>,
         }
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT rating, reviewed_at, state_before, scheduled_secs, stability, source,
-                items_asked, items_recalled
+                items_asked, items_recalled, duration_ms
              FROM review_log WHERE card_id = ? ORDER BY reviewed_at, id",
         )
         .bind(card_id)
@@ -523,6 +524,7 @@ impl App {
                     "source": r.source,
                     "items_asked": r.items_asked,
                     "items_recalled": r.items_recalled,
+                    "duration_ms": r.duration_ms,
                 })
             })
             .collect())

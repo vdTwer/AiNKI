@@ -10,7 +10,6 @@ use crate::{
     App,
     auth::Access,
     error::{AppError, Result},
-    multi::Split,
     now, num,
     service::Deck,
 };
@@ -52,7 +51,7 @@ struct Source {
     back: String,
     front_image: Option<String>,
     back_image: Option<String>,
-    multi: Option<Split>,
+    cloze: bool,
     suspended: bool,
     /// Suspended only because its deck is paused or archived.
     held: bool,
@@ -61,7 +60,7 @@ struct Source {
 }
 
 /// What makes two cards the same card.
-type Content = (String, String, Option<String>, Option<String>, Option<Split>);
+type Content = (String, String, Option<String>, Option<String>, bool);
 
 impl Source {
     fn content(&self) -> Content {
@@ -70,7 +69,7 @@ impl Source {
             self.back.clone(),
             self.front_image.clone(),
             self.back_image.clone(),
-            self.multi,
+            self.cloze,
         )
     }
 }
@@ -163,7 +162,7 @@ impl App {
         };
         for source in sources {
             let originals: Vec<Source> = sqlx::query_as(
-                "SELECT id, front, back, front_image, back_image, multi, suspended, held, copy_of, state
+                "SELECT id, front, back, front_image, back_image, cloze, suspended, held, copy_of, state
                  FROM cards WHERE deck_id = ? AND user_id = ? ORDER BY position, id",
             )
             .bind(source)
@@ -228,9 +227,9 @@ impl App {
         let id: i64 = sqlx::query_scalar(&format!(
             "INSERT INTO cards (user_id, deck_id, front, back, front_image, back_image,
                 state, step, stability, difficulty, due, last_review, reps, lapses,
-                suspended, multi, copy_of, position, created_by, created_at, updated_at)
+                suspended, cloze, copy_of, position, created_by, created_at, updated_at)
              SELECT user_id, ?, front, back, front_image, back_image, {schedule},
-                ?, multi, ?,
+                ?, cloze, ?,
                 (SELECT COALESCE(MAX(position), 0) + 1 FROM cards WHERE user_id = ?),
                 'merged', ?, ?
              FROM cards WHERE id = ?
@@ -246,7 +245,7 @@ impl App {
         .bind(card.id)
         .fetch_one(&mut *tx)
         .await?;
-        if card.multi.is_some() {
+        if card.cloze {
             sqlx::query(&format!(
                 "INSERT INTO card_items (card_id, position, text,
                     state, step, stability, difficulty, due, last_review, reps, lapses)

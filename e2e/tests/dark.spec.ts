@@ -13,7 +13,7 @@ test.use({ colorScheme: 'dark' });
 async function seedPages(seed: Seed, userId: number) {
   const deck = await seed.deck('Languages::Spanish');
   const ids = await seed.cards(deck, [['el perro', 'the dog'], ['el gato', 'the cat']]);
-  const list = await seed.card(deck, 'Three verbs', '- ser\n- estar\n- ir', { multi: 'list' });
+  const list = await seed.card(deck, 'Three verbs', '- {{ser}}\n- {{estar}}\n- {{ir}}');
   const now = Math.floor(Date.now() / 1000);
   for (let d = 20; d > 0; d -= 3) {
     sql(
@@ -126,7 +126,7 @@ test('every pressable thing is readable in dark mode', async ({ page, seed, acco
     await page.goto(path);
     problems.push(...(await audit(page, path, min)));
   }
-  // Studying, card by card to the end: front, answer side, multicard items.
+  // Studying, card by card to the end: front, answer side, cloze parts.
   await page.goto('/study');
   for (let n = 0; n < 6; n++) {
     const show = page.locator('main .study .reveal a.show');

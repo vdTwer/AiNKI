@@ -25,6 +25,55 @@ pub fn number(n: i64) -> String {
     if n < 0 { format!("-{out}") } else { out }
 }
 
+/// A count in words, as running text writes it (Chicago spells out zero
+/// through one hundred): "three parts", "twenty-one parts", "120 parts".
+pub fn count_words(n: i64, word: &str) -> String {
+    format!("{} {}", spelled(n), plural(n, word))
+}
+
+/// Zero through one hundred in words, larger numbers in figures.
+fn spelled(n: i64) -> String {
+    const ONES: [&str; 20] = [
+        "zero",
+        "one",
+        "two",
+        "three",
+        "four",
+        "five",
+        "six",
+        "seven",
+        "eight",
+        "nine",
+        "ten",
+        "eleven",
+        "twelve",
+        "thirteen",
+        "fourteen",
+        "fifteen",
+        "sixteen",
+        "seventeen",
+        "eighteen",
+        "nineteen",
+    ];
+    const TENS: [&str; 10] = [
+        "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy",
+        "eighty", "ninety",
+    ];
+    let Ok(i) = usize::try_from(n) else { return number(n) };
+    match i {
+        0..20 => ONES.get(i).map_or_else(|| number(n), |w| (*w).to_string()),
+        100 => "one hundred".into(),
+        20..100 => {
+            let tens = TENS.get(i / 10).copied().unwrap_or_default();
+            match ONES.get(i % 10) {
+                Some(one) if i % 10 > 0 => format!("{tens}-{one}"),
+                _ => tens.to_string(),
+            }
+        }
+        _ => number(n),
+    }
+}
+
 /// The word alone, singular or plural for `n`.
 pub fn plural(n: i64, word: &str) -> String {
     if n == 1 { word.to_string() } else { format!("{word}s") }
@@ -86,9 +135,9 @@ pub fn iso(ts: i64, clock: &Clock) -> String {
     })
 }
 
-/// "Tuesday, 20 October".
-pub fn long_date(clock: &Clock) -> String {
-    clock.today().format("%A, %-d %B").to_string()
+/// "Tue 20 Oct", for the date over Home.
+pub fn short_date(clock: &Clock) -> String {
+    clock.today().format("%a %-d %b").to_string()
 }
 
 /// A calendar day in words: "today", "tomorrow", "yesterday", or
@@ -141,6 +190,17 @@ pub fn when(clock: &Clock, ts: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_in_words() {
+        assert_eq!(count_words(1, "part"), "one part");
+        assert_eq!(count_words(3, "part"), "three parts");
+        assert_eq!(count_words(19, "part"), "nineteen parts");
+        assert_eq!(count_words(40, "part"), "forty parts");
+        assert_eq!(count_words(21, "part"), "twenty-one parts");
+        assert_eq!(count_words(100, "part"), "one hundred parts");
+        assert_eq!(count_words(1200, "part"), "1,200 parts");
+    }
 
     #[test]
     fn plurals_and_intervals() {

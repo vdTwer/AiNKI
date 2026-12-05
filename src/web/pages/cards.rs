@@ -17,8 +17,6 @@ pub(crate) struct CardFormData {
     pub(crate) back_upload: Option<Vec<u8>>,
     pub(crate) remove_front_image: bool,
     pub(crate) remove_back_image: bool,
-    /// How to learn it item by item, if at all.
-    pub(crate) multi: Option<Split>,
     /// An image was picked; it can't be refilled if the form comes back.
     pub(crate) had_upload: bool,
 }
@@ -60,9 +58,6 @@ pub(crate) async fn read_card_form(
         back: text("back"),
         remove_front_image: fields.contains_key("remove_front_image"),
         remove_back_image: fields.contains_key("remove_back_image"),
-        // "list" is what the form sent before multicards.
-        multi: Split::parse(&text("multi"))
-            .or_else(|| fields.contains_key("list").then_some(Split::List)),
         ..Default::default()
     };
     f.front_upload = fields.remove("front_image").filter(|d| !d.is_empty());
@@ -96,7 +91,7 @@ pub(crate) fn add_head(current: &str, title: &str, notice: Markup) -> Markup {
             }
         }
         (notice)
-        h1 { (title) }
+        h1.sr-only[current == "card"] { (title) }
     }
 }
 
@@ -116,7 +111,7 @@ pub(crate) fn face_field(
     html! {
         div.face-edit data-face=(side) {
             label.face-label for=(side) { (title) }
-            textarea id=(side) name=(side) rows="3" placeholder=(placeholder) autofocus[autofocus] { (text) }
+            textarea id=(side) name=(side) rows=(if side == "front" { "1" } else { "3" }) placeholder=(placeholder) autofocus[autofocus] { (text) }
             @if let Some(img) = image {
                 div.face-image.current {
                     img.thumb src=(format!("/media/{img}")) alt=(format!("{title} image"));
@@ -127,11 +122,11 @@ pub(crate) fn face_field(
                 img alt="";
                 button.link type="button" data-clear-image { "Remove" }
             }
-            label.file.attach {
-
-                span.attach-text { @if image.is_some() { "Replace image" } @else { "Add image" } }
-                " " span.muted.optional { "(optional)" }
-                input type="file" name=(format!("{side}_image")) accept="image/*";
+            p.face-tools {
+                label.file.attach {
+                    span.attach-text { @if image.is_some() { "Replace image" } @else { "Add image" } }
+                    input type="file" name=(format!("{side}_image")) accept="image/*";
+                }
             }
         }
     }
@@ -149,7 +144,6 @@ pub(crate) struct CardDraft<'a> {
     pub(crate) back: &'a str,
     pub(crate) front_image: &'a Option<String>,
     pub(crate) back_image: &'a Option<String>,
-    pub(crate) multi: Option<Split>,
 }
 
 /// A hint from the coach while writing, with a link when it points at
@@ -167,10 +161,10 @@ pub(crate) async fn write_hints(
     access: &Access,
     front: &str,
     back: &str,
-    how: Option<Split>,
     except: Option<i64>,
 ) -> Result<Vec<WriteHint>, AppError> {
-    let mut out: Vec<WriteHint> = coach::write_hints(back, how)
+    let cloze = cloze::split(back, Split::Marked).is_some();
+    let mut out: Vec<WriteHint> = coach::write_hints(back, cloze)
         .into_iter()
         .map(|text| WriteHint { text, href: None })
         .collect();
@@ -203,12 +197,13 @@ pub(crate) fn card_form(
     submit: &str,
     allow_new_deck: bool,
     hints: &[WriteHint],
+    added_today: Option<i64>,
 ) -> Markup {
     let new_selected = allow_new_deck && (decks.is_empty() || c.deck.is_none());
     html! {
         form.card-form method="post" action=(action) enctype="multipart/form-data" data-card=[c.id] {
             div.deck-line {
-                label.deck-pick { span.deck-label { "Deck" }
+                label.deck-pick { span.deck-label { "Into" }
                     span.select {
                         select name="deck" required data-new-deck-select=(NEW_DECK) {
                             @for d in decks { option value=(d.id) selected[!new_selected && Some(d.id) == c.deck] { (deck_plain(&d.name)) } }
@@ -229,31 +224,18 @@ pub(crate) fn card_form(
                 (face_field("front", "Front", "Question", c.front, c.front_image.as_deref(), true))
                 hr.divider;
                 (face_field("back", "Back", "Answer", c.back, c.back_image.as_deref(), false))
-                // The ways the back can be split are offered; app.js keeps
-                // them up to date while you write.
-                @let splits = multi::splits(c.back);
-                fieldset.line.multi-pick hidden[splits.is_empty() && c.multi.is_none()] {
-                    legend { "Learn" }
-                    span.choice {
-                        label.check { input type="radio" name="multi" value="" checked[c.multi.is_none()]; " As one card" }
-                        @for k in Split::ALL {
-                            label.check data-split=(k.as_str()) hidden[!splits.contains(&k) && c.multi != Some(k)] {
-                                input type="radio" name="multi" value=(k.as_str()) checked[c.multi == Some(k)];
-                                " " (k.label())
-                            }
-                        }
-                    }
-                    p.hint-inline { "Item by item: you mark what you remembered, and each item gets its own schedule." }
-                }
             }
             div.sheet.card-preview hidden {}
+            p.face-tools.preview-row {
+                button.link.preview-toggle type="button" hidden { "Preview" }
+                span.faint { "Markdown works. Paste or drop an image." }
+            }
             div.write-hints aria-live="polite" { (hint_lines(hints)) }
-            div.form-foot {
-                p.muted.small {
-                    "Text supports Markdown: **bold**, *italic*, lists, # headings, `code`. Mark parts to learn one by one: {{like this}} (Ctrl M)."
-                    " " button.link.preview-toggle type="button" hidden { "Preview" }
-                }
-                button.btn.primary.wide type="submit" { (submit) span.key.submit-key hidden { "Ctrl ⏎" } }
+            div.form-foot.add-foot {
+                button.btn.primary type="submit" title="Mark parts of the back {{like this}} (Ctrl M) to make a cloze: each part is asked on its own." { (submit) }
+                span.submit-key hidden { "Ctrl + Enter" }
+                span.grow {}
+                @if let Some(n) = added_today { @if n > 0 { span.added { "Added " (n) " today" } } }
             }
         }
     }
@@ -274,6 +256,7 @@ pub(crate) fn card_new_view(
     c: &CardDraft,
     msg: Option<&str>,
     error: Option<&str>,
+    added_today: i64,
 ) -> Markup {
     layout_in(
         Nav::Add,
@@ -283,7 +266,7 @@ pub(crate) fn card_new_view(
             (add_head("card", "Add card", flash(msg)))
             (type_pick(types, None, c.deck))
             (form_error(error))
-            (card_form("/cards/new", decks, c, "Add card", true, &[]))
+            (card_form("/cards/new", decks, c, "Add card", true, &[], Some(added_today)))
         },
     )
 }
@@ -318,10 +301,18 @@ pub(crate) async fn card_new_page(
         back: "",
         front_image: &None,
         back_image: &None,
-        multi: None,
     };
-    Ok(card_new_view(&user.0, &types, &decks, &draft, msg.as_deref(), None)
-        .into_response())
+    let added = app.cards_added_today(&access).await?;
+    Ok(card_new_view(
+        &user.0,
+        &types,
+        &decks,
+        &draft,
+        msg.as_deref(),
+        None,
+        added,
+    )
+    .into_response())
 }
 
 /// A picked image can't be put back into a form; say so with the problem.
@@ -369,7 +360,6 @@ pub(crate) async fn card_create(
         let new = NewCard {
             front_image,
             back_image,
-            multi: f.multi,
             ..NewCard::new(&f.front, &f.back)
         };
         app.create_card(&access, deck, new).await?;
@@ -391,7 +381,6 @@ pub(crate) async fn card_create(
                 back: &f.back,
                 front_image: &None,
                 back_image: &None,
-                multi: f.multi,
             };
             let types = app.latest_card_types(&access).await?;
             Ok(form_again(card_new_view(
@@ -401,6 +390,7 @@ pub(crate) async fn card_create(
                 &draft,
                 None,
                 Some(&msg),
+                app.cards_added_today(&access).await?,
             )))
         }
     }
@@ -412,11 +402,18 @@ pub(crate) async fn card_create(
 pub(crate) struct CardFrom {
     pub(crate) study: Option<u8>,
     pub(crate) deck: Option<i64>,
+    /// `?edit=1`: the edit form instead of the card.
+    pub(crate) edit: Option<u8>,
 }
 
 impl CardFrom {
     pub(crate) const fn study(deck: Option<i64>) -> Self {
-        Self { study: Some(1), deck }
+        Self { study: Some(1), deck, edit: None }
+    }
+
+    /// Opened from studying, or asked for: the page is for editing.
+    const fn editing(&self) -> bool {
+        matches!(self.study, Some(1)) || matches!(self.edit, Some(1))
     }
 
     pub(crate) fn query(&self) -> String {
@@ -459,7 +456,7 @@ pub(crate) async fn card_view(
     let flags = app.card_flags(&access, &card).await?;
     // The coach box already names a duplicate; the form only adds the list
     // hint, unless the box says the same.
-    let hints: Vec<WriteHint> = coach::write_hints(&card.back, card.multi)
+    let hints: Vec<WriteHint> = coach::write_hints(&card.back, card.cloze)
         .into_iter()
         .filter(|_| !flags.iter().any(|f| f.kind == coach::Kind::Split))
         .map(|text| WriteHint { text, href: None })
@@ -468,6 +465,29 @@ pub(crate) async fn card_view(
     let decay =
         scheduler::decay_for(&app.deck_params(&access, card.deck_id).await?)?;
     let draft = edit_draft(&card, sent);
+    let editing =
+        from.editing() || error.is_some() || !matches!(sent, Sent::Nothing);
+    if !editing {
+        let deck = decks.iter().find(|d| d.id == card.deck_id);
+        let preset = match deck {
+            Some(d) => Some(app.preset(&access, d.preset_id).await?),
+            None => None,
+        };
+        return Ok(card_detail(
+            user,
+            &card,
+            &CardDetail {
+                deck,
+                preset: preset.as_ref(),
+                typed: typed.as_ref(),
+                items: &items,
+                flags: &flags,
+                history: &history,
+                decay,
+            },
+            msg,
+        ));
+    }
     Ok(layout_in(
         Nav::Decks,
         "Edit card",
@@ -476,8 +496,8 @@ pub(crate) async fn card_view(
             (flash(msg))
             @if let Some(url) = from.study_url() {
                 (parent(&url, "Back to studying"))
-            } @else if let Some(d) = decks.iter().find(|d| d.id == card.deck_id) {
-                (parent(&format!("/decks/{}", d.id), &deck_plain(&d.name)))
+            } @else {
+                (parent(&format!("/cards/{id}"), "Back to the card"))
             }
             h1 { "Edit card" }
             (form_error(error))
@@ -485,13 +505,251 @@ pub(crate) async fn card_view(
             @if let Some(t) = &typed {
                 (typed_edit_form(&decks, &card, t, sent, from))
             } @else {
-                (card_form(&format!("/cards/{id}{}", from.query()), &decks, &draft, "Save", false, &hints))
+                (card_form(&format!("/cards/{id}{}", from.query()), &decks, &draft, "Save", false, &hints, None))
             }
             (card_schedule(&card, &items, decay, &clock))
             (card_actions(&card))
             (card_log(&history, &clock))
         },
     ))
+}
+
+/// What the card page shows beside the card itself.
+struct CardDetail<'a> {
+    deck: Option<&'a Deck>,
+    preset: Option<&'a crate::service::Preset>,
+    typed: Option<&'a crate::types::TypedCard>,
+    items: &'a [crate::cloze::CardItem],
+    flags: &'a [coach::Flag],
+    history: &'a [serde_json::Value],
+    decay: f32,
+}
+
+/// The card to read: its two sides in the card's serif, what you can do
+/// with it, its history; beside it how well you remember it now, as a
+/// number and a forgetting curve. Editing is a page of its own.
+fn card_detail(
+    user: &User,
+    card: &Card,
+    d: &CardDetail<'_>,
+    msg: Option<&str>,
+) -> Markup {
+    let clock = user.clock();
+    let id = card.id;
+    let r = scheduler::retrievability(&card.sched(), d.decay, &clock);
+    let aim = d.preset.map(|p| p.desired_retention);
+    layout_in(
+        Nav::Decks,
+        &truncate(&card.front, 40),
+        Some(user),
+        html! {
+            (flash(msg))
+            p.crumb {
+                @if let Some(deck) = d.deck {
+                    a href=(format!("/decks/{}", deck.id)) { (deck_plain(&deck.name)) }
+                    " / "
+                }
+                "Card " (id)
+            }
+            (coach_box(card, d.flags))
+            div.card-detail {
+                div.detail-main {
+                    @if let Some(t) = d.typed {
+                        p.face.front { (t.ty.name) " card" }
+                    } @else {
+                        div.face.front { (face(&card.front, card.front_image.as_deref())) }
+                        hr;
+                        div.face.back { (face(&card.back, card.back_image.as_deref())) }
+                    }
+                    div.card-links {
+                        a.btn.primary href=(format!("/cards/{id}?edit=1")) { "Edit" }
+                        form.inline method="post" action=(format!("/cards/{id}/{}", if card.suspended { "unsuspend" } else { "suspend" })) {
+                            button.link type="submit" { @if card.suspended { "Unsuspend" } @else { "Suspend" } }
+                        }
+                        @if card.card_state() != CardState::New {
+                            form.inline method="post" action=(format!("/cards/{id}/forget")) {
+                                button.link type="submit" title="Make it a new card again. Its history stays." { "Forget progress" }
+                            }
+                        }
+                        form.inline method="post" action=(format!("/cards/{id}/delete")) {
+                            button.link.danger type="submit" title="Remove the card and its history" { "Delete" }
+                        }
+                    }
+                    (card_history_strip(d.history, &clock))
+                }
+                aside.detail-side {
+                    p.kicker { @if card.cloze { "Weakest part now" } @else { "Recall now" } }
+                    p.recall-now { @if let Some(r) = r { (format::percent(Some(f64::from(r)))) } @else { "New" } }
+                    @if let (Some(r), Some(last)) = (r, card.last_review) {
+                        (forgetting_curve(card, last, r, aim, d.decay, &clock))
+                    }
+                    dl.kv {
+                        @if card.suspended {
+                            dt { "State" } dd { "Suspended" }
+                        } @else if card.card_state() == CardState::New {
+                            dt { "State" } dd { "New" }
+                        } @else {
+                            dt { "Next review" } dd.num { (due_short(&clock, card.due)) }
+                        }
+                        @if let Some(s) = card.stability { dt { "Stability" } dd.num { (format!("{s:.1} d")) } }
+                        @if let Some(x) = card.difficulty { dt { "Difficulty" } dd.num { (format!("{x:.1} / 10")) } }
+                        @if let Some(t) = average_seconds(d.history) { dt { "Avg. time" } dd.num { (format!("{t:.1} s")) } }
+                        @if let (Some(p), Some(deck)) = (d.preset, d.deck) {
+                            dt { "Preset" } dd { a.go href=(format!("/presets/{}", deck.preset_id)) { (p.name) } }
+                        }
+                    }
+                    @if !d.items.is_empty() {
+                        p.kicker { "Parts" }
+                        ol.item-recall {
+                            @for i in d.items {
+                                li {
+                                    span.text { (cloze::title(&i.text)) }
+                                    span.chance.num {
+                                        @match scheduler::retrievability(&i.sched(), d.decay, &clock) {
+                                            Some(r) => (format::percent(Some(f64::from(r)))),
+                                            None => "New",
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    )
+}
+
+/// "today", "3d", "2.1mo": when a card comes back, short, as on the deck.
+fn due_short(clock: &scheduler::Clock, due: i64) -> String {
+    let days = (clock.date_of(due) - clock.today()).num_days();
+    if days <= 0 { "today".into() } else { format::days(days) }
+}
+
+/// Mean thinking time over the answers that were timed.
+fn average_seconds(history: &[serde_json::Value]) -> Option<f64> {
+    let ms: Vec<i64> = history
+        .iter()
+        .filter_map(|h| h["duration_ms"].as_i64())
+        .filter(|&m| m > 0)
+        .collect();
+    (!ms.is_empty()).then(|| {
+        num::i64_f64(ms.iter().sum::<i64>()) / num::usize_f64(ms.len()) / 1000.0
+    })
+}
+
+/// Every answer as a bar, misses short and blue, with one sentence under
+/// it; the full table folded below.
+fn card_history_strip(
+    history: &[serde_json::Value],
+    clock: &scheduler::Clock,
+) -> Markup {
+    let answers: Vec<&serde_json::Value> =
+        history.iter().filter(|h| h["rating"] != "reset").collect();
+    let missed = |h: &serde_json::Value| {
+        h["rating"] == "again"
+            || matches!((h["items_asked"].as_i64(), h["items_recalled"].as_i64()), (Some(a), Some(r)) if r < a)
+    };
+    let misses: Vec<i64> = answers
+        .iter()
+        .filter(|h| missed(h))
+        .filter_map(|h| h["timestamp"].as_i64())
+        .collect();
+    let first = answers.first().and_then(|h| h["timestamp"].as_i64());
+    let ago = |ts: i64| {
+        let days = (clock.today() - clock.date_of(ts)).num_days();
+        match days {
+            0 => "today".to_string(),
+            1 => "yesterday".to_string(),
+            2..=13 => format!("{days} days ago"),
+            14..=59 => format!("{} weeks ago", count_word(days / 7)),
+            _ => format!("{} months ago", count_word(days / 30)),
+        }
+    };
+    html! {
+        @if let Some(first) = first {
+            p.kicker.history-head { "History" }
+            div.history-bars role="img" aria-label=(format!("{} reviews: {} right, {} missed", answers.len(), answers.len() - misses.len(), misses.len())) {
+                @for h in answers.iter().rev().take(30).rev() {
+                    span.miss[missed(h)] {}
+                }
+            }
+            p.history-words {
+                (count(num::usize_i64(answers.len()), "review")) " since " (clock.date_of(first).format("%-d %b")) ". "
+                @match misses.as_slice() {
+                    [] => "No misses.",
+                    [one] => { "One miss, " (ago(*one)) "." },
+                    [.., last] => { (capitalize(&count_word(num::usize_i64(misses.len())))) " misses, the last " (ago(*last)) "." },
+                }
+            }
+            details.all-reviews {
+                summary { "Every review" }
+                (card_log(history, clock))
+            }
+        }
+    }
+}
+
+/// Small counts as words, as people say them: "three".
+pub(crate) fn count_word(n: i64) -> String {
+    const WORDS: [&str; 10] = [
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight",
+        "nine",
+    ];
+    usize::try_from(n)
+        .ok()
+        .and_then(|i| WORDS.get(i))
+        .map_or_else(|| n.to_string(), |w| (*w).to_string())
+}
+
+/// Recall falling from 100% at the last review, through now, and on, against
+/// the preset's aim: 90% sits 14px under the top, 10% a step.
+fn forgetting_curve(
+    card: &Card,
+    last: i64,
+    r_now: f32,
+    aim: Option<f64>,
+    decay: f32,
+    clock: &scheduler::Clock,
+) -> Markup {
+    const W: f64 = 216.0;
+    const H: f64 = 96.0;
+    const BASE: f64 = 80.0;
+    let Some(memory) = card.sched().memory() else {
+        return html! {};
+    };
+    let now_days = num::i64_f64((clock.now - last).max(0)) / 86_400.0;
+    // Now sits at about 70% of the width, the curve runs on past it.
+    let span = (now_days / 0.7).max(1.0);
+    let x = |t: f64| t / span * W;
+    let y = |r: f64| (1.0 - r).mul_add(140.0, 6.0).min(BASE);
+    let points: Vec<String> = (0..=48)
+        .map(|i| {
+            let t = span * f64::from(i) / 48.0;
+            let r = f64::from(fsrs::current_retrievability(
+                memory,
+                num::f64_f32(t),
+                decay,
+            ));
+            format!("{:.1},{:.1}", x(t), y(r))
+        })
+        .collect();
+    let (nx, ny) = (x(now_days), y(f64::from(r_now)));
+    html! {
+        svg.curve viewBox=(format!("0 0 {W} {H}")) width=(W) height=(H) role="img" aria-label=(format!("Forgetting curve: recall fell from 100% at the last review to {} now{}.", format::percent(Some(f64::from(r_now))), aim.map_or_else(String::new, |a| format!(", against the {} aim", format::percent(Some(a)))))) {
+            @if let Some(a) = aim {
+                line.aim x1="0" x2=(W) y1=(format!("{:.1}", y(a))) y2=(format!("{:.1}", y(a))) {}
+                // Over the line, or under it when the curve ends above it.
+                @let r_end = f64::from(fsrs::current_retrievability(memory, num::f64_f32(span), decay));
+                text.axis x=(W) y=(format!("{:.1}", if r_end > a { y(a) + 12.0 } else { y(a) - 6.0 })) text-anchor="end" { "aim " (format::percent(Some(a))) }
+            }
+            polyline.line points=(points.join(" ")) {}
+            line.base x1="0" x2=(W) y1=(BASE) y2=(BASE) {}
+            circle.dot cx=(format!("{nx:.1}")) cy=(format!("{ny:.1}")) r="3.5" {}
+            text.axis x="0" y=(H - 2.0) { "last review" }
+            text.axis.strong x=(format!("{:.1}", nx.clamp(14.0, W - 14.0))) y=(H - 2.0) text-anchor="middle" { "now" }
+        }
+    }
 }
 
 /// The plain edit form's content: the card, or what was sent.
@@ -513,7 +771,6 @@ fn edit_draft<'a>(card: &'a Card, sent: Sent<'a>) -> CardDraft<'a> {
             } else {
                 &card.back_image
             },
-            multi: f.multi,
         },
         Sent::Nothing | Sent::Typed(_) => CardDraft {
             id: Some(card.id),
@@ -523,7 +780,6 @@ fn edit_draft<'a>(card: &'a Card, sent: Sent<'a>) -> CardDraft<'a> {
             back: &card.back,
             front_image: &card.front_image,
             back_image: &card.back_image,
-            multi: card.multi,
         },
     }
 }
@@ -556,7 +812,7 @@ fn typed_edit_form(
 
 fn card_schedule(
     card: &Card,
-    items: &[crate::multi::CardItem],
+    items: &[crate::cloze::CardItem],
     decay: f32,
     clock: &scheduler::Clock,
 ) -> Markup {
@@ -568,14 +824,14 @@ fn card_schedule(
             @if card.card_state() != CardState::New {
                 dt { "Due" } dd { (capitalize(&format::when(clock, card.due))) }
             }
-            @if let Some(r) = r { dt { @if card.multi.is_some() { "Weakest item now" } @else { "Recall chance now" } } dd { (format::percent(Some(f64::from(r)))) } }
+            @if let Some(r) = r { dt { @if card.cloze { "Weakest part now" } @else { "Recall chance now" } } dd { (format::percent(Some(f64::from(r)))) } }
         }
         @if !items.is_empty() {
-            h2 { "Items" }
+            h2 { "Parts" }
             ol.item-recall {
                 @for i in items {
                     li {
-                        span.text { (multi::title(&i.text)) }
+                        span.text { (cloze::title(&i.text)) }
                         span.chance {
                             @match scheduler::retrievability(&i.sched(), decay, clock) {
                                 Some(r) => (format::percent(Some(f64::from(r)))),
@@ -684,7 +940,6 @@ pub(crate) async fn card_update(
                 back: Some(f.back.clone()),
                 front_image,
                 back_image,
-                multi: Patch::Set(f.multi),
             },
         )
         .await?;
@@ -747,13 +1002,10 @@ pub(crate) async fn card_action(
                     return Ok(redirect_msg(format!("/decks/{}", card.deck_id), "Card deleted."));
                 }
                 "learn-items" => {
-                    app.update_card(
-                        &access,
-                        id,
-                        CardInput { multi: Patch::Set(Some(Split::List)), ..Default::default() },
-                    )
-                    .await?;
-                    "Now learned item by item: you mark what you remembered, and each item keeps its own schedule."
+                    let card = app.card(&access, id).await?;
+                    let back = cloze::as_cloze(&card.back, Split::List)?;
+                    app.update_card(&access, id, CardInput { back: Some(back), ..Default::default() }).await?;
+                    "Now a cloze: each list item is marked, you mark what you remembered, and each keeps its own schedule."
                 }
                 keep if keep.starts_with("keep-") => {
                     let kind =
@@ -770,19 +1022,15 @@ pub(crate) async fn card_action(
 }
 
 /// The card being written as it will look when studied.
-pub(crate) fn card_preview(
-    front: &str,
-    back: &str,
-    how: Option<Split>,
-) -> Markup {
-    let pieces = how.and_then(|h| multi::split(back, h));
+pub(crate) fn card_preview(front: &str, back: &str) -> Markup {
+    let cloze = cloze::split(back, Split::Marked).is_some();
     html! {
         section.face.front { (face(front, None)) }
         hr.divider;
-        @match &pieces {
-            Some(_) if how == Some(Split::Marked) => section.face.back.list { (marked_back(back, &[], false)) },
-            Some(p) => section.face.back.list { (multi_back(p, &[], false)) },
-            None => section.face.back { (face(back, None)) },
+        @if cloze {
+            section.face.back.list { (marked_back(back, &[], false)) }
+        } @else {
+            section.face.back { (face(back, None)) }
         }
     }
 }
@@ -795,27 +1043,21 @@ pub(crate) struct PreviewForm {
     pub(crate) front: String,
     #[serde(default)]
     pub(crate) back: String,
-    #[serde(default)]
-    pub(crate) multi: String,
 }
 
 /// For the card form while you write: how the card will look, and which
-/// ways the back can be learned item by item.
+/// coach's hints.
 pub(crate) async fn card_preview_json(
     State(app): State<AppState>,
     user: WebUser,
     Form(f): Form<PreviewForm>,
 ) -> WebResult {
-    let splits: Vec<&str> =
-        multi::splits(&f.back).into_iter().map(Split::as_str).collect();
-    let how = Split::parse(&f.multi);
-    let html = card_preview(&f.front, &f.back, how).into_string();
+    let html = card_preview(&f.front, &f.back).into_string();
     let hints =
-        write_hints(&app, &user.access(), &f.front, &f.back, how, f.card)
-            .await?;
+        write_hints(&app, &user.access(), &f.front, &f.back, f.card).await?;
     Ok((
         [(header::CONTENT_TYPE, "application/json")],
-        serde_json::json!({ "splits": splits, "html": html, "hints": hint_lines(&hints).into_string() }).to_string(),
+        serde_json::json!({ "html": html, "hints": hint_lines(&hints).into_string() }).to_string(),
     )
         .into_response())
 }
