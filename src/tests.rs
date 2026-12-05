@@ -23,6 +23,7 @@ mod card_types;
 mod concurrency;
 mod first_look;
 mod merge;
+mod stats;
 mod upgrade;
 
 async fn app() -> Arc<App> {

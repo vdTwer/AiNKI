@@ -669,6 +669,7 @@
     & .row.low .fill { background: var(--ink); }
     & .track.thick .fill { background: var(--ink); }
     & .row.grey .track.thick .fill { background: var(--faint); }
+    & a.row.grey { color: var(--muted); }
     & .note { margin-top: 6px; font-size: 13px; color: var(--muted); }
     & .stack { display: flex; gap: 2px; height: 10px; margin-top: 20px; & span { background: var(--ink); } & .learning { background: var(--accent); } & .new { background: var(--faint); } & .paused { background: var(--line); } }
     & .legend { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 12px; font-size: 13px; & .num { font-family: var(--mono); } & .learning .num { color: var(--accent); } & .l { color: var(--muted); } }
