@@ -390,7 +390,7 @@ fn cards_chart(d: &StatsPage) -> Markup {
     let s = &d.s;
     let total = s.total.max(1);
     let parts = [
-        ("known", s.review, "known well"),
+        ("known", s.review, "learned"),
         ("learning", s.learning, "learning"),
         ("new", s.new, "new"),
         ("paused", s.suspended, "paused"),
@@ -400,7 +400,7 @@ fn cards_chart(d: &StatsPage) -> Markup {
             section.chart {
                 div.chart-head { h2 { "Your " (count(s.total, "card")) } }
                 div.stack role="img" aria-label=(parts.iter().map(|(_, n, l)| format!("{n} {l}")).collect::<Vec<_>>().join(", ")) {
-                    @for (k, n, l) in parts { @if n > 0 { span class=(k) data-tip=(format!("{} {l}", format::number(n))) style=(format!("width: {}%", n * 100 / total)) {} } }
+                    @for (k, n, l) in parts { @if n > 0 { span class=(k) data-tip=(format!("{} {l}", format::number(n))) style=(format!("width: {:.2}%", num::i64_f64(n) * 100.0 / num::i64_f64(total))) {} } }
                 }
                 div.legend {
                     @for (k, n, l) in parts { span class=(k) { span.num { (format::number(n)) } br; span.l { (l) } } }
