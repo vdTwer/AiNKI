@@ -101,6 +101,14 @@ export class Seed {
     return id;
   }
 
+  /**
+   * Give a deck's new cards their first look (front and answer with "Got
+   * it") as if yesterday, so studying starts with the front alone.
+   */
+  looked(deckId: number) {
+    sql('UPDATE cards SET first_look_at = unixepoch() - 86400, due = 0 WHERE deck_id = ? AND state = 0', deckId);
+  }
+
   async cards(deckId: number, pairs: [string, string][]): Promise<number[]> {
     const ids = [];
     for (const [f, b] of pairs) ids.push(await this.card(deckId, f, b));

@@ -989,6 +989,31 @@ impl App {
     }
 
     /// The rows the coach reads: answers from `since` on, cards due by `now`.
+    /// When each deck was last reviewed, however long ago; decks never
+    /// reviewed are left out.
+    ///
+    /// # Errors
+    ///
+    /// `Internal` if the database fails.
+    pub(crate) async fn last_reviews(
+        &self,
+        access: &Access,
+    ) -> Result<Vec<(i64, i64)>> {
+        // Per deck from the newest end of the (deck_id, reviewed_at) index:
+        // a few rows each, where grouping the whole log read every answer.
+        Ok(sqlx::query_as(
+            "SELECT id, at FROM (
+                 SELECT d.id, (SELECT r.reviewed_at FROM review_log r
+                     WHERE r.deck_id = d.id AND r.user_id = d.user_id AND r.rating > 0 AND r.source != 'import'
+                     ORDER BY r.reviewed_at DESC LIMIT 1) AS at
+                 FROM decks d WHERE d.user_id = ?)
+             WHERE at IS NOT NULL",
+        )
+        .bind(access.user_id())
+        .fetch_all(&self.db)
+        .await?)
+    }
+
     async fn coach_rows(
         &self,
         access: &Access,
@@ -997,13 +1022,7 @@ impl App {
     ) -> Result<Rows> {
         // Six weeks of answers: recall now and before, pace, sessions.
         let answers = self.answers_since(access, since);
-        // The last review of each deck, however long ago.
-        let last = sqlx::query_as::<_, (i64, i64)>(
-            "SELECT deck_id, MAX(reviewed_at) FROM review_log
-             WHERE user_id = ? AND rating > 0 AND source != 'import' GROUP BY deck_id",
-        )
-        .bind(access.user_id())
-        .fetch_all(&self.db);
+        let last = self.last_reviews(access);
         // Review cards due today, before the limits hold some back.
         let uncapped = sqlx::query_as::<_, (i64, i64)>(
             "SELECT deck_id, COUNT(*) FROM cards WHERE user_id = ? AND suspended = 0 AND state = 2 AND due <= ?
@@ -1013,9 +1032,7 @@ impl App {
         .bind(now)
         .fetch_all(&self.db);
         let (answers, last, uncapped) =
-            tokio::try_join!(answers, async { Ok(last.await?) }, async {
-                Ok(uncapped.await?)
-            })?;
+            tokio::try_join!(answers, last, async { Ok(uncapped.await?) })?;
         Ok(Rows { answers, last, uncapped: uncapped.into_iter().collect() })
     }
 }

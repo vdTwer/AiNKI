@@ -30,12 +30,11 @@ use crate::{
     App, AppState,
     advice::{self, Advice},
     auth::{Access, User},
+    cloze::{self, Piece, Split},
     coach,
     error::AppError,
     format::{self, count},
-    fuzzy, import, insight, invites, markdown, mcp, media,
-    multi::{self, Piece, Split},
-    now, num, oauth,
+    fuzzy, import, insight, invites, markdown, mcp, media, now, num, oauth,
     outlook::Outlook,
     presets,
     scheduler::{self, CardState, Rating},
@@ -678,7 +677,7 @@ fn key_sheet() -> Markup {
         (
             "Studying",
             &[
-                ("Space", "Show the answer, then Good, or Done on a multicard"),
+                ("Space", "Show the answer, then Good, or Done on a cloze"),
                 ("Enter", "Show the answer, then Again"),
                 ("1", "Again"),
                 ("3", "Good"),
@@ -686,6 +685,7 @@ fn key_sheet() -> Markup {
                 ("2  4", "Hard and Easy, when shown"),
                 ("+", "Ten more seconds on a timed card"),
                 ("P", "Pause: the card waits, and the clock with it"),
+                ("N", "Scratchpad: notes for this card, never saved"),
             ],
         ),
         (
@@ -696,7 +696,13 @@ fn key_sheet() -> Markup {
                 ("Enter", "Check a typed answer"),
             ],
         ),
-        ("Multicards", &[("1 – 9", "Mark an item as remembered")]),
+        (
+            "Clozes",
+            &[
+                ("H", "Show how many parts are asked"),
+                ("1 – 9", "Mark a part as remembered"),
+            ],
+        ),
         (
             "Anywhere",
             &[

@@ -377,13 +377,21 @@ async fn a_v1_database_upgrades_without_losing_anything() {
             .await
             .unwrap();
 
+    let items_before: Vec<(i64, f64, i64)> = sqlx::query_as(
+        "SELECT id, stability, reps FROM card_items WHERE card_id = ? ORDER BY position",
+    )
+    .bind(v1.list_card)
+    .fetch_all(&db)
+    .await
+    .unwrap();
+
     // What production does on the first v2 start.
-    all_migrations().run(&db).await.unwrap();
+    crate::migrate(&db).await.unwrap();
     let app = Arc::new(App::new(db.clone(), config()));
-    app.resplit_multicards().await.unwrap();
+    app.resync_clozes().await.unwrap();
     // A second start changes nothing.
-    all_migrations().run(&db).await.unwrap();
-    app.resplit_multicards().await.unwrap();
+    crate::migrate(&db).await.unwrap();
+    app.resync_clozes().await.unwrap();
 
     let after = [
         count("SELECT COUNT(*) FROM cards").await,
@@ -454,6 +462,18 @@ async fn a_v1_database_upgrades_without_losing_anything() {
     let next = app.next_card(&a, None).await.unwrap().unwrap();
     assert_eq!(next.remaining, 3);
     let list = app.card(&a, v1.list_card).await.unwrap();
+    // The list card became a cloze: its items are marked where they stood,
+    // and they are the same items, with the same memory.
+    assert!(list.cloze);
+    assert_eq!(list.back, "- {{clergy}}\n- {{nobility}}\n- {{commoners}}");
+    let items_after: Vec<(i64, f64, i64)> = sqlx::query_as(
+        "SELECT id, stability, reps FROM card_items WHERE card_id = ? ORDER BY position",
+    )
+    .bind(v1.list_card)
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!(items_before, items_after);
     let items = app.card_items(&list).await.unwrap();
     assert_eq!(
         items.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(),
@@ -498,8 +518,210 @@ async fn a_v1_database_upgrades_without_losing_anything() {
 #[tokio::test]
 async fn an_empty_v1_database_upgrades_and_opens_signup() {
     let db = v1_database().await;
-    all_migrations().run(&db).await.unwrap();
+    crate::migrate(&db).await.unwrap();
     let app = Arc::new(App::new(db, config()));
-    app.resplit_multicards().await.unwrap();
+    app.resync_clozes().await.unwrap();
     assert!(app.signup_open().await, "the first account can always sign up");
+}
+
+/// A database just before clozes, with a multicard of every split and a
+/// plain card that marks parts: each item with its own memory and review.
+#[tokio::test]
+async fn every_multicard_becomes_a_cloze_and_keeps_its_items() {
+    let opts = SqliteConnectOptions::from_str("sqlite::memory:")
+        .unwrap()
+        .foreign_keys(true);
+    let db = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(opts)
+        .await
+        .unwrap();
+    let all = all_migrations();
+    let before = Migrator {
+        migrations: Cow::Owned(
+            all.migrations
+                .iter()
+                .filter(|m| m.version <= crate::cloze::BEFORE_CLOZES)
+                .cloned()
+                .collect(),
+        ),
+        ..all_migrations()
+    };
+    before.run(&db).await.unwrap();
+    let user: i64 = sqlx::query_scalar(
+        "INSERT INTO users (username, discriminator, password_hash, timezone, created_at)
+         VALUES ('kolja', 1, 'x', 'UTC', 0) RETURNING id",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let preset: i64 = sqlx::query_scalar(
+        "INSERT INTO presets (user_id, name, desired_retention, new_per_day, reviews_per_day,
+            learning_steps, relearning_steps, max_interval, created_at)
+         VALUES (?, 'Standard', 0.9, 20, 200, '1m 10m', '10m', 36500, 0) RETURNING id",
+    )
+    .bind(user)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let deck: i64 = sqlx::query_scalar(
+        "INSERT INTO decks (user_id, name, preset_id, created_at) VALUES (?, 'Lit', ?, 0) RETURNING id",
+    )
+    .bind(user)
+    .bind(preset)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    // (front, back, multi, its items as they were stored)
+    let cards: [(&str, &str, Option<&str>, &[&str]); 6] = [
+        (
+            "Simple future?",
+            "Express\n- activities, \n- decisions, or \n- predictions.\n\n⚠️ Remark: *will* is spontaneous.",
+            Some("list"),
+            &["activities,", "decisions, or", "predictions."],
+        ),
+        (
+            "Two kinds?",
+            "Intro\n\n## One\n\nfirst\n\n## Two\nsecond",
+            Some("sections"),
+            &["## One\n\nfirst", "## Two\nsecond"],
+        ),
+        (
+            "Halves?",
+            "first\n\n---\n\nsecond",
+            Some("parts"),
+            &["first", "second"],
+        ),
+        (
+            "Both?",
+            "Both {{good}} and {{bad}}.",
+            Some("marked"),
+            &["good", "bad"],
+        ),
+        ("Capital?", "It is {{Paris}}.", None, &[]),
+        ("Plain?", "just text", None, &[]),
+    ];
+    let mut ids = Vec::new();
+    for (front, back, multi, items) in cards {
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO cards (user_id, deck_id, front, back, multi, state, stability, difficulty,
+                due, last_review, reps, created_at, updated_at, position)
+             VALUES (?, ?, ?, ?, ?, 2, 7.0, 5.0, 1000, 500, 3, 0, 0, 0) RETURNING id",
+        )
+        .bind(user)
+        .bind(deck)
+        .bind(front)
+        .bind(back)
+        .bind(multi)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        for (pos, text) in items.iter().enumerate() {
+            let item: i64 = sqlx::query_scalar(
+                "INSERT INTO card_items (card_id, position, text, state, stability, difficulty, due,
+                    last_review, reps)
+                 VALUES (?, ?, ?, 2, ?, 5.0, 1000, 500, 3) RETURNING id",
+            )
+            .bind(id)
+            .bind(crate::num::usize_i64(pos))
+            .bind(text)
+            .bind(7.0 + crate::num::usize_f64(pos))
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            let log: i64 = sqlx::query_scalar(
+                "INSERT INTO review_log (user_id, card_id, deck_id, rating, reviewed_at, state_before,
+                    elapsed_days, scheduled_secs, source, items_asked, items_recalled)
+                 VALUES (?, ?, ?, 3, 500, 0, 0, 500, 'web', 1, 1) RETURNING id",
+            )
+            .bind(user)
+            .bind(id)
+            .bind(deck)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO item_review_log (review_log_id, item_id, rating, state_before, reviewed_at)
+                 VALUES (?, ?, 3, 0, 500)",
+            )
+            .bind(log)
+            .bind(item)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+        ids.push(id);
+    }
+    let items_of = |id: i64| {
+        let db = db.clone();
+        async move {
+            sqlx::query_as::<_, (i64, String, f64, i64)>(
+                "SELECT id, text, stability, reps FROM card_items WHERE card_id = ? ORDER BY position",
+            )
+            .bind(id)
+            .fetch_all(&db)
+            .await
+            .unwrap()
+        }
+    };
+    let mut before_items = Vec::new();
+    for &id in &ids {
+        before_items.push(items_of(id).await);
+    }
+    let logs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM item_review_log")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+
+    crate::migrate(&db).await.unwrap();
+    let app = Arc::new(App::new(db.clone(), config()));
+    app.resync_clozes().await.unwrap();
+    // A second start changes nothing.
+    crate::migrate(&db).await.unwrap();
+    app.resync_clozes().await.unwrap();
+
+    let backs: Vec<(String, bool)> =
+        sqlx::query_as("SELECT back, cloze FROM cards ORDER BY id")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    assert_eq!(
+        backs,
+        [
+            (
+                "Express\n- {{activities,}} \n- {{decisions, or}} \n- {{predictions.}}\n\n⚠️ Remark: *will* is spontaneous.".into(),
+                true
+            ),
+            (
+                "Intro\n\n{{## One\n\nfirst}}\n\n{{## Two\nsecond}}".into(),
+                true
+            ),
+            ("{{first}}\n\n---\n\n{{second}}".into(), true),
+            ("Both {{good}} and {{bad}}.".into(), true),
+            ("It is {{Paris}}.".into(), true),
+            ("just text".into(), false),
+        ]
+    );
+    // Every multicard keeps its items: same rows, same memory.
+    for (n, &id) in ids.iter().enumerate().take(4) {
+        let after = items_of(id).await;
+        let strip = |v: &[(i64, String, f64, i64)]| {
+            v.iter().map(|i| (i.0, i.2, i.3)).collect::<Vec<_>>()
+        };
+        assert_eq!(strip(&after), strip(&before_items[n]), "card {n}");
+    }
+    // The plain card that marked a part starts it from its own memory.
+    let paris = items_of(ids[4]).await;
+    assert_eq!(paris.len(), 1);
+    assert_eq!(
+        (paris[0].1.as_str(), paris[0].2, paris[0].3),
+        ("Paris", 7.0, 3)
+    );
+    assert_eq!(items_of(ids[5]).await.len(), 0, "a plain card has no parts");
+    let logs_after: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM item_review_log")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(logs, logs_after, "item history survives");
 }

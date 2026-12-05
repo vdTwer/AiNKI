@@ -145,9 +145,9 @@ test('Markdown preview matches what is studied', async ({ page, seed }) => {
   await page.locator('.preview-toggle').click();
   await page.getByRole('button', { name: /add card/i }).click();
 
+  // A new card's first look shows the answer right away.
   await page.goto(`/study?deck=${deck}`);
   await expect(page.locator('main .face.front strong')).toHaveText('bold');
-  await page.locator('main .study .reveal a.show').click();
   await expect(page.locator('main .face.back em')).toHaveText('Italic');
   expect(await page.evaluate(() => (window as unknown as { hacked?: number }).hacked)).toBeUndefined();
 });

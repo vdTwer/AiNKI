@@ -15,8 +15,8 @@ use sqlx::types::Json;
 use crate::{
     App,
     auth::Access,
+    cloze::{self, Split},
     error::{AppError, Result},
-    multi::{self, Split},
     now, num,
     scheduler::CardState,
     service::{CARD_JSON, Card, id_list},
@@ -91,7 +91,7 @@ pub struct Flag {
     pub kind: Kind,
     /// What was noticed, in a sentence.
     pub reason: String,
-    /// For a leech on a multicard: the item (from 0) that keeps slipping.
+    /// For a leech on a cloze: the part (from 0) that keeps slipping.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub item: Option<usize>,
     /// For a duplicate: the other card.
@@ -153,7 +153,7 @@ fn near_duplicate(a: &str, b: &str) -> bool {
 
 /// How many list items the back has (0 when it has no list of two or more).
 pub fn list_items(back: &str) -> usize {
-    multi::items(back, Split::List).map_or(0, |i| i.len())
+    cloze::items(back, Split::List).map_or(0, |i| i.len())
 }
 
 fn is_leech(lapses: i64, stability: Option<f64>, state: CardState) -> bool {
@@ -171,9 +171,9 @@ fn back_again(kind: Kind, dismissed_at: Option<i64>, lapses: i64) -> bool {
     }
 }
 
-/// The leech flag of a plain card, or of a multicard's weakest item.
-fn leech_flag(card: &Card, items: &[multi::CardItem]) -> Option<Flag> {
-    if card.multi.is_some() {
+/// The leech flag of a plain card, or of a cloze's weakest part.
+fn leech_flag(card: &Card, items: &[cloze::CardItem]) -> Option<Flag> {
+    if card.cloze {
         let (n, item) = items
             .iter()
             .enumerate()
@@ -182,9 +182,9 @@ fn leech_flag(card: &Card, items: &[multi::CardItem]) -> Option<Flag> {
         return Some(Flag {
             kind: Kind::Leech,
             reason: format!(
-                "Item {} (\"{}\") was forgotten {} times and still doesn't stay.",
+                "Part {} (\"{}\") was forgotten {} times and still doesn't stay.",
                 n + 1,
-                short(multi::title(&item.text), 40),
+                short(cloze::title(&item.text), 40),
                 item.lapses
             ),
             item: Some(n),
@@ -204,7 +204,7 @@ fn leech_flag(card: &Card, items: &[multi::CardItem]) -> Option<Flag> {
 
 fn split_flag(card: &Card, avg_secs: Option<f64>) -> Option<Flag> {
     let lapses = card.lapses;
-    let items = if card.multi.is_none() { list_items(&card.back) } else { 0 };
+    let items = if card.cloze { 0 } else { list_items(&card.back) };
     let reason = if items >= 2 && lapses >= SPLIT_LAPSES {
         format!(
             "The back lists {items} things and the card was forgotten {lapses} times. Each thing on its own is easier to remember."
@@ -222,12 +222,12 @@ fn split_flag(card: &Card, avg_secs: Option<f64>) -> Option<Flag> {
 }
 
 /// Hints while writing a card, before it has any history.
-pub fn write_hints(back: &str, multi: Option<Split>) -> Vec<String> {
+pub fn write_hints(back: &str, cloze: bool) -> Vec<String> {
     let mut hints = Vec::new();
     let n = list_items(back);
-    if multi.is_none() && n >= MULTI_HINT_ITEMS {
+    if !cloze && n >= MULTI_HINT_ITEMS {
         hints.push(format!(
-            "The back lists {n} things. Learn them item by item, and AiNKI tracks each one; or make a card for each."
+            "The back lists {n} things. Mark them {{{{like this}}}} to learn each one on its own; or make a card for each."
         ));
     }
     hints
@@ -518,10 +518,10 @@ impl App {
         in_scope: &(impl Fn(i64) -> bool + Sync),
     ) -> Result<(Vec<Card>, HashMap<i64, f64>)> {
         let light: String = sqlx::query_scalar(
-            "SELECT COALESCE(json_group_array(json_array(id, deck_id, lapses, multi IS NOT NULL,
-                CASE WHEN lapses >= ? AND multi IS NULL THEN back END)), '[]')
+            "SELECT COALESCE(json_group_array(json_array(id, deck_id, lapses, cloze,
+                CASE WHEN lapses >= ? AND cloze = 0 THEN back END)), '[]')
              FROM cards WHERE user_id = ? AND suspended = 0
-             AND (lapses >= ? OR (multi IS NOT NULL AND EXISTS
+             AND (lapses >= ? OR (cloze = 1 AND EXISTS
                  (SELECT 1 FROM card_items i WHERE i.card_id = cards.id AND i.lapses >= ?)))",
         )
         .bind(SPLIT_LAPSES)
@@ -540,9 +540,9 @@ impl App {
         let secs = self.answer_seconds(&ids).await?;
         let maybe: Vec<i64> = light
             .iter()
-            .filter(|(id, _, lapses, multi, back)| {
+            .filter(|(id, _, lapses, cloze, back)| {
                 *lapses >= LEECH_LAPSES
-                    || *multi == 1
+                    || *cloze == 1
                     || back.as_deref().is_some_and(|b| list_items(b) >= 2)
                     || secs.get(id).is_some_and(|s| *s >= SLOW_SECS)
             })
@@ -575,7 +575,7 @@ impl App {
         access.require_write()?;
         let card = self.card(access, card_id).await?;
         let items = self.card_items(&card).await?;
-        let lapses = if card.multi.is_some() {
+        let lapses = if card.cloze {
             items.iter().map(|i| i.lapses).max().unwrap_or(0)
         } else {
             card.lapses
@@ -652,7 +652,7 @@ fn duplicate_flag(other: i64) -> Flag {
 }
 
 /// The lapse count a flag is judged by: the flagged item's, or the card's.
-fn lapses_for(card: &Card, items: &[multi::CardItem], flag: &Flag) -> i64 {
+fn lapses_for(card: &Card, items: &[cloze::CardItem], flag: &Flag) -> i64 {
     match flag.item.and_then(|n| items.get(n)) {
         Some(i) => i.lapses,
         None => card.lapses,
@@ -726,11 +726,8 @@ mod tests {
 
     #[test]
     fn hints_for_long_lists() {
-        assert_eq!(write_hints("- a\n- b", None), [] as [String; 0]);
-        assert_eq!(write_hints("- a\n- b\n- c", None).len(), 1);
-        assert_eq!(
-            write_hints("- a\n- b\n- c", Some(Split::List)),
-            [] as [String; 0]
-        );
+        assert_eq!(write_hints("- a\n- b", false), [] as [String; 0]);
+        assert_eq!(write_hints("- a\n- b\n- c", false).len(), 1);
+        assert_eq!(write_hints("- a\n- b\n- c", true), [] as [String; 0]);
     }
 }

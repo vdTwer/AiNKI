@@ -304,7 +304,7 @@
   dl.kv { display: grid; grid-template-columns: auto 1fr; gap: .3rem 1rem; & dt { color: var(--muted); } }
 
   /* Sheets over the page: the key list (a popover) and the quick find. */
-  .key-sheet, ainki-find dialog {
+  .key-sheet, ainki-find dialog, .scratch-sheet {
     width: min(36rem, calc(100% - 2rem));
     max-height: 80vh;
     margin: 12vh auto auto;
@@ -317,6 +317,13 @@
     &::backdrop { background: rgb(0 0 0 / .25); }
   }
   .key-sheet { & h2 { margin: 0; } & h3 { margin-top: 1rem; font-size: 1rem; } & .kv { grid-template-columns: 6rem 1fr; } }
+  /* The scratchpad sits low and leaves the card in plain view. */
+  .scratch-sheet {
+    margin: auto auto 6vh;
+    padding: .75rem;
+    &::backdrop { background: none; }
+    & textarea { display: block; width: 100%; min-height: 6rem; border: 0; padding: .25rem; font-size: 1rem; &:focus { outline: none; } }
+  }
   .keys-hint { margin-top: 2.5rem; font-size: .75rem; color: var(--faint); & button { color: inherit; } }
   @media (hover: none) { .keys-hint { display: none; } }
 }
@@ -504,7 +511,8 @@
   .sorry { padding-top: 12vh; & .kicker { font-size: .75rem; } & h1 { margin-top: .5rem; } }
   .timeout-note { color: var(--muted); }
 
-  /* Multicards: tick what you remembered. */
+  /* A cloze's parts as rows (a back that no longer marks them): tick
+     what you remembered. */
   ol.list-items {
     list-style: none;
     padding: 0;
@@ -516,10 +524,10 @@
     & label.item:has(input:checked) .text { text-decoration: line-through; }
   }
 
-  /* Marked multicards: the back as written, each marked part a word to
+  /* Clozes: the back as written, each marked part a word to
      tap when you remembered it. */
   .marked {
-    line-height: 1.75;
+    line-height: 1.5;
     & :is(p, ul, ol) { margin: 0 0 .9rem; &:last-child { margin-bottom: 0; } }
     & li + li { margin-top: .45rem; }
     & .seg { padding: .08em .3em; border-radius: 4px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
@@ -541,6 +549,9 @@
       &:has(input:focus-visible) { outline: 2px solid var(--accent); }
       &:has(input:checked) { background: var(--accent); color: #fff; outline-color: transparent; }
     }
+    /* A part of whole paragraphs or a section: a box of its own. */
+    & .seg.block { display: block; padding: .4em .7em; margin: 0 0 .9rem; &:last-child { margin-bottom: 0; } }
+    & .seg.known.block { padding: 0; }
     /* A part to recall again: a gap, always as wide, so its width gives
        nothing away. */
     & .seg.gap {
@@ -553,6 +564,29 @@
       background: color-mix(in oklab, var(--faint) 18%, var(--bg));
     }
   }
+  /* A cloze's hint: closed, one faint word under the question; open, a
+     short gap per part (as the skeleton draws them) and the count. */
+  details.hint {
+    margin-top: 1.25rem;
+    font-size: .8125rem;
+    color: var(--faint);
+    & summary {
+      display: inline-flex;
+      align-items: center;
+      min-height: 2rem;
+      color: inherit;
+      list-style: none;
+      cursor: pointer;
+      &::-webkit-details-marker { display: none; }
+      &:hover { color: var(--ink); }
+      &:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+    }
+    &[open] summary { display: none; }
+    & .hint-text { display: flex; align-items: center; gap: .6rem; min-height: 2rem; margin: 0; color: var(--muted); }
+    & .hint-gaps { display: inline-flex; gap: .3rem; }
+    & .hint-gaps i { width: 1.5rem; height: .5rem; border-radius: .25rem; background: color-mix(in oklab, var(--faint) 30%, var(--bg)); }
+  }
+  .study.revealed details.hint { display: none; }
   .skeleton { margin-top: 1.5rem; font-size: 1.25rem; color: color-mix(in oklab, var(--ink) 86%, var(--bg)); }
   .study.revealed .skeleton { display: none; }
 
@@ -1010,7 +1044,7 @@
 }
 
 @layer pages {
-  /* The multicard hint sits small under the back, as drawn. */
+  /* The cloze instructions sit small under the back, as drawn. */
   .study .face.back p.list-how { margin-top: 16px; font: 400 13px/1.5 var(--sans); color: var(--faint); }
 }
 

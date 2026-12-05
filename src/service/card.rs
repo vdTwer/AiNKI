@@ -33,13 +33,17 @@ pub struct Card {
     pub created_by: String,
     pub created_at: i64,
     pub updated_at: i64,
-    /// How a multicard's back is split into items; `None` for a plain card.
-    /// See `multi`.
-    pub multi: Option<Split>,
+    /// Its back marks parts to recall, `{{like this}}`, each with its own
+    /// memory (see `cloze`). Kept by the server, never set directly.
+    #[serde(deserialize_with = "stored_bool")]
+    pub cloze: bool,
     /// The brought card type it was written with, see `types`; `None` for
     /// the built-in kinds.
     #[serde(default)]
     pub type_id: Option<i64>,
+    /// When the card was first shown with its answer, while still new.
+    /// See `App::look_card`.
+    pub first_look_at: Option<i64>,
 }
 
 /// Every column of a card as one JSON object, for reading many cards in one
@@ -50,7 +54,8 @@ pub(crate) const CARD_JSON: &str = "json_object('id', id, 'user_id', user_id, 'd
     'back', back, 'front_image', front_image, 'back_image', back_image, 'state', state, 'step', step,
     'stability', stability, 'difficulty', difficulty, 'due', due, 'last_review', last_review, 'reps', reps,
     'lapses', lapses, 'suspended', suspended, 'position', position, 'created_by', created_by,
-    'created_at', created_at, 'updated_at', updated_at, 'multi', multi, 'type_id', type_id)";
+    'created_at', created_at, 'updated_at', updated_at, 'cloze', cloze, 'type_id', type_id,
+    'first_look_at', first_look_at)";
 
 /// A card state as stored, a number (the API writes it as a word).
 fn stored_state<'de, D: serde::Deserializer<'de>>(
@@ -91,6 +96,11 @@ impl Card {
         self.state
     }
 
+    /// A new card never shown yet: it comes with its answer and "Got it".
+    pub fn first_look(&self) -> bool {
+        self.state == CardState::New && self.first_look_at.is_none()
+    }
+
     /// JSON shape used by the MCP API.
     pub fn to_json(&self, clock: &Clock, decay: f32) -> Value {
         let state = self.card_state();
@@ -117,8 +127,8 @@ impl Card {
             "reps": self.reps,
             "lapses": self.lapses,
             "created_by": self.created_by,
-            "multi": self.multi.map(Split::as_str),
-            "is_list": self.multi.is_some(),
+            "cloze": self.cloze,
+            "first_look": self.first_look(),
         })
     }
 }
@@ -130,9 +140,6 @@ pub struct CardInput {
     /// `Set(None)` clears the image.
     pub front_image: Patch<Option<String>>,
     pub back_image: Patch<Option<String>>,
-    /// Learn the back item by item, split this way; `Set(None)` makes it a
-    /// plain card again.
-    pub multi: Patch<Option<Split>>,
 }
 
 /// A card to add. `NewCard::new(front, back)` for plain text; set the
@@ -143,14 +150,18 @@ pub struct NewCard<'a> {
     pub back: &'a str,
     pub front_image: Option<String>,
     pub back_image: Option<String>,
-    /// Learn the back item by item, split this way.
-    pub multi: Option<Split>,
 }
 
 impl<'a> NewCard<'a> {
     pub fn new(front: &'a str, back: &'a str) -> Self {
         Self { front, back, ..Self::default() }
     }
+}
+
+/// Whether a back may mark parts to recall; most don't, and skip matching
+/// items.
+pub(crate) fn may_mark(back: &str) -> bool {
+    back.contains("{{")
 }
 
 /// A card's text, as the quick find reads it.
@@ -228,10 +239,6 @@ impl App {
         }
         let (front, back) =
             (markdown::tidy(new.front), markdown::tidy(new.back));
-        if let Some(how) = new.multi {
-            crate::multi::split(&back, how)
-                .ok_or_else(|| crate::multi::no_items(how))?;
-        }
         check_len("front", &front, MAX_CARD_TEXT)?;
         check_len("back", &back, MAX_CARD_TEXT)?;
         self.check_media(access, new.front_image.as_deref()).await?;
@@ -244,15 +251,15 @@ impl App {
         let id =
             self.insert_card(access.user_id(), deck_id, &tidy, source).await?;
         let card = self.card(access, id).await?;
-        if tidy.multi.is_some() {
-            self.sync_items(&card, tidy.multi).await?;
+        if may_mark(&card.back) {
+            self.sync_items(&card).await?;
             return self.card(access, id).await;
         }
         Ok(card)
     }
 
     /// Stores a card's text and images unchecked, for imports and copies.
-    /// It does not split a multicard: the caller syncs its items.
+    /// It does not match a cloze's items: the caller syncs them.
     pub(crate) async fn insert_card(
         &self,
         user_id: i64,
@@ -306,16 +313,12 @@ impl App {
         access.require_write()?;
         let mut card = self.card(access, id).await?;
         if card.type_id.is_some()
-            && (input.front.is_some()
-                || input.back.is_some()
-                || input.multi != Patch::Keep)
+            && (input.front.is_some() || input.back.is_some())
         {
             return Err(AppError::bad(
                 "this card's type writes its sides; change its fields instead",
             ));
         }
-        let was = card.multi;
-        let multi = input.multi.or(was);
         if let Some(f) = input.front {
             card.front = markdown::tidy(f.trim());
         }
@@ -335,10 +338,6 @@ impl App {
         }
         check_len("front", &card.front, MAX_CARD_TEXT)?;
         check_len("back", &card.back, MAX_CARD_TEXT)?;
-        if let Some(how) = multi {
-            crate::multi::split(&card.back, how)
-                .ok_or_else(|| crate::multi::no_items(how))?;
-        }
         sqlx::query(
             "UPDATE cards SET front = ?, back = ?, front_image = ?, back_image = ?, updated_at = ?
              WHERE id = ? AND user_id = ?",
@@ -352,8 +351,8 @@ impl App {
         .bind(access.user_id())
         .execute(&self.db)
         .await?;
-        if multi.is_some() || was.is_some() {
-            self.sync_items(&card, multi).await?;
+        if card.cloze || may_mark(&card.back) {
+            self.sync_items(&card).await?;
         }
         self.card(access, id).await
     }
@@ -446,7 +445,7 @@ impl App {
         let card = self.card(access, id).await?;
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
         sqlx::query(
-            "UPDATE cards SET state = 0, step = 0, stability = NULL, difficulty = NULL, due = 0,
+            "UPDATE cards SET state = 0, step = 0, stability = NULL, difficulty = NULL, due = 0, first_look_at = NULL,
                 last_review = NULL, reps = 0, lapses = 0, updated_at = ? WHERE id = ? AND user_id = ?",
         )
         .bind(now())
@@ -506,7 +505,7 @@ impl App {
             .collect())
     }
 
-    /// A card as JSON with its scheduling state; multicards carry their
+    /// A card as JSON with its scheduling state; clozes carry their
     /// items, and on a study turn (`studying`) which of them are asked.
     ///
     /// # Errors
@@ -523,14 +522,14 @@ impl App {
         let params = self.deck_params(access, card.deck_id).await?;
         let decay = crate::scheduler::decay_for(&params)?;
         let mut v = card.to_json(&clock, decay);
-        if card.multi.is_some() {
+        if card.cloze {
             let items = self.card_items(card).await?;
             let asked =
-                studying.then(|| crate::multi::asked(card, &items, clock.now));
+                studying.then(|| crate::cloze::asked(card, &items, clock.now));
             if let Some(o) = v.as_object_mut() {
                 o.insert(
                     "items".into(),
-                    json!(crate::multi::items_json(
+                    json!(crate::cloze::items_json(
                         &items,
                         asked.as_deref(),
                         &clock,
