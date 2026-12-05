@@ -844,22 +844,24 @@ fn median(mut v: Vec<f64>) -> Option<f64> {
     }
 }
 
-/// Sessions from answer times (oldest first): each one's length in
-/// minutes. A pause of ten minutes or more starts a new session.
+/// Sessions from answers as (when answered, time on the card), oldest
+/// first: each one's length in minutes, from the first card showing to the
+/// last answer. A pause of ten minutes or more starts a new session.
 pub fn session_lengths(answers: &[(i64, i64)]) -> Vec<f64> {
     let mut out = Vec::new();
     let mut start: Option<(i64, i64)> = None;
     for &(at, ms) in answers {
-        let end = at + ms.clamp(0, MAX_ANSWER_MS) / 1000;
+        // The card was on screen before it was answered.
+        let shown = at - ms.clamp(0, crate::study::COUNTED_MAX_MS) / 1000;
         start = match start {
-            Some((first, last)) if at - last < SESSION_GAP_SECS => {
-                Some((first, end))
+            Some((first, last)) if shown - last < SESSION_GAP_SECS => {
+                Some((first, at))
             }
             Some((first, last)) => {
                 out.push(num::i64_f64(last - first) / 60.0);
-                Some((at, end))
+                Some((shown, at))
             }
-            None => Some((at, end)),
+            None => Some((shown, at)),
         };
     }
     if let Some((first, last)) = start {
@@ -1777,16 +1779,23 @@ mod tests {
     #[test]
     fn sessions_split_at_ten_minute_pauses() {
         let t = 1_000_000;
-        // Two answers a minute apart, then a long pause, then one more.
+        // Two answers a minute apart, the first after 10 s on its card,
+        // then a long pause, then one more.
         let s = session_lengths(&[
             (t, 10_000),
             (t + 60, 30_000),
             (t + 3600, 5_000),
         ]);
         assert_eq!(s.len(), 2);
-        assert!((s[0] - 1.5).abs() < 0.01, "{s:?}");
-        // A card left open for an hour counts as a minute.
-        assert!(session_lengths(&[(t, 3_600_000)])[0] <= 1.0);
+        assert!((s[0] - 70.0 / 60.0).abs() < 0.01, "{s:?}");
+        assert!((s[1] - 5.0 / 60.0).abs() < 0.01, "{s:?}");
+        // A card left open for an hour counts as five minutes.
+        assert!((session_lengths(&[(t, 3_600_000)])[0] - 5.0).abs() < 0.01);
+        // Nine minutes between answers, but the second card took four of
+        // them: one session.
+        assert_eq!(session_lengths(&[(t, 0), (t + 540, 240_000)]).len(), 1);
+        assert_eq!(session_lengths(&[(t, 0), (t + 830, 240_000)]).len(), 1);
+        assert_eq!(session_lengths(&[(t, 0), (t + 900, 240_000)]).len(), 2);
         assert_eq!(session_lengths(&[]), [] as [f64; 0]);
     }
 

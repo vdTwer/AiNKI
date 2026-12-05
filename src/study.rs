@@ -223,11 +223,12 @@ impl App {
         }))
     }
 
-    /// The first answer after the last pause of `SESSION_GAP_SECS`.
+    /// When the first card after the last pause of `SESSION_GAP_SECS`
+    /// showed: its answer less its time on the card.
     async fn session_began(&self, access: &Access) -> Result<Option<i64>> {
         let n = now();
-        let times: Vec<i64> = sqlx::query_scalar(
-            "SELECT reviewed_at FROM review_log
+        let answers: Vec<(i64, Option<i64>)> = sqlx::query_as(
+            "SELECT reviewed_at, duration_ms FROM review_log
              WHERE user_id = ? AND source = 'web' AND reviewed_at >= ? AND rating > 0
              ORDER BY reviewed_at DESC",
         )
@@ -235,16 +236,19 @@ impl App {
         .bind(n - 6 * 3600)
         .fetch_all(&self.db)
         .await?;
-        let Some(&last) = times.first() else { return Ok(None) };
-        if n - last >= SESSION_GAP_SECS {
+        let shown = |(at, ms): (i64, Option<i64>)| {
+            at - ms.unwrap_or(0).clamp(0, COUNTED_MAX_MS) / 1000
+        };
+        let Some(&last) = answers.first() else { return Ok(None) };
+        if n - last.0 >= SESSION_GAP_SECS {
             return Ok(None);
         }
-        let mut start = last;
-        for &t in times.iter().skip(1) {
-            if start - t >= SESSION_GAP_SECS {
+        let mut start = shown(last);
+        for &a in answers.iter().skip(1) {
+            if start - a.0 >= SESSION_GAP_SECS {
                 break;
             }
-            start = t;
+            start = shown(a);
         }
         Ok(Some(start))
     }

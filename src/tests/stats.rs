@@ -239,3 +239,36 @@ async fn the_simulation_learns_only_the_cards_you_have_or_add() {
         assert!(o.remembered <= 12.0 + 75.0, "{o:?}");
     }
 }
+
+#[tokio::test]
+async fn a_session_starts_when_its_first_card_showed() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let deck = app.create_deck(&a, "Facts", "", None).await.unwrap();
+    let card =
+        app.create_card(&a, deck.id, NewCard::new("q", "a")).await.unwrap();
+    sqlx::query("UPDATE users SET session_minutes = 20 WHERE id = ?")
+        .bind(a.user_id())
+        .execute(&app.db)
+        .await
+        .unwrap();
+    let a = Access::web(app.find_user("kolja").await.unwrap());
+    // Answered 19 minutes ago after two minutes on the card, then more.
+    for (mins_ago, ms) in [(19, 120_000), (11, 5_000), (3, 5_000)] {
+        sqlx::query(
+            "INSERT INTO review_log (user_id, card_id, deck_id, rating, reviewed_at, state_before,
+                elapsed_days, scheduled_secs, duration_ms, source)
+             VALUES (?, ?, ?, 3, ?, 2, 1, 0, ?, 'web')",
+        )
+        .bind(a.user_id())
+        .bind(card.id)
+        .bind(deck.id)
+        .bind(crate::now() - mins_ago * 60)
+        .bind(ms)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    }
+    let due = app.break_due(&a).await.unwrap().expect("21 minutes studied");
+    assert_eq!(due.studied, 21);
+}
