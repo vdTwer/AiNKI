@@ -809,9 +809,8 @@ async fn session_end(
     let stats = app.stats(access, deck).await?;
     let next = app.next_review_at(access, deck).await?;
     let clock = access.user.clock();
-    let per_card = (stats.reviews_today > 0).then(|| {
-        stats.minutes_today * 60.0 / num::i64_f64(stats.reviews_today)
-    });
+    let per_card = (stats.cards_today > 0)
+        .then(|| stats.minutes_today * 60.0 / num::i64_f64(stats.cards_today));
     Ok(html! {
     section.session-end {
         @if any_cards {
@@ -825,7 +824,7 @@ async fn session_end(
                 @if stats.cards_today > 0 {
                     (count(stats.cards_today, "card"))
                     @if stats.minutes_today >= 0.5 { " in " (format::minutes(stats.minutes_today).trim_start_matches("about ")) }
-                    @if let Some(r) = stats.right_today { ", " (num::f64_i64((r * num::i64_f64(stats.reviews_today)).round())) " right" }
+                    ", " (stats.cards_right_today) " right the first time"
                     ". "
                 }
                 @if let Some(t) = next {
@@ -838,7 +837,7 @@ async fn session_end(
                 dl.end-facts {
                     div { dd { (format::percent(stats.right_today)) } dt { "right" } }
                     @if let Some(s) = per_card { div { dd { (format!("{s:.1} s")) } dt { "per card" } } }
-                    @if let Some(r) = stats.average_retrievability { div { dd { (format::percent(Some(r))) } dt { "recall" } } }
+                    @if let Some(r) = stats.average_retrievability { div { dd { (format::percent(Some(r))) } dt { "recall now" } } }
                 }
             }
         } @else {

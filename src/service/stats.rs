@@ -18,7 +18,9 @@ pub struct Stats {
     /// Different cards answered today (a card can be answered more than once).
     pub cards_today: i64,
     pub minutes_today: f64,
-    /// Share of today's answers that weren't Again.
+    /// Today's cards whose first answer today wasn't Again.
+    pub cards_right_today: i64,
+    /// Their share of today's cards.
     pub right_today: Option<f64>,
     /// Share of mature-ish (review-state) recalls that succeeded, last 30 days.
     pub true_retention_30d: Option<f64>,
@@ -32,19 +34,20 @@ pub struct Stats {
     pub average_retrievability: Option<f64>,
     /// The same per deck, by deck id.
     pub recall_by_deck: Vec<(i64, f64)>,
-    /// Typical thinking time per answer over the last 30 days, in seconds.
-    pub seconds_per_review: Option<f64>,
+    /// Time a card takes on the day it is studied, misses and repeats
+    /// included, over the last 30 days, in seconds.
+    pub seconds_per_card: Option<f64>,
 }
 
 impl Stats {
-    /// Thinking time when there's too little history to measure it.
-    const GUESS_SECONDS_PER_REVIEW: f64 = 12.0;
+    /// Time per card when there's too little history to measure it.
+    const GUESS_SECONDS_PER_CARD: f64 = 15.0;
 
-    /// Whole minutes `cards` answers take, rounded up: measured thinking
-    /// time once there's enough history, a rough guess before.
+    /// Whole minutes `cards` take, rounded up: the measured time per card
+    /// once there's enough history, a rough guess before.
     pub fn minutes_for(&self, cards: i64) -> i64 {
         let seconds =
-            self.seconds_per_review.unwrap_or(Self::GUESS_SECONDS_PER_REVIEW);
+            self.seconds_per_card.unwrap_or(Self::GUESS_SECONDS_PER_CARD);
         num::f64_i64((num::i64_f64(cards) * seconds / 60.0).ceil())
     }
 }
@@ -258,7 +261,8 @@ impl App {
         Ok(())
     }
 
-    /// Answers today and in the last 30 days: counts, minutes, recall.
+    /// Answers today and in the last 30 days: counts, minutes, recall,
+    /// and how long a card takes.
     async fn count_answers(
         &self,
         access: &Access,
@@ -267,34 +271,49 @@ impl App {
         stats: &mut Stats,
     ) -> Result<()> {
         let today = clock.today();
+        // A card on a day: its id and the day, counted from `from` (a day's
+        // start), so a card studied on two days counts twice.
         let since = |from: i64| {
             let sql = "SELECT COUNT(*), COUNT(DISTINCT card_id), COALESCE(SUM(duration_ms), 0),
                     COALESCE(SUM(state_before = 2), 0), COALESCE(SUM(state_before = 2 AND rating > 1), 0),
                     COALESCE(SUM(CASE WHEN duration_ms > 0 THEN duration_ms END), 0),
-                    COALESCE(SUM(duration_ms > 0), 0), COALESCE(SUM(rating > 1), 0)
+                    COUNT(DISTINCT CASE WHEN duration_ms > 0 THEN card_id * 1000 + (reviewed_at - ?2) / 86400 END)
                  FROM review_log
-                 WHERE user_id = ? AND rating > 0 AND reviewed_at >= ? AND deck_id IN (SELECT value FROM json_each(?))";
+                 WHERE user_id = ?1 AND rating > 0 AND reviewed_at >= ?2 AND deck_id IN (SELECT value FROM json_each(?3))";
             let user_id = access.user_id();
             let deck_ids = deck_ids.to_vec();
             async move {
-                let q = sqlx::query_as::<
-                    _,
-                    (i64, i64, i64, i64, i64, i64, i64, i64),
-                >(sql)
-                .bind(user_id)
-                .bind(from)
-                .bind(id_list(&deck_ids));
+                let q =
+                    sqlx::query_as::<_, (i64, i64, i64, i64, i64, i64, i64)>(
+                        sql,
+                    )
+                    .bind(user_id)
+                    .bind(from)
+                    .bind(id_list(&deck_ids));
                 q.fetch_one(&self.db).await
             }
         };
-        let (n, cards, ms, .., right) = since(clock.start_of_today()).await?;
+        let (n, cards, ms, ..) = since(clock.start_of_today()).await?;
         stats.reviews_today = n;
-        stats.right_today =
-            (n > 0).then(|| num::i64_f64(right) / num::i64_f64(n));
         stats.cards_today = cards;
+        // Each card's first answer of the day.
+        stats.cards_right_today = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(rating > 1), 0) FROM review_log WHERE id IN (
+                SELECT MIN(id) FROM review_log
+                WHERE user_id = ? AND rating > 0 AND reviewed_at >= ? AND deck_id IN (SELECT value FROM json_each(?))
+                GROUP BY card_id)",
+        )
+        .bind(access.user_id())
+        .bind(clock.start_of_today())
+        .bind(id_list(deck_ids))
+        .fetch_one(&self.db)
+        .await?;
+        stats.right_today = (cards > 0).then(|| {
+            num::i64_f64(stats.cards_right_today) / num::i64_f64(cards)
+        });
         stats.minutes_today =
             (num::i64_f64(ms) / 60_000.0 * 10.0).round() / 10.0;
-        let (n, _, _, review_total, passed, timed_ms, timed, _) =
+        let (n, _, _, review_total, passed, timed_ms, timed) =
             since(clock.day_start(today - Duration::days(30))).await?;
         stats.reviews_30d = n;
         stats.retention_sample_30d = review_total;
@@ -303,7 +322,7 @@ impl App {
                 Some(num::i64_f64(passed) / num::i64_f64(review_total));
         }
         if timed >= 10 {
-            stats.seconds_per_review =
+            stats.seconds_per_card =
                 Some(num::i64_f64(timed_ms) / num::i64_f64(timed) / 1000.0);
         }
 

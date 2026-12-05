@@ -612,7 +612,7 @@ impl App {
         let scale = self
             .stats(access, None)
             .await?
-            .seconds_per_review
+            .seconds_per_card
             .map_or(1.0, |s| num::f64_f32((s / 12.32).clamp(0.3, 4.0)));
         let current = preset.desired_retention;
         let mut retentions = vec![0.80, 0.85, 0.90, 0.95];

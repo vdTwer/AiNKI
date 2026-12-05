@@ -156,3 +156,53 @@ async fn a_year_is_shown_in_weeks() {
     assert_eq!(n[0], 1, "364 days ago is before the year");
     assert_eq!(p.reviews, 5);
 }
+
+#[tokio::test]
+async fn today_counts_cards_right_the_first_time_and_time_per_card() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let deck = app.create_deck(&a, "Facts", "", None).await.unwrap();
+    let mut cards = vec![];
+    for i in 0..4 {
+        let front = format!("q{i}");
+        let c = NewCard::new(&front, "a");
+        cards.push(app.create_card(&a, deck.id, c).await.unwrap().id);
+    }
+    // Card 0 missed, then right twice on relearning; cards 1-3 right.
+    // Six answers, four cards, three right the first time.
+    for (card, rating, minute) in
+        [(0, 1, 0), (0, 3, 5), (0, 3, 15), (1, 3, 1), (2, 3, 2), (3, 4, 3)]
+    {
+        let l =
+            Log { rating, minute, duration_ms: Some(10_000), ..Log::default() };
+        log(&app, &a, cards[card], deck.id, l).await;
+    }
+    // Yesterday card 1 took 20 s and card 2 took 10 s over two answers:
+    // 90 s on six cards-on-a-day in all.
+    for (card, ms) in [(1, 20_000), (2, 5_000), (2, 5_000)] {
+        let l = Log { days_ago: 1, duration_ms: Some(ms), ..Log::default() };
+        log(&app, &a, cards[card], deck.id, l).await;
+    }
+    for &card in &cards {
+        // Old answers without a time don't count toward the time per card.
+        let l = Log { days_ago: 2, duration_ms: None, ..Log::default() };
+        log(&app, &a, card, deck.id, l).await;
+    }
+    let s = app.stats(&a, None).await.unwrap();
+    assert_eq!((s.reviews_today, s.cards_today), (6, 4));
+    assert_eq!(s.cards_right_today, 3);
+    assert!((s.right_today.unwrap() - 0.75).abs() < 1e-9);
+    assert!((s.minutes_today - 1.0).abs() < 1e-9);
+    // Under ten cards-on-a-day: too few to measure, the guess stands.
+    assert_eq!(s.seconds_per_card, None);
+    assert_eq!(s.minutes_for(8), 2);
+
+    for &card in &cards {
+        let l =
+            Log { days_ago: 3, duration_ms: Some(15_000), ..Log::default() };
+        log(&app, &a, card, deck.id, l).await;
+    }
+    // 90 s + 60 s on ten cards-on-a-day.
+    let s = app.stats(&a, None).await.unwrap();
+    assert!((s.seconds_per_card.unwrap() - 15.0).abs() < 1e-9);
+}
