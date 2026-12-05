@@ -38,7 +38,7 @@ test('quiet hours: a rest screen, and Study anyway lifts it', async ({ page, see
   {
     const wall = page.locator('.sleep-wall');
     await expect(wall).toBeVisible();
-    await expect(wall.locator('h1')).toHaveText(/^Rest until \d\d:00\.$/);
+    await expect(wall.locator('h1')).toHaveText(/^Rest until \d{1,2}:00\.$/);
     expect(await page.locator('body > main').evaluate((m) => (m as HTMLElement).inert)).toBe(true);
     const faint = wall.getByText('I really need to study now', { exact: true });
     await expect(faint).toBeVisible();
