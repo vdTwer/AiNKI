@@ -886,7 +886,32 @@
       & .pills { margin-top: .75rem; }
     }
     & .build { margin-top: 1.5rem; font-size: 12px; color: var(--faint); }
+    /* A field to type in: its label above, as wide as the rows. */
+    & .set-field {
+      display: block; margin: 0 0 16px; font-weight: 400;
+      & :is(input:not([type=checkbox], [type=radio]), textarea, select) { margin-top: 6px; }
+      &:last-child { margin-bottom: 0; }
+    }
+    & .set-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 20px; @media (width < 30rem) { grid-template-columns: minmax(0, 1fr); } }
+    & .set-rows > fieldset { margin: 0; }
+    /* One choice of several: a radio, a name, and a line under it. */
+    & label.choice {
+      display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 2px 12px;
+      margin: 0; padding: 10px 0; font-weight: 400; border-bottom: 1px solid var(--line); cursor: pointer;
+      & input { align-self: center; }
+      & .meta { grid-column: 2; font-size: 13px; color: var(--muted); }
+      &:has(:checked) .name { font-weight: 500; }
+    }
+    & .drop { height: 160px; }
   }
+  /* A form's buttons line up with the rows above them. */
+  .set-foot {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin-top: 32px; padding-left: calc(240px + 48px);
+    & .btn.primary { min-height: 44px; padding: 0 22px; }
+    @media (width < 40rem) { padding-left: 0; }
+  }
+  /* Text to read, not to scan: lines stay a readable length. */
+  main > p:not(.crumb, .connect-row, .home-links, .go-row, .coach-row) { max-width: 72ch; }
   /* A switch: an ink track with a white square knob, the knob right when on. */
   input.switch {
     appearance: none;
@@ -905,27 +930,19 @@
 }
 
 @layer pages {
-  /* Edit deck, as drawn: plain labelled fields, Save and Cancel, then one
-     quiet row for everything else. */
+  /* Edit deck: its sections, Save and Cancel, then one more section for
+     everything else. */
   body:has(main > p.crumb):not(:has(.set, .card-detail, .deck-hero)) main { padding-top: 32px; }
   h1.page-title { margin-top: 4px; font-size: 32px; font-weight: 400; letter-spacing: -.03em; }
   .crumb + h1 { margin-top: 4px; }
-  .deck-fields {
-    margin-top: 32px;
-    & label { display: block; margin: 20px 0 0; font-weight: 400; &:first-child { margin-top: 0; } }
-    & .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; margin-top: 20px; & label { margin: 0; } @media (width < 30rem) { grid-template-columns: minmax(0, 1fr); } }
-    & textarea.one-line { min-height: var(--tap); }
-    & .hint { margin-top: 8px; font-size: 13px; color: var(--muted); }
-  }
-  .save-row { display: flex; align-items: center; gap: 20px; margin-top: 36px; & .btn.primary { min-height: 44px; padding: 0 22px; } }
+  textarea.one-line { min-height: var(--tap); }
+  section.more { margin-top: 56px; }
   main .deck-more {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
     gap: .5rem 24px;
-    margin-top: 56px;
-    padding-top: 16px;
-    border-top: 1px solid var(--line);
+    align-content: start;
     font-size: 14px;
     & form.inline { display: inline-flex; gap: 24px; }
     & button.link { min-height: 0; color: var(--ink); font-size: 14px; &:hover { color: var(--accent); text-decoration: none; } }

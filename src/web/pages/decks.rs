@@ -48,14 +48,18 @@ pub(crate) fn goal_picker(
             .unwrap_or(order.len())
     });
     html! {
-        fieldset.goals {
-            legend { "What is this deck for?" }
-            @for p in sorted {
-                label.goal {
-                    input type="radio" name="preset_id" value=(p.id) checked[Some(p.id) == selected];
-                    span.grow {
-                        span.goal-name { (goal_words(p.template.as_deref()).unwrap_or(&p.name)) }
-                        span.muted.small {
+        section.set.goals {
+            div.set-about {
+                h2 { "What is this deck for?" }
+                p { "Sets how much you keep and how many new cards come a day. You can change it later. " a href="/presets" { "About presets" } }
+            }
+            fieldset.set-rows {
+                legend.sr-only { "What is this deck for?" }
+                @for p in sorted {
+                    label.choice {
+                        input type="radio" name="preset_id" value=(p.id) checked[Some(p.id) == selected];
+                        span.name { (goal_words(p.template.as_deref()).unwrap_or(&p.name)) }
+                        span.meta {
                             (format!("{:.0}%", p.desired_retention * 100.0)) " remembered · "
                             @if p.new_per_day == 0 { "no new cards" } @else { (count(p.new_per_day, "new card")) " a day" }
                             @if goal_words(p.template.as_deref()).is_some() { " · " (p.name) }
@@ -64,39 +68,45 @@ pub(crate) fn goal_picker(
                 }
             }
         }
-        p.hint.muted.small { "You can change this later. " a href="/presets" { "About presets" } }
     }
 }
 
-/// A deck written as a sheet: its name large, a description, then its
-/// preset and exam date as lines. The same sheet creates and edits.
+/// A deck's fields as sections: its name and description, then its
+/// schedule. The same sections create and edit; a new deck picks its
+/// preset by goal.
 pub(crate) fn deck_sheet(
     deck: Option<&crate::service::Deck>,
     presets: &[crate::service::Preset],
     selected: Option<i64>,
 ) -> Markup {
+    let exam = deck
+        .and_then(|d| d.exam_date)
+        .map_or_else(String::new, |d| d.to_string());
     html! {
-        div.deck-fields {
-            label { "Name"
-                input type="text" name="name" required autofocus[deck.is_none()] placeholder="e.g. Spanish verbs" value=[deck.map(|d| &d.name)];
-            }
-            label { "What is this deck for?"
-                textarea.one-line name="description" rows="1" placeholder="Optional" { @if let Some(d) = deck { (d.description) } }
-            }
-            @if deck.is_none() {
-                (goal_picker(presets, selected))
-                label { "Exam date"
-                    input type="date" name="exam_date" value="";
+        section.set {
+            div.set-about { h2 { "Deck" } p { "Its name, and what it is for if you like." } }
+            div.set-rows {
+                label.set-field { "Name"
+                    input type="text" name="name" required autofocus[deck.is_none()] placeholder="e.g. Spanish verbs" value=[deck.map(|d| &d.name)];
                 }
-            } @else {
-                div.pair {
-                    label { "Preset" (preset_select(presets, selected)) }
-                    label { "Exam date"
-                        input type="date" name="exam_date" value=(deck.and_then(|d| d.exam_date).map_or_else(Default::default, |d| d.to_string()));
-                    }
+                label.set-field { "Description " span.muted { "(optional)" }
+                    textarea.one-line name="description" rows="1" placeholder="What it's for" { @if let Some(d) = deck { (d.description) } }
                 }
             }
-            p.hint { "With an exam date, reviews bunch up so you peak on the day." }
+        }
+        @if deck.is_none() {
+            (goal_picker(presets, selected))
+        }
+        section.set {
+            div.set-about { h2 { "Schedule" } p { "With an exam date, reviews bunch up so you peak on the day." } }
+            div.set-rows.set-pair {
+                @if deck.is_some() {
+                    label.set-field { "Preset" (preset_select(presets, selected)) }
+                }
+                label.set-field { "Exam date"
+                    input type="date" name="exam_date" value=(exam);
+                }
+            }
         }
     }
 }
@@ -127,9 +137,11 @@ pub(crate) fn deck_new_view(
             (form_error(error))
             form method="post" action="/decks/new" {
                 (deck_sheet(draft, presets, selected))
-                div.form-foot.end { button.btn.primary type="submit" { "Create deck" } }
+                div.form-foot.set-foot {
+                    button.btn.primary type="submit" { "Create deck" }
+                    span.muted.small.merge-link { "Or " a href="/decks/merge" { "merge decks you have" } " into a new one." }
+                }
             }
-            p.muted.small.merge-link { "Or " a href="/decks/merge" { "merge decks you have" } " into a new one." }
         },
     )
 }
@@ -243,31 +255,40 @@ pub(crate) fn deck_merge_view(
                 p.empty.muted { "Merging needs at least two decks. " a href="/decks/new" { "Create a deck." } }
             } @else {
                 form method="post" action="/decks/merge" {
-                    div.sheet.form {
-                        fieldset.merge-decks {
-                            legend { "Decks to merge" }
+                    section.set {
+                        div.set-about { h2 { "Decks to merge" } p { "Pick two or more." } }
+                        fieldset.set-rows.merge-decks {
+                            legend.sr-only { "Decks to merge" }
                             @for d in decks {
-                                label.check {
-                                    input type="checkbox" name="decks" value=(d.deck.id) checked[draft.decks.contains(&d.deck.id)];
-                                    span.grow { (deck_plain(&d.deck.name)) " " span.muted.small { (count(d.total, "card")) } }
+                                label.set-row {
+                                    span { (deck_plain(&d.deck.name)) " " span.muted.small { (count(d.total, "card")) } }
+                                    input.switch type="checkbox" role="switch" name="decks" value=(d.deck.id) checked[draft.decks.contains(&d.deck.id)];
                                 }
                             }
                         }
-                        hr.divider;
-                        label.title { span.face-label { "Name of the new deck" }
-                            input type="text" name="name" required placeholder="e.g. All languages" value=(draft.name);
-                        }
-                        label.title { span.face-label { "Description " span.muted.optional { "(optional)" } }
-                            textarea name="description" rows="2" placeholder="What it's for" { (draft.description) }
-                        }
-                        hr.divider;
-                        (goal_picker(presets, selected))
-                        label.check { input type="checkbox" name="keep_progress" value="1" checked[draft.keep_progress.is_some()]; " Keep review progress" }
-                        p.hint.muted.small { "On: cards you know stay known. Off: they start as new cards." }
-                        label.check { input type="checkbox" name="delete_sources" value="1" checked[draft.delete_sources.is_some()]; " Delete the old decks" }
-                        p.hint.muted.small { "On: their cards move into the new deck with their history, and the old decks are gone for good. Off: the new deck gets copies, and the old decks stay as they are." }
                     }
-                    div.form-foot.end { button.btn.primary type="submit" { "Merge decks" } }
+                    section.set {
+                        div.set-about { h2 { "The new deck" } }
+                        div.set-rows {
+                            label.set-field { "Name of the new deck"
+                                input type="text" name="name" required placeholder="e.g. All languages" value=(draft.name);
+                            }
+                            label.set-field { "Description " span.muted { "(optional)" }
+                                textarea name="description" rows="2" placeholder="What it's for" { (draft.description) }
+                            }
+                        }
+                    }
+                    (goal_picker(presets, selected))
+                    section.set {
+                        div.set-about { h2 { "Progress" } p { "What happens to the cards and the old decks." } }
+                        div.set-rows {
+                            label.set-row { span { "Keep review progress" } input.switch type="checkbox" role="switch" name="keep_progress" value="1" checked[draft.keep_progress.is_some()]; }
+                            p.set-note { "On: cards you know stay known. Off: they start as new cards." }
+                            label.set-row { span { "Delete the old decks" } input.switch type="checkbox" role="switch" name="delete_sources" value="1" checked[draft.delete_sources.is_some()]; }
+                            p.set-note { "On: their cards move into the new deck with their history, and the old decks are gone for good. Off: the new deck gets copies, and the old decks stay as they are." }
+                        }
+                    }
+                    div.form-foot.set-foot { button.btn.primary type="submit" { "Merge decks" } }
                 }
             }
         },
@@ -601,18 +622,20 @@ pub(crate) async fn deck_edit_view(
             (form_error(error))
             form.deck-form method="post" action=(format!("/decks/{id}/edit")) {
                 (deck_sheet(Some(shown), &presets, Some(shown.preset_id)))
-                div.form-foot.save-row { button.btn.primary type="submit" { "Save" } a href=(format!("/decks/{id}")) { "Cancel" } }
+                div.form-foot.set-foot { button.btn.primary type="submit" { "Save" } a href=(format!("/decks/{id}")) { "Cancel" } }
             }
             (deck_more(&deck, &shares))
         },
     ))
 }
 
-/// Everything else about a deck, as one quiet row: rest it, merge, export,
-/// share, and delete at the far end.
+/// Everything else about a deck, as one more section: rest it, merge,
+/// export, share, and delete at the far end.
 fn deck_more(deck: &Deck, shares: &[crate::share::OutgoingShare]) -> Markup {
     let id = deck.id;
     html! {
+      section.set.more {
+        div.set-about { h2 { "More" } p { (rest_words(deck.status)) } }
         div.deck-more {
             form.inline method="post" action=(format!("/decks/{id}/pause")) {
                 @match deck.status {
@@ -665,6 +688,7 @@ fn deck_more(deck: &Deck, shares: &[crate::share::OutgoingShare]) -> Markup {
                 }
             }
         }
+      }
     }
 }
 

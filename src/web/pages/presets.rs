@@ -179,7 +179,7 @@ pub(crate) fn preset_new_view(
             form.preset-form method="post" action="/presets/new" {
                 input type="hidden" name="template" value=(template);
                 (preset_sheet(draft, None))
-                div.form-foot.save-row { button.btn.primary type="submit" { "Create preset" } a href="/presets" { "Cancel" } }
+                div.form-foot.set-foot { button.btn.primary type="submit" { "Create preset" } a href="/presets" { "Cancel" } }
             }
         },
     )
@@ -257,7 +257,7 @@ pub(crate) async fn preset_view(
             (form_error(error))
             form.preset-form method="post" action=(format!("/presets/{id}")) {
                 (preset_sheet(draft.unwrap_or(&p), Some(preset_cost(user, &p, &workload, days))))
-                div.form-foot.save-row { button.btn.primary type="submit" { "Save" } a href="/presets" { "Cancel" } }
+                div.form-foot.set-foot { button.btn.primary type="submit" { "Save" } a href="/presets" { "Cancel" } }
             }
             (preset_decks(id, &decks))
         },
