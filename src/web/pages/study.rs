@@ -835,7 +835,7 @@ async fn session_end(
             }
             @if stats.cards_today > 0 {
                 dl.end-facts {
-                    div { dd { (format::percent(stats.right_today)) } dt { "right" } }
+                    div { dd { (format::percent(stats.right_today)) } dt { "right first time" } }
                     @if let Some(s) = per_card { div { dd { (format!("{s:.1} s")) } dt { "per card" } } }
                     @if let Some(r) = stats.average_retrievability { div { dd { (format::percent(Some(r))) } dt { "recall now" } } }
                 }
