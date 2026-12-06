@@ -75,10 +75,19 @@ async fn thinking_time_counts_only_measured_fronts() {
         log(&app, &a, card.id, deck.id, l).await;
     }
     let p = app.period(&a, None, 7).await.unwrap();
-    let mut want = [0; 12];
-    want[2] = 2;
-    want[11] = 1;
-    assert_eq!(p.times, want, "time-outs and unmeasured answers left out");
+    let t = p.times.expect("three measured fronts");
+    assert_eq!(
+        t.counts.iter().sum::<i64>(),
+        3,
+        "time-outs and unmeasured answers left out"
+    );
+    assert_eq!(t.median_ms, 2_900);
+    assert_eq!(t.counts[crate::service::TimeBins::MIDDLE], 1);
+    assert_eq!(
+        t.counts[crate::service::TimeBins::BARS - 1],
+        1,
+        "30 s at the slow end"
+    );
     assert_eq!(p.reviews, 5);
 }
 

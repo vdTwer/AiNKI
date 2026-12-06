@@ -77,10 +77,10 @@ pub struct Period {
     pub comparable: bool,
     pub ms: i64,
     /// Answers by thinking time, from the front showing to the answer
-    /// showing, as the browser measured it: 0-1 s, 1-2 s, ..., 11 s and
-    /// more. Answers it didn't measure, and those whose time ran out, are
-    /// left out.
-    pub times: [i64; 12],
+    /// showing, as the browser measured it, binned around their median.
+    /// Answers it didn't measure, and those whose time ran out, are left
+    /// out. None without any.
+    pub times: Option<TimeBins>,
     /// Per deck with answers in the stretch: answers to learned cards that
     /// had come due, and how many were remembered.
     pub due: Vec<DeckRecall>,
@@ -487,22 +487,18 @@ impl App {
             clock.date_of(f) <= first_day - Duration::days(days)
         });
         p.active_days = first.map_or(days, span);
-        let bins: Vec<(i64, i64)> = sqlx::query_as(
-            "SELECT MIN(think_ms / 1000, 11), COUNT(*) FROM review_log
+        // One JSON array: a year is tens of thousands of answers.
+        let Json(mut think): Json<Vec<i64>> = sqlx::query_scalar(
+            "SELECT json_group_array(think_ms) FROM review_log
              WHERE user_id = ? AND rating > 0 AND think_ms IS NOT NULL AND timed_out = 0 AND reviewed_at >= ?
-                AND deck_id IN (SELECT value FROM json_each(?))
-             GROUP BY 1",
+                AND deck_id IN (SELECT value FROM json_each(?))",
         )
         .bind(access.user_id())
         .bind(from)
         .bind(ids)
-        .fetch_all(&self.db)
+        .fetch_one(&self.db)
         .await?;
-        for (bin, n) in bins {
-            if let Some(b) = p.times.get_mut(num::i64_usize(bin)) {
-                *b = n;
-            }
-        }
+        p.times = TimeBins::of(&mut think);
         // Bars back to the first answer: none for days before it.
         p.bar_days = if p.active_days > 31 { 7 } else { 1 };
         let n = (p.active_days + p.bar_days - 1) / p.bar_days;
@@ -636,6 +632,97 @@ fn day_bounds(
         (clock.day_start(day), clock.day_start(day + Duration::days(1)))
     })
     .collect()
+}
+
+/// Thinking times in bars of equal width on a log scale, the median in
+/// the middle bar: times are skewed (a long tail of slow answers), and on
+/// a log scale they spread about evenly on both sides of the median.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TimeBins {
+    pub median_ms: i64,
+    /// Where each bar after the first starts, in ms; the first bar holds
+    /// everything below `edges[0]`, the last everything from its edge on.
+    pub edges: [i64; Self::BARS - 1],
+    pub counts: [i64; Self::BARS],
+}
+
+impl TimeBins {
+    /// Odd, so one bar sits in the middle.
+    pub const BARS: usize = 11;
+    pub const MIDDLE: usize = Self::BARS / 2;
+
+    /// Bins the times (sorted in place). The inner bars reach from the
+    /// median down to the 5th and up to the 95th percentile, whichever is
+    /// further, at least 1.5x and at most 10x either way; the first and
+    /// last bar hold the rest.
+    pub fn of(ms: &mut [i64]) -> Option<Self> {
+        if ms.is_empty() {
+            return None;
+        }
+        ms.sort_unstable();
+        let n = ms.len();
+        let get = |i: usize| ms.get(i).copied().unwrap_or(0);
+        let at = |q: usize| get((n - 1) * q / 100);
+        let median_ms = if n % 2 == 1 {
+            get(n / 2)
+        } else {
+            i64::midpoint(get(n / 2 - 1), get(n / 2))
+        };
+        // Floor at 100 ms so a zero median still gives a scale.
+        let m = num::i64_f64(median_ms.max(100));
+        let ln = |x: i64| (m / num::i64_f64(x.max(1))).ln().abs();
+        let reach = ln(at(5)).max(ln(at(95))).clamp(1.5_f64.ln(), 10_f64.ln());
+        // Inner bars (all but the two ends) share the reach evenly.
+        let step = 2.0 * reach / num::usize_f64(Self::BARS - 2);
+        let mut edges = [0; Self::BARS - 1];
+        for (k, e) in edges.iter_mut().enumerate() {
+            let from_middle =
+                num::usize_f64(k) + 0.5 - num::usize_f64(Self::MIDDLE);
+            *e = num::f64_i64((m * (from_middle * step).exp()).round());
+        }
+        let mut counts = [0; Self::BARS];
+        for t in ms.iter() {
+            // Never past the last bar: there is one more bar than edges.
+            if let Some(c) = counts.get_mut(edges.partition_point(|e| e <= t)) {
+                *c += 1;
+            }
+        }
+        Some(Self { median_ms, edges, counts })
+    }
+}
+
+#[cfg(test)]
+mod time_bins_tests {
+    use super::TimeBins;
+
+    #[test]
+    fn the_median_sits_in_the_middle_bar() {
+        // Skewed: most answers quick, a long tail of slow ones.
+        let mut ms: Vec<i64> = (0..200)
+            .map(|i| 1_500 + i * 15 + if i % 10 == 0 { 40_000 } else { 0 })
+            .collect();
+        let b = TimeBins::of(&mut ms).unwrap();
+        let m = TimeBins::MIDDLE;
+        assert!(b.edges[m - 1] <= b.median_ms && b.median_ms < b.edges[m]);
+        assert_eq!(b.counts.iter().sum::<i64>(), 200);
+        // Even on a log scale: the middle bar's ends are as far from the
+        // median by ratio.
+        let f = crate::num::i64_f64;
+        let (lo, hi) = (f(b.edges[m - 1]), f(b.edges[m]));
+        let m = f(b.median_ms.max(100));
+        assert!(((m / lo) - (hi / m)).abs() < 0.01);
+    }
+
+    #[test]
+    fn one_answer_or_none() {
+        assert_eq!(TimeBins::of(&mut []), None);
+        let b = TimeBins::of(&mut [3_000]).unwrap();
+        assert_eq!(b.median_ms, 3_000);
+        assert_eq!(b.counts[TimeBins::MIDDLE], 1);
+        // At least 1.5x either way.
+        assert_eq!(b.edges[0], 2_000);
+        assert_eq!(b.edges[TimeBins::BARS - 2], 4_500);
+    }
 }
 
 /// How far back the streak looks, in days.

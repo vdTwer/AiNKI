@@ -389,30 +389,58 @@ fn sure_chart(d: &StatsPage) -> Markup {
     }
 }
 
+/// "0.8 s", "12 s", "2.5 min": a thinking time, short.
+fn seconds(ms: i64) -> String {
+    let (n, unit) = time_parts(ms);
+    format!("{n} {unit}")
+}
+
+/// A thinking time's number and unit, for `seconds`.
+fn time_parts(ms: i64) -> (String, &'static str) {
+    let s = num::i64_f64(ms) / 1000.0;
+    if s < 10.0 {
+        (format!("{s:.1}"), "s")
+    } else if s < 120.0 {
+        (format!("{s:.0}"), "s")
+    } else {
+        (format!("{:.1}", s / 60.0), "min")
+    }
+}
+
+/// Thinking times on a log scale, the median's bar in the middle.
 fn time_chart(d: &StatsPage) -> Markup {
-    let bins = &d.period.times;
-    let total: i64 = bins.iter().sum();
-    let most = bins.iter().copied().max().unwrap_or(0).max(1);
-    // The bin holding the middle answer.
-    let mut seen = 0;
-    let median = bins
-        .iter()
-        .position(|n| {
-            seen += n;
-            seen * 2 >= total
-        })
-        .unwrap_or(0);
-    html! {
-        @if total > 0 {
-            section.chart {
-                div.chart-head { h2 data-tip="From the card showing to you turning it over, as your browser measured it. Paused time and time in another tab are left out." { "Thinking time" } span.num { "median " (median) "–" (median + 1) " s" } }
-                div.bars.short role="img" aria-label=(format!("Cards by thinking time, {total} in all")) {
-                    @for (i, n) in bins.iter().enumerate() {
-                        span.today[i == median] data-tip=(format!("{}{} s: {}", i, if i == 11 { "+" } else { "" }, count(*n, "card"))) style=(format!("height: {}px", if *n == 0 { 2 } else { (n * 64 / most).max(2) })) {}
-                    }
+    let Some(t) = &d.period.times else { return html! {} };
+    let total: i64 = t.counts.iter().sum();
+    let most = t.counts.iter().copied().max().unwrap_or(0).max(1);
+    let range = |i: usize| {
+        let ends =
+            (i.checked_sub(1).and_then(|k| t.edges.get(k)), t.edges.get(i));
+        match ends {
+            (None, Some(hi)) => format!("under {}", seconds(*hi)),
+            (Some(lo), None) => format!("{} or more", seconds(*lo)),
+            (Some(lo), Some(hi)) => {
+                // "2.7–3.6 s": the unit once when both ends share it.
+                let ((l, lu), (h, hu)) = (time_parts(*lo), time_parts(*hi));
+                if lu == hu {
+                    format!("{l}–{h} {hu}")
+                } else {
+                    format!("{l} {lu}–{h} {hu}")
                 }
-                div.axis { span { "0 s" } span { "6 s" } span { "12 s+" } }
             }
+            (None, None) => String::new(),
+        }
+    };
+    let first = t.edges.first().copied().unwrap_or(0);
+    let last = t.edges.last().copied().unwrap_or(0);
+    html! {
+        section.chart {
+            div.chart-head { h2 data-tip="From the card showing to you turning it over, as your browser measured it. Paused time and time in another tab are left out. Bars grow by the same factor, so your median sits in the middle." { "Thinking time" } span.num { "median " (seconds(t.median_ms)) } }
+            div.bars.short role="img" aria-label=(format!("Cards by thinking time, {total} in all, median {}", seconds(t.median_ms))) {
+                @for (i, n) in t.counts.iter().enumerate() {
+                    span.today[i == crate::service::TimeBins::MIDDLE] data-tip=(format!("{}: {}", range(i), count(*n, "card"))) style=(format!("height: {}px", if *n == 0 { 2 } else { (n * 64 / most).max(2) })) {}
+                }
+            }
+            div.axis { span { "<" (seconds(first)) } span { (seconds(t.median_ms)) } span { (seconds(last)) "+" } }
         }
     }
 }
