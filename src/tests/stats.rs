@@ -176,6 +176,15 @@ async fn time_a_day_counts_only_the_days_it_was_measured() {
     assert_eq!(p.timed_since, Some(today - Duration::days(3)));
     assert_eq!(p.ms, 240_000);
 
+    // The card's history says which times are only the server's guess.
+    let h = app.card_history(&a, card.id).await.unwrap();
+    let measured: Vec<bool> =
+        h.iter().map(|r| r["duration_measured"] == true).collect();
+    assert_eq!(
+        measured,
+        [false, false, false, false, false, true, true, true, true]
+    );
+
     // A year: the bars go back to the first answer, in weeks.
     let y = app.period(&a, None, 364).await.unwrap();
     assert_eq!(

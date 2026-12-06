@@ -277,8 +277,8 @@ impl App {
             .collect())
     }
 
-    /// Average thinking time over each card's last five timed answers, for
-    /// cards with at least three.
+    /// Average time over each card's last five answers the browser timed,
+    /// for cards with at least three.
     async fn answer_seconds(
         &self,
         card_ids: &[i64],
@@ -293,7 +293,7 @@ impl App {
                 FROM json_each(?) c
                 JOIN review_log r ON r.id IN (
                     SELECT id FROM review_log
-                    WHERE card_id = c.value AND rating > 0 AND duration_ms > 0 AND source != 'import'
+                    WHERE card_id = c.value AND rating > 0 AND duration_ms > 0 AND answer_ms IS NOT NULL
                     ORDER BY reviewed_at DESC, id DESC LIMIT 5)
                 GROUP BY c.value HAVING COUNT(*) >= 3)",
         )

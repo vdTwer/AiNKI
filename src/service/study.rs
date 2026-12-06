@@ -500,10 +500,11 @@ impl App {
             items_asked: Option<i64>,
             items_recalled: Option<i64>,
             duration_ms: Option<i64>,
+            measured: bool,
         }
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT rating, reviewed_at, state_before, scheduled_secs, stability, source,
-                items_asked, items_recalled, duration_ms
+                items_asked, items_recalled, duration_ms, answer_ms IS NOT NULL AS measured
              FROM review_log WHERE card_id = ? ORDER BY reviewed_at, id",
         )
         .bind(card_id)
@@ -525,6 +526,8 @@ impl App {
                     "items_asked": r.items_asked,
                     "items_recalled": r.items_recalled,
                     "duration_ms": r.duration_ms,
+                    // false: duration_ms is the server's rough guess.
+                    "duration_measured": r.measured,
                 })
             })
             .collect())
