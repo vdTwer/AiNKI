@@ -22,10 +22,14 @@ const loaded = import(new URL(document.body.dataset.module || '', location.href)
 let shown = '';
 let run = 0;
 
-// Set once the frame is torn down (the study page moved on): a module still
-// loading then fails with nobody to see it, and that is no type's fault.
+// Set once the frame is torn down (the page moved on or dropped the card).
 let leaving = false;
 addEventListener('pagehide', () => { leaving = true; });
+// Firefox cancels a frame's pending loads as soon as the page starts to
+// leave, before pagehide: the module import then fails with nobody to see
+// it. A failed load is reported only if the frame is still here a moment
+// later (a frame that was dropped runs no more timers).
+const SETTLE_MS = 2000;
 
 /** Says so in the frame, and in the console, when the type fails. */
 function failed(/** @type {unknown} */ err) {
@@ -54,7 +58,7 @@ addEventListener('message', async (e) => {
   try {
     mod = await loaded;
   } catch (err) {
-    failed(err);
+    setTimeout(() => failed(err), SETTLE_MS);
     return;
   }
   if (mine !== run) return;
