@@ -180,7 +180,9 @@ impl App {
         let mut new_cards = HashSet::new();
         for r in rows.iter().filter(|r| targets.contains_key(&r.deck_id)) {
             reviews += 1;
-            ms += r.duration_ms.unwrap_or(0);
+            if r.measured {
+                ms += r.duration_ms.unwrap_or(0);
+            }
             days.insert((r.reviewed_at - start).div_euclid(86_400));
             if r.state_before == CardState::New {
                 new_cards.insert(r.card_id);

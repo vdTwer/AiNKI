@@ -2932,8 +2932,8 @@ async fn the_week_compares_retention_with_the_aim() {
     for n in 0..25 {
         sqlx::query(
             "INSERT INTO review_log (user_id, card_id, deck_id, rating, reviewed_at, state_before,
-                elapsed_days, scheduled_secs, duration_ms, source)
-             VALUES (?, ?, ?, ?, ?, 2, 3, 0, 6000, 'web')",
+                elapsed_days, scheduled_secs, duration_ms, answer_ms, source)
+             VALUES (?, ?, ?, ?, ?, 2, 3, 0, 6000, 6000, 'web')",
         )
         .bind(a.user_id())
         .bind(card.id)

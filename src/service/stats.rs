@@ -285,10 +285,10 @@ impl App {
         // A card on a day: its id and the day, counted from `from` (a day's
         // start), so a card studied on two days counts twice.
         let since = |from: i64| {
-            let sql = "SELECT COUNT(*), COUNT(DISTINCT card_id), COALESCE(SUM(duration_ms), 0),
+            let sql = "SELECT COUNT(*), COUNT(DISTINCT card_id), COALESCE(SUM(CASE WHEN answer_ms IS NOT NULL THEN duration_ms END), 0),
                     COALESCE(SUM(state_before = 2), 0), COALESCE(SUM(state_before = 2 AND rating > 1), 0),
-                    COALESCE(SUM(CASE WHEN duration_ms > 0 THEN duration_ms END), 0),
-                    COUNT(DISTINCT CASE WHEN duration_ms > 0 THEN card_id * 1000 + (reviewed_at - ?2) / 86400 END)
+                    COALESCE(SUM(CASE WHEN answer_ms IS NOT NULL THEN duration_ms END), 0),
+                    COUNT(DISTINCT CASE WHEN answer_ms IS NOT NULL THEN card_id * 1000 + (reviewed_at - ?2) / 86400 END)
                  FROM review_log
                  WHERE user_id = ?1 AND rating > 0 AND reviewed_at >= ?2 AND deck_id IN (SELECT value FROM json_each(?3))";
             let user_id = access.user_id();
@@ -429,7 +429,7 @@ impl App {
         // Per deck: answers now and before, time, and recall when due.
         let per_deck: Vec<(i64, i64, i64, i64, i64, i64)> = sqlx::query_as(
             "SELECT deck_id, COALESCE(SUM(reviewed_at >= ?1), 0), COALESCE(SUM(reviewed_at < ?1), 0),
-                COALESCE(SUM(CASE WHEN reviewed_at >= ?1 THEN duration_ms END), 0),
+                COALESCE(SUM(CASE WHEN reviewed_at >= ?1 AND answer_ms IS NOT NULL THEN duration_ms END), 0),
                 COALESCE(SUM(reviewed_at >= ?1 AND state_before = 2), 0),
                 COALESCE(SUM(reviewed_at >= ?1 AND state_before = 2 AND rating > 1), 0)
              FROM review_log WHERE user_id = ?2 AND rating > 0 AND reviewed_at >= ?3
@@ -462,7 +462,7 @@ impl App {
                      WHERE r.deck_id = d.value AND r.user_id = ?1 AND r.rating > 0
                      ORDER BY r.reviewed_at LIMIT 1)),
                  MIN((SELECT r.reviewed_at FROM review_log r
-                     WHERE r.deck_id = d.value AND r.user_id = ?1 AND r.rating > 0 AND r.duration_ms > 0
+                     WHERE r.deck_id = d.value AND r.user_id = ?1 AND r.rating > 0 AND r.answer_ms IS NOT NULL
                      ORDER BY r.reviewed_at LIMIT 1)),
                  (SELECT MIN(first_look_at) FROM cards
                      WHERE user_id = ?1 AND first_look_ms IS NOT NULL AND deck_id IN (SELECT value FROM json_each(?2)))
@@ -565,7 +565,13 @@ pub(crate) struct Answer {
     pub rating: i64,
     pub state_before: CardState,
     pub reviewed_at: i64,
+    /// Time on the card: measured, or the server's rough guess.
     pub duration_ms: Option<i64>,
+    /// Whether the browser measured that time (`answer_ms` is set).
+    /// Before 2026-11-21, and without JavaScript, the duration is only the
+    /// server's rough guess (whole seconds, capped at a minute, pauses
+    /// included): time on Stats counts only measured answers.
+    pub measured: bool,
 }
 
 impl App {
@@ -577,9 +583,10 @@ impl App {
         access: &Access,
         since: i64,
     ) -> Result<Vec<Answer>> {
-        type Row = (i64, i64, i64, i64, i64, Option<i64>);
+        type Row = (i64, i64, i64, i64, i64, Option<i64>, bool);
         let Json(rows): Json<Vec<Row>> = sqlx::query_scalar(
-            "SELECT json_group_array(json_array(deck_id, card_id, rating, state_before, reviewed_at, duration_ms))
+            "SELECT json_group_array(json_array(deck_id, card_id, rating, state_before, reviewed_at, duration_ms,
+                 json(CASE WHEN answer_ms IS NOT NULL THEN 'true' ELSE 'false' END)))
              FROM (SELECT * FROM review_log WHERE user_id = ? AND rating > 0 AND source != 'import' AND reviewed_at >= ?
                    ORDER BY reviewed_at, id)",
         )
@@ -596,6 +603,7 @@ impl App {
                     state,
                     reviewed_at,
                     duration_ms,
+                    measured,
                 )| {
                     let state_before = CardState::from_stored(state)
                         .ok_or_else(|| {
@@ -610,6 +618,7 @@ impl App {
                         state_before,
                         reviewed_at,
                         duration_ms,
+                        measured,
                     })
                 },
             )

@@ -1256,7 +1256,9 @@ impl Tally {
             if ago < 7 {
                 t.reviews_7 += 1;
                 t.answers_7d.push((r.reviewed_at, r.duration_ms.unwrap_or(0)));
-                if let Some(ms) = r.duration_ms.filter(|ms| *ms > 0) {
+                if let Some(ms) =
+                    r.duration_ms.filter(|ms| *ms > 0 && r.measured)
+                {
                     t.seconds_7d
                         .push(num::i64_f64(ms.min(MAX_ANSWER_MS)) / 1000.0);
                 }

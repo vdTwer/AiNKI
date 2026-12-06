@@ -13,6 +13,8 @@ struct Log {
     state_before: i64,
     rating: i64,
     duration_ms: Option<i64>,
+    /// The browser measured `duration_ms`; false = the server's guess.
+    measured: bool,
     think_ms: Option<i64>,
     timed_out: bool,
 }
@@ -25,6 +27,7 @@ impl Default for Log {
             state_before: 2,
             rating: 3,
             duration_ms: Some(6000),
+            measured: true,
             think_ms: None,
             timed_out: false,
         }
@@ -38,7 +41,8 @@ async fn log(app: &App, a: &Access, card: i64, deck: i64, l: Log) {
         + l.minute * 60;
     sqlx::query(
         "INSERT INTO review_log (user_id, card_id, deck_id, rating, reviewed_at, state_before, elapsed_days,
-            scheduled_secs, duration_ms, think_ms, timed_out, source) VALUES (?, ?, ?, ?, ?, ?, 1, 86400, ?, ?, ?, 'web')",
+            scheduled_secs, duration_ms, answer_ms, think_ms, timed_out, source)
+            VALUES (?, ?, ?, ?, ?, ?, 1, 86400, ?, ?, ?, ?, 'web')",
     )
     .bind(a.user_id())
     .bind(card)
@@ -47,6 +51,7 @@ async fn log(app: &App, a: &Access, card: i64, deck: i64, l: Log) {
     .bind(at)
     .bind(l.state_before)
     .bind(l.duration_ms)
+    .bind(l.duration_ms.filter(|_| l.measured))
     .bind(l.think_ms)
     .bind(l.timed_out)
     .execute(&app.db)
@@ -154,10 +159,10 @@ async fn time_a_day_counts_only_the_days_it_was_measured() {
     let deck = app.create_deck(&a, "Facts", "", None).await.unwrap();
     let card =
         app.create_card(&a, deck.id, NewCard::new("q", "a")).await.unwrap();
-    // Untimed answers from 44 days ago, timed ones (a minute each) for
-    // the last four days.
+    // Answers from 44 days ago with only the server's guess of their
+    // time, measured ones (a minute each) for the last four days.
     for days_ago in [44, 30, 20, 10, 5] {
-        let l = Log { days_ago, duration_ms: None, ..Log::default() };
+        let l = Log { days_ago, measured: false, ..Log::default() };
         log(&app, &a, card.id, deck.id, l).await;
     }
     for days_ago in 0..4 {
@@ -184,7 +189,7 @@ async fn time_a_day_counts_only_the_days_it_was_measured() {
     // Nothing timed in the stretch's days: none.
     let none = app.period(&a, None, 7).await.unwrap();
     assert_eq!(none.timed_days, 4);
-    sqlx::query("UPDATE review_log SET duration_ms = NULL")
+    sqlx::query("UPDATE review_log SET duration_ms = NULL, answer_ms = NULL")
         .execute(&app.db)
         .await
         .unwrap();
@@ -348,8 +353,8 @@ async fn first_looks_count_as_time_studied() {
     .unwrap();
     sqlx::query(
         "INSERT INTO review_log (user_id, card_id, deck_id, rating, reviewed_at, state_before,
-            elapsed_days, scheduled_secs, duration_ms, source)
-         VALUES (?, ?, ?, 3, ?, 2, 1, 0, 30000, 'web')",
+            elapsed_days, scheduled_secs, duration_ms, answer_ms, source)
+         VALUES (?, ?, ?, 3, ?, 2, 1, 0, 30000, 30000, 'web')",
     )
     .bind(a.user_id())
     .bind(card.id)
