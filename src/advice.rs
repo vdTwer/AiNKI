@@ -222,6 +222,9 @@ pub struct Signals {
     pub days_since_review: Option<i64>,
     pub days_studied_7: i64,
     pub reviews_7: i64,
+    /// Days since the first answer (0 is today), when that falls inside
+    /// the six weeks read; `None` when the history goes back further.
+    pub first_answer_ago: Option<i64>,
 
     // Ahead.
     /// Cards falling due on each of the next seven days (tomorrow first).
@@ -256,7 +259,18 @@ impl Signals {
     }
 
     fn new_per_day_7d(&self) -> f64 {
-        num::i64_f64(self.new_started_7d) / 7.0
+        num::i64_f64(self.new_started_7d) / self.week_days()
+    }
+
+    /// The days of the last seven that there is history for: a learner
+    /// who started three days ago has three, not seven.
+    fn week_days(&self) -> f64 {
+        num::i64_f64(self.first_answer_ago.map_or(7, |a| (a + 1).clamp(1, 7)))
+    }
+
+    /// Whether the whole last week lies within the history.
+    fn whole_week(&self) -> bool {
+        self.first_answer_ago.is_none_or(|a| a >= 6)
     }
 
     /// The new-card limit of the presets in use, summed over decks.
@@ -496,7 +510,7 @@ fn cause(s: &Signals, deck: Option<&DeckSignal>) -> (String, Option<Link>) {
         ),
         None => (num::i64_f64(s.new_started_7d), s.new_limit()),
     };
-    if limit > 0 && new_7d / 7.0 >= num::i64_f64(limit) * 0.8 {
+    if limit > 0 && new_7d / s.week_days() >= num::i64_f64(limit) * 0.8 {
         return (
             "Many new cards came in this week. Fewer new cards for a while usually brings it back.".into(),
             link(deck.map_or_else(|| "/presets".into(), |d| format!("/decks/{}", d.id)), "Change new cards"),
@@ -571,11 +585,9 @@ fn sliding(s: &Signals) -> Option<Advice> {
     if now > before - 0.06 {
         return None;
     }
-    let why = if num::i64_f64(s.new_started_7d) / 7.0 >= 1.0
-        && s.new_limit() > 0
-    {
+    let why = if s.new_per_day_7d() >= 1.0 && s.new_limit() > 0 {
         " Many new cards came in lately; a few calmer days usually bring it back."
-    } else if s.days_studied_7 <= 3 {
+    } else if s.days_studied_7 <= 3 && s.whole_week() {
         " You studied on fewer days; short daily rounds bring it back."
     } else {
         ""
@@ -680,7 +692,11 @@ fn back_after_gap(s: &Signals) -> Option<Advice> {
 }
 
 fn few_days(s: &Signals) -> Option<Advice> {
-    (s.days_studied_7 > 0 && s.days_studied_7 <= 3 && s.reviews_7 > 20).then(|| {
+    (s.whole_week()
+        && s.days_studied_7 > 0
+        && s.days_studied_7 <= 3
+        && s.reviews_7 > 20)
+        .then(|| {
         note(
             Rule::FewDays,
             format!(
@@ -1215,6 +1231,8 @@ struct Tally {
     /// When each answer of the last 7 days came, and how long it took.
     answers_7d: Vec<(i64, i64)>,
     seconds_7d: Vec<f64>,
+    /// The oldest answer's age in days.
+    first_ago: Option<i64>,
 }
 
 impl Tally {
@@ -1224,7 +1242,10 @@ impl Tally {
         ago: impl Fn(i64) -> i64,
         target: impl Fn(i64) -> f64,
     ) -> Self {
-        let mut t = Self::default();
+        let mut t = Self {
+            first_ago: answers.first().map(|r| ago(r.reviewed_at)),
+            ..Self::default()
+        };
         for r in answers {
             let ago = ago(r.reviewed_at);
             if let Some(day) =
@@ -1235,7 +1256,9 @@ impl Tally {
             if ago < 7 {
                 t.reviews_7 += 1;
                 t.answers_7d.push((r.reviewed_at, r.duration_ms.unwrap_or(0)));
-                if let Some(ms) = r.duration_ms.filter(|ms| *ms > 0) {
+                if let Some(ms) =
+                    r.duration_ms.filter(|ms| *ms > 0 && r.measured)
+                {
                     t.seconds_7d
                         .push(num::i64_f64(ms.min(MAX_ANSWER_MS)) / 1000.0);
                 }
@@ -1300,6 +1323,9 @@ impl Tally {
             self.per_day.iter().take(7).filter(|n| **n > 0).count(),
         );
         s.reviews_7 = self.reviews_7;
+        // The six weeks read start 41 days back: an older first answer
+        // could lie before them.
+        s.first_answer_ago = self.first_ago.filter(|a| *a < 41);
         s.new_started_7d =
             self.new_7d.values().map(|c| num::usize_i64(c.len())).sum();
         s.answer_seconds = (self.seconds_7d.len() >= 20)
@@ -1684,6 +1710,23 @@ mod tests {
         s.new_started_7d = 0;
         s.decks[0].new_started_7d = 0;
         assert_eq!(first(&s), None);
+    }
+
+    #[test]
+    fn a_new_learner_is_measured_over_the_days_since_starting() {
+        // Started three days ago and studied on all three: no "few days".
+        let mut s = steady();
+        s.days_studied_7 = 3;
+        s.reviews_7 = 300;
+        s.first_answer_ago = Some(2);
+        assert_eq!(first(&s), None);
+        // 98 new cards in three days is 33 a day, not 14.
+        let mut s = steady();
+        s.new_started_7d = 98;
+        assert_eq!(first(&s), None);
+        s.first_answer_ago = Some(2);
+        assert_eq!(first(&s), Some(Rule::TooFast));
+        assert!(advise(&s)[0].text.contains("about 33 new cards a day"));
     }
 
     #[test]

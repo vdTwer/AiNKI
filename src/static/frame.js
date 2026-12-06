@@ -22,9 +22,21 @@ const loaded = import(new URL(document.body.dataset.module || '', location.href)
 let shown = '';
 let run = 0;
 
+// Set once the frame is torn down (the page moved on or dropped the card).
+let leaving = false;
+addEventListener('pagehide', () => { leaving = true; });
+// Firefox cancels a frame's pending loads as soon as the page starts to
+// leave, before pagehide: the module import then fails with nobody to see
+// it. A failed load is reported only if the frame is still here a moment
+// later (a frame that was dropped runs no more timers).
+const SETTLE_MS = 2000;
+
 /** Says so in the frame, and in the console, when the type fails. */
 function failed(/** @type {unknown} */ err) {
-  console.error('card type:', err);
+  if (leaving) return;
+  // The message as text too: a console that shows objects as handles
+  // (test runners) still says what went wrong.
+  console.error(`card type: ${err}`, err);
   const p = document.createElement('p');
   p.className = 'type-failed';
   p.textContent = 'This card type could not draw the card.';
@@ -46,7 +58,7 @@ addEventListener('message', async (e) => {
   try {
     mod = await loaded;
   } catch (err) {
-    failed(err);
+    setTimeout(() => failed(err), SETTLE_MS);
     return;
   }
   if (mine !== run) return;

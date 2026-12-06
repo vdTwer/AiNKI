@@ -626,10 +626,11 @@ fn due_short(clock: &scheduler::Clock, due: i64) -> String {
     if days <= 0 { "today".into() } else { format::days(days) }
 }
 
-/// Mean thinking time over the answers that were timed.
+/// Mean time over the answers the browser timed.
 fn average_seconds(history: &[serde_json::Value]) -> Option<f64> {
     let ms: Vec<i64> = history
         .iter()
+        .filter(|h| h["duration_measured"] == true)
         .filter_map(|h| h["duration_ms"].as_i64())
         .filter(|&m| m > 0)
         .collect();

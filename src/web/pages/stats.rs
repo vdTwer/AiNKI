@@ -181,13 +181,33 @@ fn stats_facts(d: &StatsPage, range: &str) -> Markup {
                 .round(),
         )
     });
-    let per_day = p.ms / p.active_days.max(1) / 60_000;
+    // Each "this week" goes back only as far as its data does.
+    let since = |d: Option<chrono::NaiveDate>| {
+        d.map(|d| format!("since {}", d.format("%-d %b")))
+    };
+    let span = since(p.since).unwrap_or_else(|| format!("this {range}"));
+    // Time per day over the days time was measured on.
+    let per_day = (p.timed_days > 0).then(|| {
+        num::f64_i64(
+            (num::i64_f64(p.ms) / num::i64_f64(p.timed_days) / 60_000.0)
+                .round(),
+        )
+    });
+    let time_note = match per_day {
+        None => "not measured".to_string(),
+        Some(0) => "under a minute a day".to_string(),
+        Some(m) => format!("{m} min a day"),
+    };
+    let time_note = match since(p.timed_since) {
+        Some(s) => format!("{time_note} {s}"),
+        None => time_note,
+    };
     let recall = p.recall();
     let aim = d.aim();
     html! {
         dl.facts4 {
             div.recall {
-                dt data-tip=(format!("Learned cards you remembered when they came due, this {range}: {} of {}.", format::number(recall.recalled), format::number(recall.reviews))) { "Recall" }
+                dt data-tip=(format!("Learned cards you remembered when they came due, {span}: {} of {}.", format::number(recall.recalled), format::number(recall.reviews))) { "Recall" }
                 dd { (format::percent(recall.share())) }
                 @match aim {
                     Some(a) => { dd.note { "aim " (format::percent(Some(a))) } },
@@ -200,14 +220,14 @@ fn stats_facts(d: &StatsPage, range: &str) -> Markup {
                 dd.note {
                     @match change {
                         Some(c) => { (if c >= 0 { "+" } else { "" }) (c) "% on last " (range) },
-                        None => { "this " (range) },
+                        None => { (span) },
                     }
                 }
             }
             div {
                 dt { "Time" }
                 dd { (duration_words(p.ms)) }
-                dd.note { (if per_day > 0 { format!("{per_day} min a day") } else { "under a minute a day".into() }) }
+                dd.note data-tip="Time on cards, as measured, divided over the days since it was first measured." { (time_note) }
             }
             div {
                 dt data-tip="Days in a row with at least one review." { "Streak" }
@@ -227,10 +247,11 @@ fn reviews_chart(user: &User, d: &StatsPage) -> Markup {
         if avg < 10.0 { format!("{avg:.1}") } else { format!("{avg:.0}") };
     let clock = user.clock();
     let weekly = p.bar_days > 1;
-    let title = if weekly {
-        format!("Reviews, last {} weeks", bars.len())
-    } else {
-        format!("Reviews, last {} days", bars.len())
+    // The bars go back to the first review, not to days before it.
+    let title = match p.since {
+        Some(d) => format!("Reviews since {}", d.format("%-d %b")),
+        None if weekly => format!("Reviews, last {} weeks", bars.len()),
+        None => format!("Reviews, last {} days", bars.len()),
     };
     let label = |day: chrono::NaiveDate| {
         if weekly {
@@ -242,12 +263,13 @@ fn reviews_chart(user: &User, d: &StatsPage) -> Markup {
         }
     };
     // The first bar's day, with its year once the bars span one.
+    let long = num::usize_i64(bars.len()) * p.bar_days > 300;
     let first = bars.first().map(|(day, _)| {
-        day.format(if weekly { "%b %Y" } else { "%-d %b" }).to_string()
+        day.format(if long { "%b %Y" } else { "%-d %b" }).to_string()
     });
     html! {
         section.chart {
-            div.chart-head { h2 { (title) } span.num data-tip="Reviews a day, counted from your first review if that came later." { (avg) " a day" } }
+            div.chart-head { h2 { (title) } span.num data-tip="Reviews a day, over the days since your first review if that came later." { (avg) " a day" } }
             div.bars role="img" aria-label=(format!("{title}, {} in all", p.reviews)) {
                 @for (i, (day, n)) in bars.iter().enumerate() {
                     span.today[i + 1 == bars.len()].none[*n == 0] data-tip=(format!("{}: {}", label(*day), count(*n, "review"))) style=(format!("height: {}px", if *n == 0 { 2 } else { (n * 96 / most).max(2) })) {}
@@ -367,30 +389,58 @@ fn sure_chart(d: &StatsPage) -> Markup {
     }
 }
 
+/// "0.8 s", "12 s", "2.5 min": a thinking time, short.
+fn seconds(ms: i64) -> String {
+    let (n, unit) = time_parts(ms);
+    format!("{n} {unit}")
+}
+
+/// A thinking time's number and unit, for `seconds`.
+fn time_parts(ms: i64) -> (String, &'static str) {
+    let s = num::i64_f64(ms) / 1000.0;
+    if s < 10.0 {
+        (format!("{s:.1}"), "s")
+    } else if s < 120.0 {
+        (format!("{s:.0}"), "s")
+    } else {
+        (format!("{:.1}", s / 60.0), "min")
+    }
+}
+
+/// Thinking times on a log scale, the median's bar in the middle.
 fn time_chart(d: &StatsPage) -> Markup {
-    let bins = &d.period.times;
-    let total: i64 = bins.iter().sum();
-    let most = bins.iter().copied().max().unwrap_or(0).max(1);
-    // The bin holding the middle answer.
-    let mut seen = 0;
-    let median = bins
-        .iter()
-        .position(|n| {
-            seen += n;
-            seen * 2 >= total
-        })
-        .unwrap_or(0);
-    html! {
-        @if total > 0 {
-            section.chart {
-                div.chart-head { h2 data-tip="From the card showing to you turning it over, as your browser measured it. Paused time and time in another tab are left out." { "Thinking time" } span.num { "median " (median) "–" (median + 1) " s" } }
-                div.bars.short role="img" aria-label=(format!("Cards by thinking time, {total} in all")) {
-                    @for (i, n) in bins.iter().enumerate() {
-                        span.today[i == median] data-tip=(format!("{}{} s: {}", i, if i == 11 { "+" } else { "" }, count(*n, "card"))) style=(format!("height: {}px", if *n == 0 { 2 } else { (n * 64 / most).max(2) })) {}
-                    }
+    let Some(t) = &d.period.times else { return html! {} };
+    let total: i64 = t.counts.iter().sum();
+    let most = t.counts.iter().copied().max().unwrap_or(0).max(1);
+    let range = |i: usize| {
+        let ends =
+            (i.checked_sub(1).and_then(|k| t.edges.get(k)), t.edges.get(i));
+        match ends {
+            (None, Some(hi)) => format!("under {}", seconds(*hi)),
+            (Some(lo), None) => format!("{} or more", seconds(*lo)),
+            (Some(lo), Some(hi)) => {
+                // "2.7–3.6 s": the unit once when both ends share it.
+                let ((l, lu), (h, hu)) = (time_parts(*lo), time_parts(*hi));
+                if lu == hu {
+                    format!("{l}–{h} {hu}")
+                } else {
+                    format!("{l} {lu}–{h} {hu}")
                 }
-                div.axis { span { "0 s" } span { "6 s" } span { "12 s+" } }
             }
+            (None, None) => String::new(),
+        }
+    };
+    let first = t.edges.first().copied().unwrap_or(0);
+    let last = t.edges.last().copied().unwrap_or(0);
+    html! {
+        section.chart {
+            div.chart-head { h2 data-tip="From the card showing to you turning it over, as your browser measured it. Paused time and time in another tab are left out. Bars grow by the same factor, so your median sits in the middle." { "Thinking time" } span.num { "median " (seconds(t.median_ms)) } }
+            div.bars.short role="img" aria-label=(format!("Cards by thinking time, {total} in all, median {}", seconds(t.median_ms))) {
+                @for (i, n) in t.counts.iter().enumerate() {
+                    span.today[i == crate::service::TimeBins::MIDDLE] data-tip=(format!("{}: {}", range(i), count(*n, "card"))) style=(format!("height: {}px", if *n == 0 { 2 } else { (n * 64 / most).max(2) })) {}
+                }
+            }
+            div.axis { span { "<" (seconds(first)) } span { (seconds(t.median_ms)) } span { (seconds(last)) "+" } }
         }
     }
 }

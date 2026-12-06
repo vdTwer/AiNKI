@@ -734,7 +734,8 @@ impl App {
         type Row = (i64, i64, i64, i64, i64, Option<i64>);
         // One JSON array: months of answers are tens of thousands of rows.
         let Json(rows): Json<Vec<Row>> = sqlx::query_scalar(
-            "SELECT json_group_array(json_array(reviewed_at, card_id, deck_id, rating, state_before, duration_ms))
+            "SELECT json_group_array(json_array(reviewed_at, card_id, deck_id, rating, state_before,
+                 CASE WHEN answer_ms IS NOT NULL THEN duration_ms END))
              FROM (SELECT * FROM review_log WHERE user_id = ? AND rating > 0 AND reviewed_at >= ?
                    ORDER BY reviewed_at, id)",
         )

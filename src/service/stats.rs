@@ -60,6 +60,16 @@ pub struct Period {
     /// what per-day averages divide by, so a new user's first week isn't
     /// spread over a month.
     pub active_days: i64,
+    /// The first answer's day, when it falls inside the stretch: the
+    /// stretch's numbers only go back to it.
+    pub since: Option<NaiveDate>,
+    /// The days of the stretch since time on cards was first measured (an
+    /// answer with a duration, or a timed first look), at most `days`: what
+    /// time per day divides by. 0 when nothing in the stretch was timed.
+    pub timed_days: i64,
+    /// The first timed day, when it falls inside the stretch after `since`
+    /// or with no answers before it.
+    pub timed_since: Option<NaiveDate>,
     pub reviews: i64,
     pub previous: i64,
     /// Whether answers go back to the start of the stretch before, so the
@@ -67,16 +77,17 @@ pub struct Period {
     pub comparable: bool,
     pub ms: i64,
     /// Answers by thinking time, from the front showing to the answer
-    /// showing, as the browser measured it: 0-1 s, 1-2 s, ..., 11 s and
-    /// more. Answers it didn't measure, and those whose time ran out, are
-    /// left out.
-    pub times: [i64; 12],
+    /// showing, as the browser measured it, binned around their median.
+    /// Answers it didn't measure, and those whose time ran out, are left
+    /// out. None without any.
+    pub times: Option<TimeBins>,
     /// Per deck with answers in the stretch: answers to learned cards that
     /// had come due, and how many were remembered.
     pub due: Vec<DeckRecall>,
-    /// Answers per bar, oldest first: each bar's first day.
+    /// Answers per bar, oldest first: each bar's first day. The bars end
+    /// today and go back to the first answer, at most over the stretch.
     pub bars: Vec<(NaiveDate, i64)>,
-    /// Days in one bar: a day, or a week for a year.
+    /// Days in one bar: a day, or a week when the bars span over a month.
     pub bar_days: i64,
 }
 
@@ -274,10 +285,10 @@ impl App {
         // A card on a day: its id and the day, counted from `from` (a day's
         // start), so a card studied on two days counts twice.
         let since = |from: i64| {
-            let sql = "SELECT COUNT(*), COUNT(DISTINCT card_id), COALESCE(SUM(duration_ms), 0),
+            let sql = "SELECT COUNT(*), COUNT(DISTINCT card_id), COALESCE(SUM(CASE WHEN answer_ms IS NOT NULL THEN duration_ms END), 0),
                     COALESCE(SUM(state_before = 2), 0), COALESCE(SUM(state_before = 2 AND rating > 1), 0),
-                    COALESCE(SUM(CASE WHEN duration_ms > 0 THEN duration_ms END), 0),
-                    COUNT(DISTINCT CASE WHEN duration_ms > 0 THEN card_id * 1000 + (reviewed_at - ?2) / 86400 END)
+                    COALESCE(SUM(CASE WHEN answer_ms IS NOT NULL THEN duration_ms END), 0),
+                    COUNT(DISTINCT CASE WHEN answer_ms IS NOT NULL THEN card_id * 1000 + (reviewed_at - ?2) / 86400 END)
                  FROM review_log
                  WHERE user_id = ?1 AND rating > 0 AND reviewed_at >= ?2 AND deck_id IN (SELECT value FROM json_each(?3))";
             let user_id = access.user_id();
@@ -413,13 +424,12 @@ impl App {
         let first_day = today - Duration::days(days - 1);
         let from = clock.day_start(first_day);
         let before = clock.day_start(today - Duration::days(2 * days - 1));
-        let bar_days = if days > 31 { 7 } else { 1 };
-        let mut p = Period { days, bar_days, ..Period::default() };
+        let mut p = Period { days, ..Period::default() };
         let ids = id_list(&deck_ids);
         // Per deck: answers now and before, time, and recall when due.
         let per_deck: Vec<(i64, i64, i64, i64, i64, i64)> = sqlx::query_as(
             "SELECT deck_id, COALESCE(SUM(reviewed_at >= ?1), 0), COALESCE(SUM(reviewed_at < ?1), 0),
-                COALESCE(SUM(CASE WHEN reviewed_at >= ?1 THEN duration_ms END), 0),
+                COALESCE(SUM(CASE WHEN reviewed_at >= ?1 AND answer_ms IS NOT NULL THEN duration_ms END), 0),
                 COALESCE(SUM(reviewed_at >= ?1 AND state_before = 2), 0),
                 COALESCE(SUM(reviewed_at >= ?1 AND state_before = 2 AND rating > 1), 0)
              FROM review_log WHERE user_id = ?2 AND rating > 0 AND reviewed_at >= ?3
@@ -441,41 +451,61 @@ impl App {
                 p.due.push(DeckRecall { deck_id, reviews, recalled });
             }
         }
-        // The very first answer, from the start of each deck's index.
-        let first: Option<i64> = sqlx::query_scalar(
+        // The very first answer, and the first with its time, from the start
+        // of each deck's index; and the first timed first look.
+        let (first, first_timed, first_look): (
+            Option<i64>,
+            Option<i64>,
+            Option<i64>,
+        ) = sqlx::query_as(
             "SELECT MIN((SELECT r.reviewed_at FROM review_log r
-                 WHERE r.deck_id = d.value AND r.user_id = ? AND r.rating > 0
-                 ORDER BY r.reviewed_at LIMIT 1))
-             FROM json_each(?) d",
+                     WHERE r.deck_id = d.value AND r.user_id = ?1 AND r.rating > 0
+                     ORDER BY r.reviewed_at LIMIT 1)),
+                 MIN((SELECT r.reviewed_at FROM review_log r
+                     WHERE r.deck_id = d.value AND r.user_id = ?1 AND r.rating > 0 AND r.answer_ms IS NOT NULL
+                     ORDER BY r.reviewed_at LIMIT 1)),
+                 (SELECT MIN(first_look_at) FROM cards
+                     WHERE user_id = ?1 AND first_look_ms IS NOT NULL AND deck_id IN (SELECT value FROM json_each(?2)))
+             FROM json_each(?2) d",
         )
         .bind(access.user_id())
         .bind(ids)
         .fetch_one(&self.db)
         .await?;
+        let first_timed = first_timed.into_iter().chain(first_look).min();
+        // Days from a first moment to today, within the stretch.
+        let span =
+            |at: i64| (today - clock.date_of(at).max(first_day)).num_days() + 1;
+        let inside =
+            |at: i64| Some(clock.date_of(at)).filter(|d| *d > first_day);
+        p.since = first.and_then(inside);
+        p.timed_days = first_timed.map_or(0, span);
+        p.timed_since = first_timed
+            .and_then(inside)
+            .filter(|t| p.since.is_none_or(|s| *t > s));
         p.comparable = first.is_some_and(|f| {
             clock.date_of(f) <= first_day - Duration::days(days)
         });
-        p.active_days = first.map_or(days, |f| {
-            (today - clock.date_of(f).max(first_day)).num_days() + 1
-        });
-        let bins: Vec<(i64, i64)> = sqlx::query_as(
-            "SELECT MIN(think_ms / 1000, 11), COUNT(*) FROM review_log
+        p.active_days = first.map_or(days, span);
+        // One JSON array: a year is tens of thousands of answers.
+        let Json(mut think): Json<Vec<i64>> = sqlx::query_scalar(
+            "SELECT json_group_array(think_ms) FROM review_log
              WHERE user_id = ? AND rating > 0 AND think_ms IS NOT NULL AND timed_out = 0 AND reviewed_at >= ?
-                AND deck_id IN (SELECT value FROM json_each(?))
-             GROUP BY 1",
+                AND deck_id IN (SELECT value FROM json_each(?))",
         )
         .bind(access.user_id())
         .bind(from)
         .bind(ids)
-        .fetch_all(&self.db)
+        .fetch_one(&self.db)
         .await?;
-        for (bin, n) in bins {
-            if let Some(b) = p.times.get_mut(num::i64_usize(bin)) {
-                *b = n;
-            }
-        }
-        p.bars =
-            self.bars(access, &deck_ids, first_day, days, bar_days).await?;
+        p.times = TimeBins::of(&mut think);
+        // Bars back to the first answer: none for days before it.
+        p.bar_days = if p.active_days > 31 { 7 } else { 1 };
+        let n = (p.active_days + p.bar_days - 1) / p.bar_days;
+        let bars_from = today - Duration::days(n * p.bar_days - 1);
+        p.bars = self
+            .bars(access, &deck_ids, bars_from, n * p.bar_days, p.bar_days)
+            .await?;
         Ok(p)
     }
 
@@ -531,7 +561,13 @@ pub(crate) struct Answer {
     pub rating: i64,
     pub state_before: CardState,
     pub reviewed_at: i64,
+    /// Time on the card: measured, or the server's rough guess.
     pub duration_ms: Option<i64>,
+    /// Whether the browser measured that time (`answer_ms` is set).
+    /// Before 2026-11-21, and without JavaScript, the duration is only the
+    /// server's rough guess (whole seconds, capped at a minute, pauses
+    /// included): time on Stats counts only measured answers.
+    pub measured: bool,
 }
 
 impl App {
@@ -543,9 +579,10 @@ impl App {
         access: &Access,
         since: i64,
     ) -> Result<Vec<Answer>> {
-        type Row = (i64, i64, i64, i64, i64, Option<i64>);
+        type Row = (i64, i64, i64, i64, i64, Option<i64>, bool);
         let Json(rows): Json<Vec<Row>> = sqlx::query_scalar(
-            "SELECT json_group_array(json_array(deck_id, card_id, rating, state_before, reviewed_at, duration_ms))
+            "SELECT json_group_array(json_array(deck_id, card_id, rating, state_before, reviewed_at, duration_ms,
+                 json(CASE WHEN answer_ms IS NOT NULL THEN 'true' ELSE 'false' END)))
              FROM (SELECT * FROM review_log WHERE user_id = ? AND rating > 0 AND source != 'import' AND reviewed_at >= ?
                    ORDER BY reviewed_at, id)",
         )
@@ -562,6 +599,7 @@ impl App {
                     state,
                     reviewed_at,
                     duration_ms,
+                    measured,
                 )| {
                     let state_before = CardState::from_stored(state)
                         .ok_or_else(|| {
@@ -576,6 +614,7 @@ impl App {
                         state_before,
                         reviewed_at,
                         duration_ms,
+                        measured,
                     })
                 },
             )
@@ -593,6 +632,97 @@ fn day_bounds(
         (clock.day_start(day), clock.day_start(day + Duration::days(1)))
     })
     .collect()
+}
+
+/// Thinking times in bars of equal width on a log scale, the median in
+/// the middle bar: times are skewed (a long tail of slow answers), and on
+/// a log scale they spread about evenly on both sides of the median.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TimeBins {
+    pub median_ms: i64,
+    /// Where each bar after the first starts, in ms; the first bar holds
+    /// everything below `edges[0]`, the last everything from its edge on.
+    pub edges: [i64; Self::BARS - 1],
+    pub counts: [i64; Self::BARS],
+}
+
+impl TimeBins {
+    /// Odd, so one bar sits in the middle.
+    pub const BARS: usize = 11;
+    pub const MIDDLE: usize = Self::BARS / 2;
+
+    /// Bins the times (sorted in place). The inner bars reach from the
+    /// median down to the 5th and up to the 95th percentile, whichever is
+    /// further, at least 1.5x and at most 10x either way; the first and
+    /// last bar hold the rest.
+    pub fn of(ms: &mut [i64]) -> Option<Self> {
+        if ms.is_empty() {
+            return None;
+        }
+        ms.sort_unstable();
+        let n = ms.len();
+        let get = |i: usize| ms.get(i).copied().unwrap_or(0);
+        let at = |q: usize| get((n - 1) * q / 100);
+        let median_ms = if n % 2 == 1 {
+            get(n / 2)
+        } else {
+            i64::midpoint(get(n / 2 - 1), get(n / 2))
+        };
+        // Floor at 100 ms so a zero median still gives a scale.
+        let m = num::i64_f64(median_ms.max(100));
+        let ln = |x: i64| (m / num::i64_f64(x.max(1))).ln().abs();
+        let reach = ln(at(5)).max(ln(at(95))).clamp(1.5_f64.ln(), 10_f64.ln());
+        // Inner bars (all but the two ends) share the reach evenly.
+        let step = 2.0 * reach / num::usize_f64(Self::BARS - 2);
+        let mut edges = [0; Self::BARS - 1];
+        for (k, e) in edges.iter_mut().enumerate() {
+            let from_middle =
+                num::usize_f64(k) + 0.5 - num::usize_f64(Self::MIDDLE);
+            *e = num::f64_i64((m * (from_middle * step).exp()).round());
+        }
+        let mut counts = [0; Self::BARS];
+        for t in ms.iter() {
+            // Never past the last bar: there is one more bar than edges.
+            if let Some(c) = counts.get_mut(edges.partition_point(|e| e <= t)) {
+                *c += 1;
+            }
+        }
+        Some(Self { median_ms, edges, counts })
+    }
+}
+
+#[cfg(test)]
+mod time_bins_tests {
+    use super::TimeBins;
+
+    #[test]
+    fn the_median_sits_in_the_middle_bar() {
+        // Skewed: most answers quick, a long tail of slow ones.
+        let mut ms: Vec<i64> = (0..200)
+            .map(|i| 1_500 + i * 15 + if i % 10 == 0 { 40_000 } else { 0 })
+            .collect();
+        let b = TimeBins::of(&mut ms).unwrap();
+        let m = TimeBins::MIDDLE;
+        assert!(b.edges[m - 1] <= b.median_ms && b.median_ms < b.edges[m]);
+        assert_eq!(b.counts.iter().sum::<i64>(), 200);
+        // Even on a log scale: the middle bar's ends are as far from the
+        // median by ratio.
+        let f = crate::num::i64_f64;
+        let (lo, hi) = (f(b.edges[m - 1]), f(b.edges[m]));
+        let m = f(b.median_ms.max(100));
+        assert!(((m / lo) - (hi / m)).abs() < 0.01);
+    }
+
+    #[test]
+    fn one_answer_or_none() {
+        assert_eq!(TimeBins::of(&mut []), None);
+        let b = TimeBins::of(&mut [3_000]).unwrap();
+        assert_eq!(b.median_ms, 3_000);
+        assert_eq!(b.counts[TimeBins::MIDDLE], 1);
+        // At least 1.5x either way.
+        assert_eq!(b.edges[0], 2_000);
+        assert_eq!(b.edges[TimeBins::BARS - 2], 4_500);
+    }
 }
 
 /// How far back the streak looks, in days.
