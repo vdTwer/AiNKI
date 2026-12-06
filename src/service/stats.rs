@@ -60,6 +60,16 @@ pub struct Period {
     /// what per-day averages divide by, so a new user's first week isn't
     /// spread over a month.
     pub active_days: i64,
+    /// The first answer's day, when it falls inside the stretch: the
+    /// stretch's numbers only go back to it.
+    pub since: Option<NaiveDate>,
+    /// The days of the stretch since time on cards was first measured (an
+    /// answer with a duration, or a timed first look), at most `days`: what
+    /// time per day divides by. 0 when nothing in the stretch was timed.
+    pub timed_days: i64,
+    /// The first timed day, when it falls inside the stretch after `since`
+    /// or with no answers before it.
+    pub timed_since: Option<NaiveDate>,
     pub reviews: i64,
     pub previous: i64,
     /// Whether answers go back to the start of the stretch before, so the
@@ -74,9 +84,10 @@ pub struct Period {
     /// Per deck with answers in the stretch: answers to learned cards that
     /// had come due, and how many were remembered.
     pub due: Vec<DeckRecall>,
-    /// Answers per bar, oldest first: each bar's first day.
+    /// Answers per bar, oldest first: each bar's first day. The bars end
+    /// today and go back to the first answer, at most over the stretch.
     pub bars: Vec<(NaiveDate, i64)>,
-    /// Days in one bar: a day, or a week for a year.
+    /// Days in one bar: a day, or a week when the bars span over a month.
     pub bar_days: i64,
 }
 
@@ -413,8 +424,7 @@ impl App {
         let first_day = today - Duration::days(days - 1);
         let from = clock.day_start(first_day);
         let before = clock.day_start(today - Duration::days(2 * days - 1));
-        let bar_days = if days > 31 { 7 } else { 1 };
-        let mut p = Period { days, bar_days, ..Period::default() };
+        let mut p = Period { days, ..Period::default() };
         let ids = id_list(&deck_ids);
         // Per deck: answers now and before, time, and recall when due.
         let per_deck: Vec<(i64, i64, i64, i64, i64, i64)> = sqlx::query_as(
@@ -441,23 +451,42 @@ impl App {
                 p.due.push(DeckRecall { deck_id, reviews, recalled });
             }
         }
-        // The very first answer, from the start of each deck's index.
-        let first: Option<i64> = sqlx::query_scalar(
+        // The very first answer, and the first with its time, from the start
+        // of each deck's index; and the first timed first look.
+        let (first, first_timed, first_look): (
+            Option<i64>,
+            Option<i64>,
+            Option<i64>,
+        ) = sqlx::query_as(
             "SELECT MIN((SELECT r.reviewed_at FROM review_log r
-                 WHERE r.deck_id = d.value AND r.user_id = ? AND r.rating > 0
-                 ORDER BY r.reviewed_at LIMIT 1))
-             FROM json_each(?) d",
+                     WHERE r.deck_id = d.value AND r.user_id = ?1 AND r.rating > 0
+                     ORDER BY r.reviewed_at LIMIT 1)),
+                 MIN((SELECT r.reviewed_at FROM review_log r
+                     WHERE r.deck_id = d.value AND r.user_id = ?1 AND r.rating > 0 AND r.duration_ms > 0
+                     ORDER BY r.reviewed_at LIMIT 1)),
+                 (SELECT MIN(first_look_at) FROM cards
+                     WHERE user_id = ?1 AND first_look_ms IS NOT NULL AND deck_id IN (SELECT value FROM json_each(?2)))
+             FROM json_each(?2) d",
         )
         .bind(access.user_id())
         .bind(ids)
         .fetch_one(&self.db)
         .await?;
+        let first_timed = first_timed.into_iter().chain(first_look).min();
+        // Days from a first moment to today, within the stretch.
+        let span =
+            |at: i64| (today - clock.date_of(at).max(first_day)).num_days() + 1;
+        let inside =
+            |at: i64| Some(clock.date_of(at)).filter(|d| *d > first_day);
+        p.since = first.and_then(inside);
+        p.timed_days = first_timed.map_or(0, span);
+        p.timed_since = first_timed
+            .and_then(inside)
+            .filter(|t| p.since.is_none_or(|s| *t > s));
         p.comparable = first.is_some_and(|f| {
             clock.date_of(f) <= first_day - Duration::days(days)
         });
-        p.active_days = first.map_or(days, |f| {
-            (today - clock.date_of(f).max(first_day)).num_days() + 1
-        });
+        p.active_days = first.map_or(days, span);
         let bins: Vec<(i64, i64)> = sqlx::query_as(
             "SELECT MIN(think_ms / 1000, 11), COUNT(*) FROM review_log
              WHERE user_id = ? AND rating > 0 AND think_ms IS NOT NULL AND timed_out = 0 AND reviewed_at >= ?
@@ -474,8 +503,13 @@ impl App {
                 *b = n;
             }
         }
-        p.bars =
-            self.bars(access, &deck_ids, first_day, days, bar_days).await?;
+        // Bars back to the first answer: none for days before it.
+        p.bar_days = if p.active_days > 31 { 7 } else { 1 };
+        let n = (p.active_days + p.bar_days - 1) / p.bar_days;
+        let bars_from = today - Duration::days(n * p.bar_days - 1);
+        p.bars = self
+            .bars(access, &deck_ids, bars_from, n * p.bar_days, p.bar_days)
+            .await?;
         Ok(p)
     }
 

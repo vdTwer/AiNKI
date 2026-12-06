@@ -181,13 +181,33 @@ fn stats_facts(d: &StatsPage, range: &str) -> Markup {
                 .round(),
         )
     });
-    let per_day = p.ms / p.active_days.max(1) / 60_000;
+    // Each "this week" goes back only as far as its data does.
+    let since = |d: Option<chrono::NaiveDate>| {
+        d.map(|d| format!("since {}", d.format("%-d %b")))
+    };
+    let span = since(p.since).unwrap_or_else(|| format!("this {range}"));
+    // Time per day over the days time was measured on.
+    let per_day = (p.timed_days > 0).then(|| {
+        num::f64_i64(
+            (num::i64_f64(p.ms) / num::i64_f64(p.timed_days) / 60_000.0)
+                .round(),
+        )
+    });
+    let time_note = match per_day {
+        None => "not measured".to_string(),
+        Some(0) => "under a minute a day".to_string(),
+        Some(m) => format!("{m} min a day"),
+    };
+    let time_note = match since(p.timed_since) {
+        Some(s) => format!("{time_note} {s}"),
+        None => time_note,
+    };
     let recall = p.recall();
     let aim = d.aim();
     html! {
         dl.facts4 {
             div.recall {
-                dt data-tip=(format!("Learned cards you remembered when they came due, this {range}: {} of {}.", format::number(recall.recalled), format::number(recall.reviews))) { "Recall" }
+                dt data-tip=(format!("Learned cards you remembered when they came due, {span}: {} of {}.", format::number(recall.recalled), format::number(recall.reviews))) { "Recall" }
                 dd { (format::percent(recall.share())) }
                 @match aim {
                     Some(a) => { dd.note { "aim " (format::percent(Some(a))) } },
@@ -200,14 +220,14 @@ fn stats_facts(d: &StatsPage, range: &str) -> Markup {
                 dd.note {
                     @match change {
                         Some(c) => { (if c >= 0 { "+" } else { "" }) (c) "% on last " (range) },
-                        None => { "this " (range) },
+                        None => { (span) },
                     }
                 }
             }
             div {
                 dt { "Time" }
                 dd { (duration_words(p.ms)) }
-                dd.note { (if per_day > 0 { format!("{per_day} min a day") } else { "under a minute a day".into() }) }
+                dd.note data-tip="Time on cards, as measured, divided over the days since it was first measured." { (time_note) }
             }
             div {
                 dt data-tip="Days in a row with at least one review." { "Streak" }
@@ -227,10 +247,11 @@ fn reviews_chart(user: &User, d: &StatsPage) -> Markup {
         if avg < 10.0 { format!("{avg:.1}") } else { format!("{avg:.0}") };
     let clock = user.clock();
     let weekly = p.bar_days > 1;
-    let title = if weekly {
-        format!("Reviews, last {} weeks", bars.len())
-    } else {
-        format!("Reviews, last {} days", bars.len())
+    // The bars go back to the first review, not to days before it.
+    let title = match p.since {
+        Some(d) => format!("Reviews since {}", d.format("%-d %b")),
+        None if weekly => format!("Reviews, last {} weeks", bars.len()),
+        None => format!("Reviews, last {} days", bars.len()),
     };
     let label = |day: chrono::NaiveDate| {
         if weekly {
@@ -242,12 +263,13 @@ fn reviews_chart(user: &User, d: &StatsPage) -> Markup {
         }
     };
     // The first bar's day, with its year once the bars span one.
+    let long = num::usize_i64(bars.len()) * p.bar_days > 300;
     let first = bars.first().map(|(day, _)| {
-        day.format(if weekly { "%b %Y" } else { "%-d %b" }).to_string()
+        day.format(if long { "%b %Y" } else { "%-d %b" }).to_string()
     });
     html! {
         section.chart {
-            div.chart-head { h2 { (title) } span.num data-tip="Reviews a day, counted from your first review if that came later." { (avg) " a day" } }
+            div.chart-head { h2 { (title) } span.num data-tip="Reviews a day, over the days since your first review if that came later." { (avg) " a day" } }
             div.bars role="img" aria-label=(format!("{title}, {} in all", p.reviews)) {
                 @for (i, (day, n)) in bars.iter().enumerate() {
                     span.today[i + 1 == bars.len()].none[*n == 0] data-tip=(format!("{}: {}", label(*day), count(*n, "review"))) style=(format!("height: {}px", if *n == 0 { 2 } else { (n * 96 / most).max(2) })) {}

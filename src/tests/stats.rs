@@ -122,8 +122,17 @@ async fn a_new_user_is_averaged_over_the_days_since_starting() {
     }
     let p = app.period(&a, None, 30).await.unwrap();
     assert_eq!((p.reviews, p.active_days, p.comparable), (30, 3, false));
+    let today = a.user.clock().today();
+    assert_eq!(p.since, Some(today - Duration::days(2)));
+    assert_eq!(
+        (p.timed_days, p.timed_since),
+        (3, None),
+        "timed from the start"
+    );
+    // No bars for the days before the first answer.
     assert_eq!(p.bar_days, 1);
-    assert_eq!(p.bars.len(), 30);
+    assert_eq!(p.bars.len(), 3);
+    assert_eq!(p.bars[0].0, today - Duration::days(2));
     assert_eq!(p.bars.iter().map(|(_, n)| n).sum::<i64>(), 30);
     assert_eq!(p.bars.last().unwrap().1, 10, "today's bar comes last");
     assert_eq!(p.bars.last().unwrap().0, a.user.clock().today());
@@ -132,9 +141,55 @@ async fn a_new_user_is_averaged_over_the_days_since_starting() {
     let l = Log { days_ago: 60, ..Log::default() };
     log(&app, &a, card.id, deck.id, l).await;
     let p = app.period(&a, None, 30).await.unwrap();
-    assert_eq!((p.active_days, p.comparable), (30, true));
+    assert_eq!((p.active_days, p.comparable, p.since), (30, true, None));
+    assert_eq!(p.bars.len(), 30);
     let week = app.period(&a, None, 7).await.unwrap();
     assert_eq!((week.active_days, week.comparable), (7, true));
+}
+
+#[tokio::test]
+async fn time_a_day_counts_only_the_days_it_was_measured() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let deck = app.create_deck(&a, "Facts", "", None).await.unwrap();
+    let card =
+        app.create_card(&a, deck.id, NewCard::new("q", "a")).await.unwrap();
+    // Untimed answers from 44 days ago, timed ones (a minute each) for
+    // the last four days.
+    for days_ago in [44, 30, 20, 10, 5] {
+        let l = Log { days_ago, duration_ms: None, ..Log::default() };
+        log(&app, &a, card.id, deck.id, l).await;
+    }
+    for days_ago in 0..4 {
+        let l = Log { days_ago, duration_ms: Some(60_000), ..Log::default() };
+        log(&app, &a, card.id, deck.id, l).await;
+    }
+    let today = a.user.clock().today();
+    let p = app.period(&a, None, 30).await.unwrap();
+    assert_eq!((p.active_days, p.since), (30, None));
+    assert_eq!(p.timed_days, 4);
+    assert_eq!(p.timed_since, Some(today - Duration::days(3)));
+    assert_eq!(p.ms, 240_000);
+
+    // A year: the bars go back to the first answer, in weeks.
+    let y = app.period(&a, None, 364).await.unwrap();
+    assert_eq!(
+        (y.active_days, y.since),
+        (45, Some(today - Duration::days(44)))
+    );
+    assert_eq!((y.bar_days, y.bars.len()), (7, 7));
+    assert!(y.bars[0].0 <= today - Duration::days(44));
+    assert_eq!(y.bars.iter().map(|(_, n)| n).sum::<i64>(), 9);
+
+    // Nothing timed in the stretch's days: none.
+    let none = app.period(&a, None, 7).await.unwrap();
+    assert_eq!(none.timed_days, 4);
+    sqlx::query("UPDATE review_log SET duration_ms = NULL")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    let none = app.period(&a, None, 7).await.unwrap();
+    assert_eq!((none.timed_days, none.timed_since), (0, None));
 }
 
 #[tokio::test]
@@ -310,4 +365,28 @@ async fn first_looks_count_as_time_studied() {
     // The session began when the look's card showed.
     let start = app.session_start(&a).await.unwrap().unwrap();
     assert!((crate::now() - 151..=crate::now() - 149).contains(&start));
+}
+
+#[tokio::test]
+async fn a_new_learner_who_studied_every_day_gets_no_spread_tip() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let deck = app.create_deck(&a, "Facts", "", None).await.unwrap();
+    let card =
+        app.create_card(&a, deck.id, NewCard::new("q", "a")).await.unwrap();
+    // Started yesterday, studied both days.
+    for days_ago in [0, 1] {
+        log(&app, &a, card.id, deck.id, Log { days_ago, ..Log::default() })
+            .await;
+    }
+    let w = app.week(&a).await.unwrap();
+    assert_eq!((w.days_studied, w.days_known), (2, 2));
+    assert_eq!(w.tip, crate::insight::Tip::Nothing);
+
+    // Two days out of a known week is too few.
+    let l = Log { days_ago: 20, ..Log::default() };
+    log(&app, &a, card.id, deck.id, l).await;
+    let w = app.week(&a).await.unwrap();
+    assert_eq!((w.days_studied, w.days_known), (2, 7));
+    assert_eq!(w.tip, crate::insight::Tip::Spread);
 }

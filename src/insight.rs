@@ -53,6 +53,9 @@ pub struct Week {
     pub reviews: i64,
     pub minutes: f64,
     pub days_studied: i64,
+    /// The days of the week since the first answer ever, at most 7: a
+    /// learner who started on Tuesday hasn't skipped Monday.
+    pub days_known: i64,
     pub new_cards: i64,
     pub retention: Option<f64>,
     /// Desired retention over the decks reviewed, weighted by reviews.
@@ -67,7 +70,9 @@ impl Week {
     /// against its aim (once the sample says something), then spreading
     /// the reviews over more days.
     fn best_tip(&self) -> Tip {
-        let spread = self.reviews > 0 && self.days_studied < 4;
+        // Fewer than four days in seven, over the days there was a choice.
+        let spread =
+            self.reviews > 0 && self.days_studied * 7 < 4 * self.days_known;
         match (self.attention, self.retention, self.target) {
             (1.., _, _) => Tip::Attention,
             (_, Some(r), Some(t))
@@ -186,6 +191,15 @@ impl App {
                 target_sum += targets.get(&r.deck_id).copied().unwrap_or(0.9);
             }
         }
+        let first: Option<i64> = sqlx::query_scalar(
+            "SELECT MIN(reviewed_at) FROM review_log WHERE user_id = ? AND rating > 0 AND source != 'import'",
+        )
+        .bind(access.user_id())
+        .fetch_one(&self.db)
+        .await?;
+        let days_known = first.map_or(7, |f| {
+            (today - clock.date_of(f)).num_days().clamp(0, 6) + 1
+        });
         let ids: Vec<i64> = targets.keys().copied().collect();
         ms += self.look_ms(access, &ids, start, start).await?.0;
         let retention =
@@ -195,6 +209,7 @@ impl App {
             reviews,
             minutes: num::i64_f64(ms) / 60_000.0,
             days_studied: num::usize_i64(days.len()),
+            days_known,
             new_cards: num::usize_i64(new_cards.len()),
             retention,
             target,
