@@ -22,9 +22,17 @@ const loaded = import(new URL(document.body.dataset.module || '', location.href)
 let shown = '';
 let run = 0;
 
+// Set once the frame is torn down (the study page moved on): a module still
+// loading then fails with nobody to see it, and that is no type's fault.
+let leaving = false;
+addEventListener('pagehide', () => { leaving = true; });
+
 /** Says so in the frame, and in the console, when the type fails. */
 function failed(/** @type {unknown} */ err) {
-  console.error('card type:', err);
+  if (leaving) return;
+  // The message as text too: a console that shows objects as handles
+  // (test runners) still says what went wrong.
+  console.error(`card type: ${err}`, err);
   const p = document.createElement('p');
   p.className = 'type-failed';
   p.textContent = 'This card type could not draw the card.';
