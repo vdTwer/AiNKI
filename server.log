@@ -1,0 +1,1 @@
+[2m2026-12-05T23:00:27.091798Z[0m [33m WARN[0m [2mainki[0m[2m:[0m AINKI_PUBLIC_URL is not set; the public address is taken from request headers. Set it (e.g. https://cards.example.com) before exposing AiNKI or connecting Claude.

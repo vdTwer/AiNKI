@@ -34,35 +34,41 @@ pub(crate) fn auth_form(
         title,
         None,
         html! {
-            h1.brand-big { (logo(28)) "AiNKI" }
-            p.muted.tagline { "Remember what you learn." }
-            h2.sr-only { (title) }
-            @if let Some(e) = error { p.notice role="alert" { (e) } }
-            @if next.is_some_and(|n| n.starts_with("/oauth/")) {
-                p.notice { "Log in to connect an app to your AiNKI account." }
-            }
-            form.auth method="post" action=(action) {
-                label {
-                    "Name"
-                    input type="text" name="username" placeholder=[(!signup).then_some("name or name#1234")] required autocomplete="username" autocapitalize="none" autocorrect="off";
+            section.set.auth-set {
+                div.set-about {
+                    h1.brand-big { (logo(28)) "AiNKI" }
+                    p.tagline { "Remember what you learn." }
                 }
-                label {
-                    "Password"
-                    input type="password" name="password" required minlength=(if signup { "8" } else { "1" })
-                        autocomplete=(if signup { "new-password" } else { "current-password" });
+                div.set-rows {
+                    h2.sr-only { (title) }
+                    @if let Some(e) = error { p.notice role="alert" { (e) } }
+                    @if next.is_some_and(|n| n.starts_with("/oauth/")) {
+                        p.notice { "Log in to connect an app to your AiNKI account." }
+                    }
+                    form.auth method="post" action=(action) {
+                        label {
+                            "Name"
+                            input type="text" name="username" placeholder=[(!signup).then_some("name or name#1234")] required autocomplete="username" autocapitalize="none" autocorrect="off";
+                        }
+                        label {
+                            "Password"
+                            input type="password" name="password" required minlength=(if signup { "8" } else { "1" })
+                                autocomplete=(if signup { "new-password" } else { "current-password" });
+                        }
+                        @if let Some(n) = next { input type="hidden" name="next" value=(n); }
+                        @if signup {
+                            input type="hidden" name="timezone" id="tz" value="";
+                        }
+                        button.btn.primary type="submit" { (title) }
+                    }
+                    @if signup {
+                        p.auth-foot { "Already have an account? " a href=(format!("/login{next_q}")) { "Log in" } }
+                    } @else if allow_signup {
+                        p.auth-foot { "New here? " a href=(format!("/signup{next_q}")) { "Create an account" } }
+                    } @else {
+                        p.auth-foot { "New here? AiNKI is invite only. Ask someone who uses it." }
+                    }
                 }
-                @if let Some(n) = next { input type="hidden" name="next" value=(n); }
-                @if signup {
-                    input type="hidden" name="timezone" id="tz" value="";
-                }
-                button.btn.primary type="submit" { (title) }
-            }
-            @if signup {
-                p.auth-foot { "Already have an account? " a href=(format!("/login{next_q}")) { "Log in" } }
-            } @else if allow_signup {
-                p.auth-foot { "New here? " a href=(format!("/signup{next_q}")) { "Create an account" } }
-            } @else {
-                p.auth-foot { "New here? AiNKI is invite only. Ask someone who uses it." }
             }
         },
     )
