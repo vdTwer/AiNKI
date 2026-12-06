@@ -2,9 +2,9 @@
 //! decks it is made from never change.
 
 use super::*;
-use crate::{merge::MergeInput, multi::Split};
+use crate::merge::MergeInput;
 
-const LIST: &str = "- one\n- two\n- three";
+const LIST: &str = "- {{one}}\n- {{two}}\n- {{three}}";
 
 /// Two decks with two cards each, one card answered once.
 async fn two_decks(app: &App, a: &Access) -> (i64, i64) {
@@ -13,13 +13,9 @@ async fn two_decks(app: &App, a: &Access) -> (i64, i64) {
     app.create_card(a, spanish.id, NewCard::new("hablar", "to speak"))
         .await
         .unwrap();
-    app.create_card(
-        a,
-        spanish.id,
-        NewCard { multi: Some(Split::List), ..NewCard::new("Numbers?", LIST) },
-    )
-    .await
-    .unwrap();
+    app.create_card(a, spanish.id, NewCard::new("Numbers?", LIST))
+        .await
+        .unwrap();
     app.create_card(a, french.id, NewCard::new("parler", "to speak"))
         .await
         .unwrap();
@@ -127,7 +123,7 @@ async fn a_fresh_multicard_copy_keeps_its_items_but_not_their_memory() {
     };
     let (copies, _) = app.list_cards(&a, &filter).await.unwrap();
     let copy = copies.iter().find(|c| c.front == "Numbers?").unwrap();
-    assert_eq!(copy.multi, Some(Split::List));
+    assert!(copy.cloze);
     let items = app.card_items(copy).await.unwrap();
     assert_eq!(
         items.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(),
@@ -180,7 +176,7 @@ async fn keeping_progress_copies_the_schedule_of_cards_and_items() {
     };
     assert_eq!(sched(copy), sched(&original));
     let items = app.card_items(copy).await.unwrap();
-    let item_sched = |i: &crate::multi::CardItem| {
+    let item_sched = |i: &crate::cloze::CardItem| {
         (
             i.position,
             i.text.clone(),

@@ -6,9 +6,12 @@
 )]
 use crate::web::*;
 
-/// Whether the back offers a split into cards.
+/// Whether the back offers a split into cards: at least two items, marked
+/// or listed.
 pub(crate) fn splittable(card: &Card) -> bool {
-    card.multi.is_some() || !multi::splits(&card.back).is_empty()
+    cloze::splits(&card.back)
+        .into_iter()
+        .any(|how| cloze::items(&card.back, how).is_some_and(|i| i.len() >= 2))
 }
 
 /// What the coach noticed about a card, each with what can be done. The
@@ -26,8 +29,8 @@ pub(crate) fn coach_box(card: &Card, flags: &[coach::Flag]) -> Markup {
                             p.muted.small { "Each lapse sends it back to short gaps, so it costs more time than many easy cards. Rewrite it so it asks one clear thing, add an image or a memory hook, or split it. Suspending takes it out of your reviews." }
                         }
                         form.actions method="post" action=(format!("/cards/{id}/keep-{}", f.kind.as_str())) {
-                            @if f.kind != coach::Kind::Duplicate && card.multi.is_none() && coach::list_items(&card.back) >= 2 {
-                                button.btn type="submit" formaction=(format!("/cards/{id}/learn-items")) { "Learn item by item" }
+                            @if f.kind != coach::Kind::Duplicate && !card.cloze && coach::list_items(&card.back) >= 2 {
+                                button.btn type="submit" formaction=(format!("/cards/{id}/learn-items")) { "Make it a cloze" }
                             }
                             @if f.kind != coach::Kind::Duplicate && splittable(card) {
                                 a.btn href=(format!("/cards/{id}/split")) { "Split into cards…" }
@@ -122,8 +125,8 @@ fn look_row(a: &coach::Attention, f: &coach::Flag, deck: &str) -> Markup {
             form.look-acts method="post" action=(format!("/cards/{id}/keep-{}", f.kind.as_str())) {
                 @if let Some(other) = f.other_card {
                     a.go href=(format!("/cards/{other}")) { "Compare" }
-                } @else if f.kind != coach::Kind::Duplicate && card.multi.is_none() && coach::list_items(&card.back) >= 2 {
-                    button.link.go type="submit" formaction=(format!("/cards/{id}/learn-items")) { "Make it a multicard" }
+                } @else if f.kind != coach::Kind::Duplicate && !card.cloze && coach::list_items(&card.back) >= 2 {
+                    button.link.go type="submit" formaction=(format!("/cards/{id}/learn-items")) { "Make it a cloze" }
                 } @else if splittable(card) {
                     a.go href=(format!("/cards/{id}/split")) { "Split into cards" }
                 }
@@ -138,12 +141,13 @@ fn look_row(a: &coach::Attention, f: &coach::Flag, deck: &str) -> Markup {
 /// original front. Without items, the card itself and an empty one.
 pub(crate) fn split_drafts(
     card: &Card,
-    items: &[multi::CardItem],
+    items: &[cloze::CardItem],
 ) -> Vec<(String, String)> {
     let texts: Vec<String> = if items.is_empty() {
-        multi::splits(&card.back)
-            .first()
-            .and_then(|&how| multi::items(&card.back, how))
+        cloze::splits(&card.back)
+            .into_iter()
+            .filter_map(|how| cloze::items(&card.back, how))
+            .find(|i| i.len() >= 2)
             .unwrap_or_default()
     } else {
         items.iter().map(|i| i.text.clone()).collect()
@@ -179,25 +183,30 @@ pub(crate) fn split_view(
         html! {
             (parent(&format!("/cards/{id}"), "Back to the card"))
             h1 { "Split into cards" }
-            p.muted { "One thing per card is easier to remember. Each new card starts fresh. Change the fronts so each asks for exactly its answer." }
+            p.muted.lede { "One thing per card is easier to remember. Each new card starts fresh. Change the fronts so each asks for exactly its answer." }
             (form_error(error))
             form.split-form method="post" action=(format!("/cards/{id}/split")) {
                 @for (n, (front, back)) in drafts.iter().enumerate() {
-                    div.sheet {
-                        div.face-edit data-face="front" {
-                            label.face-label for=(format!("front_{n}")) { "Card " (n + 1) ": front" }
-                            textarea id=(format!("front_{n}")) name=(format!("front_{n}")) rows="2" { (front) }
-                        }
-                        hr.divider;
-                        div.face-edit data-face="back" {
-                            label.face-label for=(format!("back_{n}")) { "Back" }
-                            textarea id=(format!("back_{n}")) name=(format!("back_{n}")) rows="2" { (back) }
+                    section.set {
+                        div.set-about { h2 { "Card " (n + 1) } @if n == 0 { p { "Leave a card empty to skip it." } } }
+                        div.set-rows {
+                            label.set-field { "Front"
+                                textarea id=(format!("front_{n}")) name=(format!("front_{n}")) rows="2" { (front) }
+                            }
+                            label.set-field { "Back"
+                                textarea id=(format!("back_{n}")) name=(format!("back_{n}")) rows="2" { (back) }
+                            }
                         }
                     }
                 }
-                p.small { a href=(format!("/cards/{id}/split?n={}", drafts.len() + 1)) { "One more card" } " · Leave a card empty to skip it." }
-                label.check { input type="checkbox" name="keep" value="1" checked[keep]; " Keep the original card, suspended" }
-                div.form-foot { button.btn.primary.wide type="submit" { "Make " (drafts.len()) " cards" } }
+                section.set {
+                    div.set-about { h2 { "The original" } }
+                    div.set-rows {
+                        label.set-row { span { "Keep the original card, suspended" } input.switch type="checkbox" role="switch" name="keep" value="1" checked[keep]; }
+                        p.set-links { a.go href=(format!("/cards/{id}/split?n={}", drafts.len() + 1)) { "One more card" } }
+                    }
+                }
+                div.form-foot.set-foot { button.btn.primary type="submit" { "Make " (drafts.len()) " cards" } }
             }
         },
     )

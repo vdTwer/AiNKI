@@ -235,10 +235,10 @@ impl App {
             back: String,
             front_image: Option<String>,
             back_image: Option<String>,
-            multi: Option<crate::multi::Split>,
+            cloze: bool,
         }
         let cards: Vec<Src> = sqlx::query_as(
-            "SELECT front, back, front_image, back_image, multi FROM cards WHERE deck_id = ? ORDER BY position, id",
+            "SELECT front, back, front_image, back_image, cloze FROM cards WHERE deck_id = ? ORDER BY position, id",
         )
         .bind(share.deck_id)
         .fetch_all(&self.db)
@@ -278,9 +278,9 @@ impl App {
                     "shared",
                 )
                 .await?;
-            if c.multi.is_some() {
+            if c.cloze {
                 let copy = self.card(access, id).await?;
-                self.sync_items(&copy, c.multi).await?;
+                self.sync_items(&copy).await?;
             }
         }
         Ok(deck)

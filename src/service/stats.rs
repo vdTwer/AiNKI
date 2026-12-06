@@ -18,7 +18,9 @@ pub struct Stats {
     /// Different cards answered today (a card can be answered more than once).
     pub cards_today: i64,
     pub minutes_today: f64,
-    /// Share of today's answers that weren't Again.
+    /// Today's cards whose first answer today wasn't Again.
+    pub cards_right_today: i64,
+    /// Their share of today's cards.
     pub right_today: Option<f64>,
     /// Share of mature-ish (review-state) recalls that succeeded, last 30 days.
     pub true_retention_30d: Option<f64>,
@@ -32,19 +34,20 @@ pub struct Stats {
     pub average_retrievability: Option<f64>,
     /// The same per deck, by deck id.
     pub recall_by_deck: Vec<(i64, f64)>,
-    /// Typical thinking time per answer over the last 30 days, in seconds.
-    pub seconds_per_review: Option<f64>,
+    /// Time a card takes on the day it is studied, misses and repeats
+    /// included, over the last 30 days, in seconds.
+    pub seconds_per_card: Option<f64>,
 }
 
 impl Stats {
-    /// Thinking time when there's too little history to measure it.
-    const GUESS_SECONDS_PER_REVIEW: f64 = 12.0;
+    /// Time per card when there's too little history to measure it.
+    const GUESS_SECONDS_PER_CARD: f64 = 15.0;
 
-    /// Whole minutes `cards` answers take, rounded up: measured thinking
-    /// time once there's enough history, a rough guess before.
+    /// Whole minutes `cards` take, rounded up: the measured time per card
+    /// once there's enough history, a rough guess before.
     pub fn minutes_for(&self, cards: i64) -> i64 {
         let seconds =
-            self.seconds_per_review.unwrap_or(Self::GUESS_SECONDS_PER_REVIEW);
+            self.seconds_per_card.unwrap_or(Self::GUESS_SECONDS_PER_CARD);
         num::f64_i64((num::i64_f64(cards) * seconds / 60.0).ceil())
     }
 }
@@ -53,23 +56,54 @@ impl Stats {
 #[derive(Debug, Clone, Default)]
 pub struct Period {
     pub days: i64,
+    /// The days of the stretch since the first answer, at most `days`:
+    /// what per-day averages divide by, so a new user's first week isn't
+    /// spread over a month.
+    pub active_days: i64,
     pub reviews: i64,
     pub previous: i64,
+    /// Whether answers go back to the start of the stretch before, so the
+    /// two stretches compare.
+    pub comparable: bool,
     pub ms: i64,
-    /// Answers by thinking time: 0-1 s, 1-2 s, ..., 11 s and more.
+    /// Answers by thinking time, from the front showing to the answer
+    /// showing, as the browser measured it: 0-1 s, 1-2 s, ..., 11 s and
+    /// more. Answers it didn't measure, and those whose time ran out, are
+    /// left out.
     pub times: [i64; 12],
+    /// Per deck with answers in the stretch: answers to learned cards that
+    /// had come due, and how many were remembered.
+    pub due: Vec<DeckRecall>,
+    /// Answers per bar, oldest first: each bar's first day.
+    pub bars: Vec<(NaiveDate, i64)>,
+    /// Days in one bar: a day, or a week for a year.
+    pub bar_days: i64,
 }
 
-/// Days of history the desktop stats charts show: twelve whole weeks.
-pub const HISTORY_DAYS: i64 = 84;
+/// Recall when due, in one deck.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DeckRecall {
+    pub deck_id: i64,
+    pub reviews: i64,
+    pub recalled: i64,
+}
 
-#[derive(Debug, Serialize)]
-pub struct History {
-    /// Reviews on each day, oldest first, by date ("2026-10-21").
-    pub days: Vec<(String, i64)>,
-    /// Per week, oldest first: review-state answers, and how many were
-    /// recalled.
-    pub weeks: Vec<(i64, i64)>,
+impl DeckRecall {
+    pub fn share(&self) -> Option<f64> {
+        (self.reviews > 0)
+            .then(|| num::i64_f64(self.recalled) / num::i64_f64(self.reviews))
+    }
+}
+
+impl Period {
+    /// Recall when due over every deck.
+    pub fn recall(&self) -> DeckRecall {
+        self.due.iter().fold(DeckRecall::default(), |a, d| DeckRecall {
+            deck_id: 0,
+            reviews: a.reviews + d.reviews,
+            recalled: a.recalled + d.recalled,
+        })
+    }
 }
 
 impl App {
@@ -227,7 +261,8 @@ impl App {
         Ok(())
     }
 
-    /// Answers today and in the last 30 days: counts, minutes, recall.
+    /// Answers today and in the last 30 days: counts, minutes, recall,
+    /// and how long a card takes.
     async fn count_answers(
         &self,
         access: &Access,
@@ -236,35 +271,54 @@ impl App {
         stats: &mut Stats,
     ) -> Result<()> {
         let today = clock.today();
+        // A card on a day: its id and the day, counted from `from` (a day's
+        // start), so a card studied on two days counts twice.
         let since = |from: i64| {
             let sql = "SELECT COUNT(*), COUNT(DISTINCT card_id), COALESCE(SUM(duration_ms), 0),
                     COALESCE(SUM(state_before = 2), 0), COALESCE(SUM(state_before = 2 AND rating > 1), 0),
                     COALESCE(SUM(CASE WHEN duration_ms > 0 THEN duration_ms END), 0),
-                    COALESCE(SUM(duration_ms > 0), 0), COALESCE(SUM(rating > 1), 0)
+                    COUNT(DISTINCT CASE WHEN duration_ms > 0 THEN card_id * 1000 + (reviewed_at - ?2) / 86400 END)
                  FROM review_log
-                 WHERE user_id = ? AND rating > 0 AND reviewed_at >= ? AND deck_id IN (SELECT value FROM json_each(?))";
+                 WHERE user_id = ?1 AND rating > 0 AND reviewed_at >= ?2 AND deck_id IN (SELECT value FROM json_each(?3))";
             let user_id = access.user_id();
             let deck_ids = deck_ids.to_vec();
             async move {
-                let q = sqlx::query_as::<
-                    _,
-                    (i64, i64, i64, i64, i64, i64, i64, i64),
-                >(sql)
-                .bind(user_id)
-                .bind(from)
-                .bind(id_list(&deck_ids));
+                let q =
+                    sqlx::query_as::<_, (i64, i64, i64, i64, i64, i64, i64)>(
+                        sql,
+                    )
+                    .bind(user_id)
+                    .bind(from)
+                    .bind(id_list(&deck_ids));
                 q.fetch_one(&self.db).await
             }
         };
-        let (n, cards, ms, .., right) = since(clock.start_of_today()).await?;
+        let (n, cards, ms, ..) = since(clock.start_of_today()).await?;
         stats.reviews_today = n;
-        stats.right_today =
-            (n > 0).then(|| num::i64_f64(right) / num::i64_f64(n));
         stats.cards_today = cards;
+        // Each card's first answer of the day.
+        stats.cards_right_today = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(rating > 1), 0) FROM review_log WHERE id IN (
+                SELECT MIN(id) FROM review_log
+                WHERE user_id = ? AND rating > 0 AND reviewed_at >= ? AND deck_id IN (SELECT value FROM json_each(?))
+                GROUP BY card_id)",
+        )
+        .bind(access.user_id())
+        .bind(clock.start_of_today())
+        .bind(id_list(deck_ids))
+        .fetch_one(&self.db)
+        .await?;
+        stats.right_today = (cards > 0).then(|| {
+            num::i64_f64(stats.cards_right_today) / num::i64_f64(cards)
+        });
+        let thirty = clock.day_start(today - Duration::days(30));
+        let (look_today, look_30d) = self
+            .look_ms(access, deck_ids, clock.start_of_today(), thirty)
+            .await?;
         stats.minutes_today =
-            (num::i64_f64(ms) / 60_000.0 * 10.0).round() / 10.0;
-        let (n, _, _, review_total, passed, timed_ms, timed, _) =
-            since(clock.day_start(today - Duration::days(30))).await?;
+            (num::i64_f64(ms + look_today) / 60_000.0 * 10.0).round() / 10.0;
+        let (n, _, _, review_total, passed, timed_ms, timed) =
+            since(thirty).await?;
         stats.reviews_30d = n;
         stats.retention_sample_30d = review_total;
         if review_total > 0 {
@@ -272,11 +326,36 @@ impl App {
                 Some(num::i64_f64(passed) / num::i64_f64(review_total));
         }
         if timed >= 10 {
-            stats.seconds_per_review =
-                Some(num::i64_f64(timed_ms) / num::i64_f64(timed) / 1000.0);
+            stats.seconds_per_card = Some(
+                num::i64_f64(timed_ms + look_30d)
+                    / num::i64_f64(timed)
+                    / 1000.0,
+            );
         }
 
         Ok(())
+    }
+
+    /// Time on first looks (no answer is logged for them) from `recent`
+    /// on, and from `from` on.
+    pub(crate) async fn look_ms(
+        &self,
+        access: &Access,
+        deck_ids: &[i64],
+        recent: i64,
+        from: i64,
+    ) -> Result<(i64, i64)> {
+        Ok(sqlx::query_as(
+            "SELECT COALESCE(SUM(CASE WHEN first_look_at >= ? THEN first_look_ms END), 0),
+                COALESCE(SUM(first_look_ms), 0)
+             FROM cards WHERE user_id = ? AND first_look_at >= ? AND deck_id IN (SELECT value FROM json_each(?))",
+        )
+        .bind(recent)
+        .bind(access.user_id())
+        .bind(from)
+        .bind(id_list(deck_ids))
+        .fetch_one(&self.db)
+        .await?)
     }
 
     /// Days in a row with a review, up to a year back; today counts once it
@@ -306,8 +385,9 @@ impl App {
         Ok(streak_days(&studied))
     }
 
-    /// The last `days` against the stretch before: reviews, time spent,
-    /// and how long answers took, in one-second bins.
+    /// The last `days` against the stretch before: answers, time spent,
+    /// recall when due per deck, how long thinking took, and the answers
+    /// per day (per week once `days` is over a month).
     ///
     /// # Errors
     ///
@@ -329,34 +409,64 @@ impl App {
             }
         };
         let clock = access.user.clock();
-        let from = clock.day_start(clock.today() - Duration::days(days - 1));
-        let before =
-            clock.day_start(clock.today() - Duration::days(2 * days - 1));
-        let mut p = Period { days, ..Period::default() };
-        let (reviews, previous, ms): (i64, i64, i64) = sqlx::query_as(
-            "SELECT COALESCE(SUM(reviewed_at >= ?), 0), COALESCE(SUM(reviewed_at < ?), 0),
-                COALESCE(SUM(CASE WHEN reviewed_at >= ? THEN duration_ms END), 0)
-             FROM review_log WHERE user_id = ? AND rating > 0 AND reviewed_at >= ?
-                AND deck_id IN (SELECT value FROM json_each(?))",
+        let today = clock.today();
+        let first_day = today - Duration::days(days - 1);
+        let from = clock.day_start(first_day);
+        let before = clock.day_start(today - Duration::days(2 * days - 1));
+        let bar_days = if days > 31 { 7 } else { 1 };
+        let mut p = Period { days, bar_days, ..Period::default() };
+        let ids = id_list(&deck_ids);
+        // Per deck: answers now and before, time, and recall when due.
+        let per_deck: Vec<(i64, i64, i64, i64, i64, i64)> = sqlx::query_as(
+            "SELECT deck_id, COALESCE(SUM(reviewed_at >= ?1), 0), COALESCE(SUM(reviewed_at < ?1), 0),
+                COALESCE(SUM(CASE WHEN reviewed_at >= ?1 THEN duration_ms END), 0),
+                COALESCE(SUM(reviewed_at >= ?1 AND state_before = 2), 0),
+                COALESCE(SUM(reviewed_at >= ?1 AND state_before = 2 AND rating > 1), 0)
+             FROM review_log WHERE user_id = ?2 AND rating > 0 AND reviewed_at >= ?3
+                AND deck_id IN (SELECT value FROM json_each(?4))
+             GROUP BY deck_id ORDER BY deck_id",
         )
-        .bind(from)
-        .bind(from)
         .bind(from)
         .bind(access.user_id())
         .bind(before)
-        .bind(id_list(&deck_ids))
+        .bind(ids)
+        .fetch_all(&self.db)
+        .await?;
+        p.ms = self.look_ms(access, &deck_ids, from, from).await?.0;
+        for (deck_id, now, previous, ms, reviews, recalled) in per_deck {
+            p.reviews += now;
+            p.previous += previous;
+            p.ms += ms;
+            if reviews > 0 {
+                p.due.push(DeckRecall { deck_id, reviews, recalled });
+            }
+        }
+        // The very first answer, from the start of each deck's index.
+        let first: Option<i64> = sqlx::query_scalar(
+            "SELECT MIN((SELECT r.reviewed_at FROM review_log r
+                 WHERE r.deck_id = d.value AND r.user_id = ? AND r.rating > 0
+                 ORDER BY r.reviewed_at LIMIT 1))
+             FROM json_each(?) d",
+        )
+        .bind(access.user_id())
+        .bind(ids)
         .fetch_one(&self.db)
         .await?;
-        (p.reviews, p.previous, p.ms) = (reviews, previous, ms);
+        p.comparable = first.is_some_and(|f| {
+            clock.date_of(f) <= first_day - Duration::days(days)
+        });
+        p.active_days = first.map_or(days, |f| {
+            (today - clock.date_of(f).max(first_day)).num_days() + 1
+        });
         let bins: Vec<(i64, i64)> = sqlx::query_as(
-            "SELECT MIN(duration_ms / 1000, 11), COUNT(*) FROM review_log
-             WHERE user_id = ? AND rating > 0 AND duration_ms > 0 AND reviewed_at >= ?
+            "SELECT MIN(think_ms / 1000, 11), COUNT(*) FROM review_log
+             WHERE user_id = ? AND rating > 0 AND think_ms IS NOT NULL AND timed_out = 0 AND reviewed_at >= ?
                 AND deck_id IN (SELECT value FROM json_each(?))
              GROUP BY 1",
         )
         .bind(access.user_id())
         .bind(from)
-        .bind(id_list(&deck_ids))
+        .bind(ids)
         .fetch_all(&self.db)
         .await?;
         for (bin, n) in bins {
@@ -364,77 +474,53 @@ impl App {
                 *b = n;
             }
         }
+        p.bars =
+            self.bars(access, &deck_ids, first_day, days, bar_days).await?;
         Ok(p)
     }
 
-    /// The last twelve weeks, for the charts on the desktop stats page:
-    /// reviews on each day, and per week how many review-state answers
-    /// there were and how many were recalled. Oldest first.
-    ///
-    /// # Errors
-    ///
-    /// - `NotFound` if a deck is given that the access doesn't see.
-    /// - `Internal` if the database fails.
-    pub async fn history(
+    /// Answers per bar of `bar_days` days, from `first_day` on, oldest
+    /// first. Counted per bar in the database: a year is tens of thousands
+    /// of answers for a heavy user, too many to ship.
+    async fn bars(
         &self,
         access: &Access,
-        deck_id: Option<i64>,
-    ) -> Result<History> {
-        let deck_ids: Vec<i64> = match deck_id {
-            Some(id) => {
-                self.deck(access, id).await?;
-                vec![id]
-            }
-            None => {
-                self.decks(access).await?.into_iter().map(|d| d.id).collect()
-            }
-        };
+        deck_ids: &[i64],
+        first_day: NaiveDate,
+        days: i64,
+        bar_days: i64,
+    ) -> Result<Vec<(NaiveDate, i64)>> {
         let clock = access.user.clock();
-        let today = clock.today();
-        let first = today - Duration::days(HISTORY_DAYS - 1);
-        let mut days = vec![0i64; num::i64_usize(HISTORY_DAYS)];
-        let mut weeks = vec![(0i64, 0i64); num::i64_usize(HISTORY_DAYS / 7)];
-        if !deck_ids.is_empty() {
-            // Counted per day in the database: twelve weeks are tens of
-            // thousands of answers for a heavy user, too many to ship.
-            let sql = "SELECT CAST(d.key AS INTEGER), COUNT(*), SUM(r.state_before = 2), SUM(r.state_before = 2 AND r.rating > 1)
-                 FROM json_each(?) d JOIN review_log r ON r.user_id = ? AND r.reviewed_at >= d.value ->> 0
-                     AND r.reviewed_at < d.value ->> 1
-                 WHERE r.rating > 0 AND r.deck_id IN (SELECT value FROM json_each(?))
-                 GROUP BY d.key";
-            let q = sqlx::query_as::<_, (i64, i64, i64, i64)>(sql)
-                .bind(Json(day_bounds(
-                    &clock,
-                    (0..HISTORY_DAYS).map(|i| first + Duration::days(i)),
-                )))
-                .bind(access.user_id())
-                .bind(id_list(&deck_ids));
-            for (i, n, reviews, passed) in q.fetch_all(&self.db).await? {
-                let i = num::i64_usize(i);
-                if let Some(day) = days.get_mut(i) {
-                    *day = n;
-                }
-                if let Some(w) = weeks.get_mut(i / 7) {
-                    w.0 += reviews;
-                    w.1 += passed;
-                }
+        let starts: Vec<NaiveDate> = (0..days / bar_days)
+            .map(|i| first_day + Duration::days(i * bar_days))
+            .collect();
+        let bounds: Vec<(i64, i64)> = starts
+            .iter()
+            .map(|d| {
+                (
+                    clock.day_start(*d),
+                    clock.day_start(*d + Duration::days(bar_days)),
+                )
+            })
+            .collect();
+        let sql = "SELECT CAST(d.key AS INTEGER), COUNT(*)
+             FROM json_each(?) d JOIN review_log r ON r.user_id = ? AND r.reviewed_at >= d.value ->> 0
+                 AND r.reviewed_at < d.value ->> 1
+             WHERE r.rating > 0 AND r.deck_id IN (SELECT value FROM json_each(?))
+             GROUP BY d.key";
+        let rows: Vec<(i64, i64)> = sqlx::query_as(sql)
+            .bind(Json(bounds))
+            .bind(access.user_id())
+            .bind(id_list(deck_ids))
+            .fetch_all(&self.db)
+            .await?;
+        let mut counts = vec![0i64; starts.len()];
+        for (i, n) in rows {
+            if let Some(c) = counts.get_mut(num::i64_usize(i)) {
+                *c = n;
             }
         }
-        Ok(History {
-            days: days
-                .into_iter()
-                .enumerate()
-                .map(|(i, n)| {
-                    (
-                        (first + Duration::days(num::usize_i64(i)))
-                            .format("%Y-%m-%d")
-                            .to_string(),
-                        n,
-                    )
-                })
-                .collect(),
-            weeks,
-        })
+        Ok(starts.into_iter().zip(counts).collect())
     }
 }
 

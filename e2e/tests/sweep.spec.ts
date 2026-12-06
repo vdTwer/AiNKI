@@ -1,14 +1,14 @@
 // A walk over every page of a well-used account, in every look: each page
 // answers, has no script errors (checked for every test), doesn't scroll
 // sideways, shows no "NaN", "undefined" or raw "::", loads its images, and
-// every link on it leads somewhere.
+// every link on it leads somewhere. Every page sits in the same column.
 import { test, expect, sql, type Seed } from '../support/fixtures.ts';
 import { png } from '../support/files.ts';
 
 async function wellUsed(seed: Seed, userId: number) {
   const deck = await seed.deck('Languages::Spanish');
   const ids = await seed.cards(deck, [['el perro', 'the dog'], ['el gato', 'the cat'], ['la casa', 'the house']]);
-  const list = await seed.card(deck, 'Three verbs', '- ser\n- estar\n- ir', { multi: 'list' });
+  const list = await seed.card(deck, 'Three verbs', '- {{ser}}\n- {{estar}}\n- {{ir}}');
   const other = await seed.deck('History');
   await seed.card(other, 'Hastings', '1066');
   const now = Math.floor(Date.now() / 1000);
@@ -36,7 +36,10 @@ test('every page, every link', async ({ page, seed, account }) => {
   await page.context().clearCookies({ name: 'ainki_flash' });
 
   const start = ['/', '/study', `/decks/${deck}`, `/decks/${deck}/edit`, `/cards/${card}`, `/cards/${list}`, '/cards/new', '/decks/new',
-    '/import', '/stats', `/stats?deck=${deck}`, '/settings', '/presets', '/presets/new', '/attention', '/invites', '/access'];
+    '/import', '/stats', `/stats?deck=${deck}`, '/settings', '/presets', '/presets/new', '/attention', '/invites', '/access',
+    `/cards/${list}/split`, '/decks/merge', '/decks/archived', '/settings/types', '/find'];
+  // Each page's column width, to find a page with a column of its own.
+  const columns = new Map<number, string[]>();
   const seen = new Set<string>();
   const queue = [...start];
   const problems: string[] = [];
@@ -77,6 +80,7 @@ test('every page, every link', async ({ page, seed, account }) => {
         title: document.title,
         h1: document.querySelectorAll('main h1').length,
         lang: doc.lang,
+        column: main ? Math.round(main.getBoundingClientRect().width) : 0,
       };
     });
     if (report.wide > 1) problems.push(`${path}: scrolls sideways by ${report.wide}px (${report.culprit})`);
@@ -84,6 +88,7 @@ test('every page, every link', async ({ page, seed, account }) => {
     if (report.brokenImgs.length) problems.push(`${path}: broken images ${report.brokenImgs.join(', ')}`);
     if (!/AiNKI/.test(report.title)) problems.push(`${path}: title "${report.title}"`);
     if (report.lang !== 'en') problems.push(`${path}: lang "${report.lang}"`);
+    columns.set(report.column, [...(columns.get(report.column) ?? []), path]);
     for (const link of report.links) {
       const clean = link.replace(/#.*$/, '');
       // Stay inside the account's own pages; downloads and assets are
@@ -98,8 +103,14 @@ test('every page, every link', async ({ page, seed, account }) => {
       if (seen.size + queue.length < 150) queue.push(clean);
     }
   }
+  // Signing in uses the same column.
+  await page.context().clearCookies();
+  await page.goto('/login');
+  const login = await page.locator('main').evaluate((m) => Math.round(m.getBoundingClientRect().width));
+  columns.set(login, [...(columns.get(login) ?? []), '/login']);
   expect(problems).toEqual([]);
   expect(seen.size).toBeGreaterThan(start.length);
+  expect(Object.fromEntries(columns), 'one column width on every page').toEqual({ [[...columns.keys()][0]]: expect.any(Array) });
 });
 
 test('static files are cached for good and versioned by content', async ({ page }) => {

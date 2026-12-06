@@ -1,6 +1,6 @@
 /* AiNKI's one look: white, ink and one memory blue. Geist for the
    interface, Geist Mono for numbers and labels in caps, Newsreader for card
-   text only. One column (608px to do things, 880px to read), one ink button
+   text only. One column, 880px wide on every page, one ink button
    per page, hairlines instead of boxes, progress as a segmented bar.
    Light, dark and e-ink share tokens. Modern browsers only: @layer,
    nesting, light-dark(), :has(). */
@@ -34,6 +34,7 @@
     --serif: Newsreader, Georgia, serif;
     --r: 6px;
     --tap: 2.75rem;
+    --col: 880px;
     --scale: 1;
   }
   /* E-ink: black on white, every line visible. */
@@ -50,9 +51,8 @@
   html { font: calc(16px * var(--scale)) / 1.55 var(--sans); -webkit-text-size-adjust: 100%; text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; }
   /* 15px text, as drawn; rem stays 16px so spacing reads in px / 16. */
   body { background: var(--bg); color: var(--ink); font-size: calc(15px * var(--scale)); font-variant-numeric: tabular-nums; }
-  main, nav.top { max-width: calc(608px + 2.5rem); margin-inline: auto; padding-inline: 1.25rem; }
-  /* Pages to read (stats, a card, a deck) get the wide column. */
-  body:has(:is(.chart-sec, .big3)) :is(main, nav.top) { max-width: calc(880px + 2.5rem); }
+  /* One column for every page: a page lays itself out inside it. */
+  main, nav.top { max-width: calc(var(--col) + 2.5rem); margin-inline: auto; padding-inline: 1.25rem; }
   main { padding-block: 56px 6rem; }
   :where(main, section, .sheet, .card-area, .chart-sec) > * + * { margin-top: 1rem; }
 
@@ -304,7 +304,7 @@
   dl.kv { display: grid; grid-template-columns: auto 1fr; gap: .3rem 1rem; & dt { color: var(--muted); } }
 
   /* Sheets over the page: the key list (a popover) and the quick find. */
-  .key-sheet, ainki-find dialog {
+  .key-sheet, ainki-find dialog, .scratch-sheet {
     width: min(36rem, calc(100% - 2rem));
     max-height: 80vh;
     margin: 12vh auto auto;
@@ -317,6 +317,13 @@
     &::backdrop { background: rgb(0 0 0 / .25); }
   }
   .key-sheet { & h2 { margin: 0; } & h3 { margin-top: 1rem; font-size: 1rem; } & .kv { grid-template-columns: 6rem 1fr; } }
+  /* The scratchpad sits low and leaves the card in plain view. */
+  .scratch-sheet {
+    margin: auto auto 6vh;
+    padding: .75rem;
+    &::backdrop { background: none; }
+    & textarea { display: block; width: 100%; min-height: 6rem; border: 0; padding: .25rem; font-size: 1rem; &:focus { outline: none; } }
+  }
   .keys-hint { margin-top: 2.5rem; font-size: .75rem; color: var(--faint); & button { color: inherit; } }
   @media (hover: none) { .keys-hint { display: none; } }
 }
@@ -504,7 +511,8 @@
   .sorry { padding-top: 12vh; & .kicker { font-size: .75rem; } & h1 { margin-top: .5rem; } }
   .timeout-note { color: var(--muted); }
 
-  /* Multicards: tick what you remembered. */
+  /* A cloze's parts as rows (a back that no longer marks them): tick
+     what you remembered. */
   ol.list-items {
     list-style: none;
     padding: 0;
@@ -516,10 +524,10 @@
     & label.item:has(input:checked) .text { text-decoration: line-through; }
   }
 
-  /* Marked multicards: the back as written, each marked part a word to
+  /* Clozes: the back as written, each marked part a word to
      tap when you remembered it. */
   .marked {
-    line-height: 1.75;
+    line-height: 1.5;
     & :is(p, ul, ol) { margin: 0 0 .9rem; &:last-child { margin-bottom: 0; } }
     & li + li { margin-top: .45rem; }
     & .seg { padding: .08em .3em; border-radius: 4px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
@@ -541,6 +549,9 @@
       &:has(input:focus-visible) { outline: 2px solid var(--accent); }
       &:has(input:checked) { background: var(--accent); color: #fff; outline-color: transparent; }
     }
+    /* A part of whole paragraphs or a section: a box of its own. */
+    & .seg.block { display: block; padding: .4em .7em; margin: 0 0 .9rem; &:last-child { margin-bottom: 0; } }
+    & .seg.known.block { padding: 0; }
     /* A part to recall again: a gap, always as wide, so its width gives
        nothing away. */
     & .seg.gap {
@@ -553,6 +564,29 @@
       background: color-mix(in oklab, var(--faint) 18%, var(--bg));
     }
   }
+  /* A cloze's hint: closed, one faint word under the question; open, a
+     short gap per part (as the skeleton draws them) and the count. */
+  details.hint {
+    margin-top: 1.25rem;
+    font-size: .8125rem;
+    color: var(--faint);
+    & summary {
+      display: inline-flex;
+      align-items: center;
+      min-height: 2rem;
+      color: inherit;
+      list-style: none;
+      cursor: pointer;
+      &::-webkit-details-marker { display: none; }
+      &:hover { color: var(--ink); }
+      &:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+    }
+    &[open] summary { display: none; }
+    & .hint-text { display: flex; align-items: center; gap: .6rem; min-height: 2rem; margin: 0; color: var(--muted); }
+    & .hint-gaps { display: inline-flex; gap: .3rem; }
+    & .hint-gaps i { width: 1.5rem; height: .5rem; border-radius: .25rem; background: color-mix(in oklab, var(--faint) 30%, var(--bg)); }
+  }
+  .study.revealed details.hint { display: none; }
   .skeleton { margin-top: 1.5rem; font-size: 1.25rem; color: color-mix(in oklab, var(--ink) 86%, var(--bg)); }
   .study.revealed .skeleton { display: none; }
 
@@ -595,7 +629,6 @@
 
   /* Stats, as drawn: title and stretch, four numbers under an ink rule,
      then six small charts in two columns, each under a hairline. */
-  body:has(.stats-grid) :is(main, nav.top) { max-width: calc(880px + 2.5rem); }
   body:has(:is(.stats-grid, .card-detail, .deck-hero)) main { padding-top: 40px; }
   .stats-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 1rem; & h1 { font-size: 32px; letter-spacing: -.03em; } }
   nav.ranges { display: flex; gap: 16px; font-size: 14px; & a[aria-current="page"] { font-weight: 500; } & a:not([aria-current]) { color: var(--ink); } }
@@ -635,6 +668,7 @@
     & .row.low .fill { background: var(--ink); }
     & .track.thick .fill { background: var(--ink); }
     & .row.grey .track.thick .fill { background: var(--faint); }
+    & a.row.grey { color: var(--muted); }
     & .note { margin-top: 6px; font-size: 13px; color: var(--muted); }
     & .stack { display: flex; gap: 2px; height: 10px; margin-top: 20px; & span { background: var(--ink); } & .learning { background: var(--accent); } & .new { background: var(--faint); } & .paused { background: var(--line); } }
     & .legend { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 12px; font-size: 13px; & .num { font-family: var(--mono); } & .learning .num { color: var(--accent); } & .l { color: var(--muted); } }
@@ -667,7 +701,7 @@
     background: #0e0f12;
     color: #ececee;
     color-scheme: dark;
-    & .sleep-col { width: 100%; max-width: 608px; margin-inline: auto; }
+    & .sleep-col { width: 100%; max-width: var(--col); margin-inline: auto; }
     & p.label { color: #8b8e96; }
     & h1 { font-size: 44px; font-weight: 500; letter-spacing: -.035em; }
     & p.why { margin-top: 12px; color: #a3a6ad; }
@@ -686,8 +720,6 @@
     color: var(--muted);
     & a { color: inherit; &:hover { color: var(--ink); text-decoration: none; } }
   }
-  /* Reading pages (card, deck) take the wide column. */
-  body:has(:is(.card-detail, .deck-hero)) :is(main, nav.top) { max-width: calc(880px + 2.5rem); }
 
   /* Card, as drawn: the card on the left with Edit and its history, how
      well you know it on the right, behind a hairline. */
@@ -815,7 +847,6 @@
 @layer pages {
   /* Settings, as drawn: sections under ink rules, a title and a line on the
      left, rows with their control at the right edge. */
-  body:has(.set) :is(main, nav.top) { max-width: calc(880px + 2.5rem); }
   body:has(.set) main { padding-top: 32px; }
   .settings-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .5rem 1rem; & h1 { font-size: 32px; letter-spacing: -.03em; } & .faint { font-size: 13px; } }
   main section.set {
@@ -856,7 +887,37 @@
       & .pills { margin-top: .75rem; }
     }
     & .build { margin-top: 1.5rem; font-size: 12px; color: var(--faint); }
+    /* A field to type in: its label above, as wide as the rows. */
+    & .set-field {
+      display: block; margin: 0 0 16px; font-weight: 400;
+      & :is(input:not([type=checkbox], [type=radio]), textarea, select) { margin-top: 6px; }
+      &:last-child { margin-bottom: 0; }
+    }
+    & .set-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 20px; @media (width < 30rem) { grid-template-columns: minmax(0, 1fr); } }
+    & .set-rows > fieldset { margin: 0; }
+    /* One choice of several: a radio, a name, and a line under it. */
+    & label.choice {
+      display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 2px 12px;
+      margin: 0; padding: 10px 0; font-weight: 400; border-bottom: 1px solid var(--line); cursor: pointer;
+      & input { align-self: center; }
+      & .meta { grid-column: 2; font-size: 13px; color: var(--muted); }
+      &:has(:checked) .name { font-weight: 500; }
+    }
+    & .drop { height: 160px; }
+    & label.file.attach { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 0; font-size: 14px; font-weight: 400; }
+    & .set-rows .form-foot { margin-top: 20px; }
+    & ul.set-rows { list-style: none; margin: 0; padding: 0; }
+    & ul.set-rows.prose { list-style: disc; padding-left: 1.1rem; & li + li { margin-top: .5rem; } }
+    & ul.set-rows.list > li:first-child a.row { padding-top: 0; }
   }
+  /* A form's buttons line up with the rows above them. */
+  .set-foot {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin-top: 32px; padding-left: calc(240px + 48px);
+    & .btn.primary { min-height: 44px; padding: 0 22px; }
+    @media (width < 40rem) { padding-left: 0; }
+  }
+  /* Text to read, not to scan: lines stay a readable length. */
+  main > p:not(.crumb, .connect-row, .home-links, .go-row, .coach-row) { max-width: 72ch; }
   /* A switch: an ink track with a white square knob, the knob right when on. */
   input.switch {
     appearance: none;
@@ -875,27 +936,19 @@
 }
 
 @layer pages {
-  /* Edit deck, as drawn: plain labelled fields, Save and Cancel, then one
-     quiet row for everything else. */
+  /* Edit deck: its sections, Save and Cancel, then one more section for
+     everything else. */
   body:has(main > p.crumb):not(:has(.set, .card-detail, .deck-hero)) main { padding-top: 32px; }
   h1.page-title { margin-top: 4px; font-size: 32px; font-weight: 400; letter-spacing: -.03em; }
   .crumb + h1 { margin-top: 4px; }
-  .deck-fields {
-    margin-top: 32px;
-    & label { display: block; margin: 20px 0 0; font-weight: 400; &:first-child { margin-top: 0; } }
-    & .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; margin-top: 20px; & label { margin: 0; } @media (width < 30rem) { grid-template-columns: minmax(0, 1fr); } }
-    & textarea.one-line { min-height: var(--tap); }
-    & .hint { margin-top: 8px; font-size: 13px; color: var(--muted); }
-  }
-  .save-row { display: flex; align-items: center; gap: 20px; margin-top: 36px; & .btn.primary { min-height: 44px; padding: 0 22px; } }
+  textarea.one-line { min-height: var(--tap); }
+  section.more { margin-top: 56px; }
   main .deck-more {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
     gap: .5rem 24px;
-    margin-top: 56px;
-    padding-top: 16px;
-    border-top: 1px solid var(--line);
+    align-content: start;
     font-size: 14px;
     & form.inline { display: inline-flex; gap: 24px; }
     & button.link { min-height: 0; color: var(--ink); font-size: 14px; &:hover { color: var(--accent); text-decoration: none; } }
@@ -978,8 +1031,13 @@
 }
 
 @layer pages {
-  /* Sign in, as drawn: a narrow column a little above the middle. */
-  body:has(form.auth) main { max-width: calc(360px + 2.5rem); padding-top: 18vh; }
+  /* Sign in: the name on the left, the form on the right, a little above
+     the middle, like a Settings section. */
+  body:has(form.auth) main { padding-top: 18vh; }
+  main section.auth-set {
+    & .set-rows { max-width: 360px; & form.auth { margin-top: 0; } & .auth-foot { margin-top: 28px; } & .notice { margin-bottom: 20px; } }
+    & .tagline { margin-top: 8px; font-size: 15px; }
+  }
   body:has(form.auth) .brand-big { gap: 20px; font-size: 32px; font-weight: 500; }
   p.tagline { margin-top: 8px; }
   form.auth {
@@ -993,7 +1051,6 @@
 @layer pages {
   /* Needs a look, as drawn: one row per flag under an ink rule: the front
      in the serif, what was noticed, then one blue action, Edit and Keep. */
-  body:has(ul.looks) :is(main, nav.top) { max-width: calc(880px + 2.5rem); }
   ul.looks {
     list-style: none; margin: 40px 0 0; padding: 0; border-top: 1px solid var(--ink);
     & li { display: grid; grid-template-columns: minmax(0, 1fr) 220px auto; align-items: center; gap: 12px 40px; margin: 0; padding: 20px 0; border-bottom: 1px solid var(--line); @media (width < 40rem) { grid-template-columns: minmax(0, 1fr); } }
@@ -1010,7 +1067,7 @@
 }
 
 @layer pages {
-  /* The multicard hint sits small under the back, as drawn. */
+  /* The cloze instructions sit small under the back, as drawn. */
   .study .face.back p.list-how { margin-top: 16px; font: 400 13px/1.5 var(--sans); color: var(--faint); }
 }
 

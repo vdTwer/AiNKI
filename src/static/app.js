@@ -74,30 +74,23 @@
   // Files: every file field takes a dropped (or pasted) file the same
   // way. The first file that fits goes into the input as if it had been
   // picked, so the field's own change handler shows it.
-  // Card form: while you write, the server says which ways the back can be
-  // learned item by item (only those are offered), and Preview shows the
-  // card as it will be studied. Both use the server's Markdown, so what you
-  // see is what you get.
-  var multiPick = document.querySelector('.card-form .multi-pick');
+  // Card form: while you write, Preview shows the card as it will be
+  // studied (a back that marks parts {{like this}} is a cloze). It uses the
+  // server's Markdown, so what you see is what you get.
   var previewBox = document.querySelector('.card-form .card-preview');
   var previewToggle = document.querySelector('.card-form .preview-toggle');
   var frontText = document.getElementById('front');
   var backText = document.getElementById('back');
-  if (multiPick && previewBox && previewToggle && frontText && backText) {
+  if (previewBox && previewToggle && frontText && backText) {
     var sheet = previewBox.previousElementSibling;
     // The coach's hints while writing: a long list, or a card like this one.
     var hintBox = document.querySelector('.card-form .write-hints');
     var previewing = false;
-    var picked = multiPick.querySelector('input[name=multi]:checked:not([value=""])') !== null;
     var asked = 0;
-    var chosen = function () {
-      var r = multiPick.querySelector('input[name=multi]:checked');
-      return r ? r.value : '';
-    };
     var refresh = function () {
       var n = ++asked;
-      var body = new URLSearchParams({ front: frontText.value, back: backText.value, multi: chosen() });
-      var editing = multiPick.closest('form').getAttribute('data-card');
+      var body = new URLSearchParams({ front: frontText.value, back: backText.value });
+      var editing = backText.closest('form').getAttribute('data-card');
       if (editing) body.append('card', editing);
       fetch('/cards/preview', {
         method: 'POST',
@@ -109,23 +102,6 @@
         return r.json();
       }).then(function (v) {
         if (n !== asked) return;
-        var any = false;
-        Array.prototype.forEach.call(multiPick.querySelectorAll('[data-split]'), function (label) {
-          var input = label.querySelector('input');
-          var ok = v.splits.indexOf(label.getAttribute('data-split')) >= 0;
-          // A choice already made stays visible; saving says what's wrong.
-          label.hidden = !ok && !input.checked;
-          any = any || !label.hidden;
-        });
-        multiPick.hidden = !any;
-        // Marking words means learning them one by one: picked for you
-        // until you pick something yourself.
-        var marked = multiPick.querySelector('[data-split=marked] input');
-        if (marked && !picked && v.splits.indexOf('marked') >= 0 && !marked.checked) {
-          marked.checked = true;
-          refresh();
-          return;
-        }
         previewBox.innerHTML = v.html;
         setup(previewBox);
         if (hintBox && typeof v.hints === 'string') hintBox.innerHTML = v.hints;
@@ -138,7 +114,6 @@
     };
     frontText.addEventListener('input', later);
     backText.addEventListener('input', later);
-    multiPick.addEventListener('change', function () { picked = true; refresh(); });
     // Ctrl/Cmd+M marks the selected words on the back, or unmarks them.
     backText.addEventListener('keydown', function (e) {
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.key.toLowerCase() !== 'm') return;
@@ -641,6 +616,19 @@
     }).then(function () { busy = false; });
   }
 
+  // The scratchpad (a popover): N opens or closes it, and the cursor
+  // goes straight in. Closed, it lets go of the keys at once.
+  function scratch() {
+    var sheet = document.querySelector('main .study #scratchpad');
+    if (sheet) sheet.togglePopover();
+  }
+  document.addEventListener('toggle', function (e) {
+    if (e.target.id !== 'scratchpad') return;
+    var box = e.target.querySelector('textarea');
+    if (e.newState === 'open') box.focus({ preventScroll: true });
+    else if (document.activeElement === box) box.blur();
+  }, true);
+
   document.addEventListener('click', function (e) {
     if (e.target.closest && e.target.closest('.study .pause-study')) { pause(); return; }
     if (e.target.closest && e.target.closest('.study .pause-cover [data-resume]')) { resume(); return; }
@@ -691,11 +679,13 @@
   // Keyboard: space shows the answer (then means Good, or Done on a list
   // card), Enter shows it too (then means Again), 1-4 answer, left arrow
   // undoes the last answer; on a list card 1-9 mark items as remembered.
-  // With the sure check S and U show the answer, and + adds time to a
-  // timed card.
+  // With the sure check S and U show the answer, + adds time to a timed
+  // card, and N opens or closes the scratchpad.
   document.addEventListener('keydown', function (e) {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    var tag = e.target.tagName;
+    // A box in a popover that just closed may still hold the focus.
+    if (e.target.closest && e.target.closest('[popover]:not(:popover-open)')) e.target.blur();
+    var tag = document.activeElement === e.target ? e.target.tagName : 'BODY';
     if ((tag === 'INPUT' && e.target.type !== 'checkbox') || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if (e.key === 'ArrowLeft' && !paused()) {
       var undo = document.querySelector('main .study-foot form[action="/study/undo"] button, main .end-links form[action="/study/undo"] button');
@@ -712,10 +702,11 @@
       return;
     }
     if (e.key === 'p' || e.key === 'P') { pause(); return; }
+    if (e.key === 'n' || e.key === 'N') { e.preventDefault(); scratch(); return; }
     // Enter and space on a focused link or button do what it says.
     if ((e.key === ' ' || e.key === 'Enter') && (tag === 'A' || tag === 'BUTTON') && !e.target.matches('.reveal a.show')) return;
     var k = e.key === 'Enter' ? 'enter' : e.key.toLowerCase();
-    if (!/^([ 1-9su+]|enter)$/.test(k)) return;
+    if (!/^([ 1-9suh+]|enter)$/.test(k)) return;
     var visible = function (sel) {
       var els = document.querySelectorAll('main ' + sel);
       for (var i = 0; i < els.length; i++) if (!els[i].closest('[hidden]')) return els[i];
@@ -723,7 +714,7 @@
     };
     var key = function (c) { return visible('[data-key="' + c + '"]'); };
     // Enter is Again (or Continue after a timeout) once the answer shows,
-    // and like space before that and on a multicard's Done.
+    // and like space before that and on a cloze's Done.
     var el = k === 'enter' ? visible('button.again') || key(' ')
       : key(k) || (k === ' ' ? key('3') : null);
     if (!el && !/^([ 1-9]|enter)$/.test(k)) return;

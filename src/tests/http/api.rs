@@ -91,6 +91,9 @@ async fn create_and_read_decks_and_cards() {
     )
     .await;
     assert_eq!(s, StatusCode::CREATED);
+    // The older way to ask for a multicard marks the list: a cloze.
+    assert_eq!(multi["back"], "- {{dog}}\n- {{cat}}");
+    assert_eq!(multi["cloze"], true);
     assert_eq!(multi["items"].as_array().unwrap().len(), 2);
 
     let (s, list) = call(

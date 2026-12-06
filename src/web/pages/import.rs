@@ -19,39 +19,44 @@ pub(crate) async fn import_page(
         html! {
             (add_head("import", "Import", flash(msg.as_deref())))
             p.muted.lede { "From Anki (.apkg) or a CSV file. Your review history comes along." }
-            // Picking or dropping a file sends it (app.js).
-            form.import-drop method="post" action="/import" enctype="multipart/form-data" data-autosubmit {
-                input type="hidden" name="kind" value="apkg";
-                label.file.drop title="In Anki: File → Export…, Anki Deck Package, with scheduling information. Each card keeps the first two fields of its note, the first image of each side and its review history; cloze notes become one card per gap." {
-                    svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true" { path d="M14 4 V18 M8 12 L14 18 L20 12 M5 23 H23" fill="none" stroke="currentColor" stroke-width="1.5" {} }
-                    span.drop-text { "Drop an Anki file here, or " span.go { "choose one" } }
-                    span.kinds { ".apkg · .colpkg · up to " (crate::import::MAX_IMPORT_BYTES / 1024 / 1024) " MB" }
-                    input type="file" name="file" accept=".apkg,.colpkg" required;
+            section.set {
+                div.set-about { h2 { "From Anki" } p { "In Anki: File → Export…, Anki Deck Package, with scheduling information." } }
+                div.set-rows {
+                    // Picking or dropping a file sends it (app.js).
+                    form.import-drop method="post" action="/import" enctype="multipart/form-data" data-autosubmit {
+                        input type="hidden" name="kind" value="apkg";
+                        label.file.drop title="Each card keeps the first two fields of its note, the first image of each side and its review history; cloze notes become one card per gap." {
+                            svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true" { path d="M14 4 V18 M8 12 L14 18 L20 12 M5 23 H23" fill="none" stroke="currentColor" stroke-width="1.5" {} }
+                            span.drop-text { "Drop an Anki file here, or " span.go { "choose one" } }
+                            span.kinds { ".apkg · .colpkg · up to " (crate::import::MAX_IMPORT_BYTES / 1024 / 1024) " MB" }
+                            input type="file" name="file" accept=".apkg,.colpkg" required;
+                        }
+                        noscript { div.form-foot { button.btn.primary type="submit" { "Import Anki deck" } } }
+                    }
                 }
-                noscript { div.form-foot { button.btn.primary type="submit" { "Import Anki deck" } } }
             }
-            h2 { "A CSV file" }
-            p.muted.small { "One card per line: front, back. Commas, semicolons or tabs work. A header line \"front,back\" is skipped." }
-            @if decks.is_empty() {
-                p { "CSV files go into an existing deck. " a href="/decks/new" { "Create a deck first." } }
-            } @else {
-                form method="post" action="/import" enctype="multipart/form-data" {
-                    input type="hidden" name="kind" value="csv";
-                    div.deck-line {
-                        label.deck-pick { span.deck-label { "Into deck" }
-                            span.select { select name="deck" { @for d in &decks { option value=(d.id) { (deck_plain(&d.name)) } } } }
+            section.set {
+                div.set-about { h2 { "From a CSV file" } p { "One card per line: front, back. Commas, semicolons or tabs work. A header line \"front,back\" is skipped." } }
+                div.set-rows {
+                    @if decks.is_empty() {
+                        p { "CSV files go into an existing deck. " a href="/decks/new" { "Create a deck first." } }
+                    } @else {
+                        form method="post" action="/import" enctype="multipart/form-data" {
+                            input type="hidden" name="kind" value="csv";
+                            label.set-row { span { "Into deck" }
+                                select name="deck" { @for d in &decks { option value=(d.id) { (deck_plain(&d.name)) } } }
+                            }
+                            label.set-field.paste { "Paste the cards"
+                                textarea.csv id="csv-text" name="text" rows="5" placeholder="Hund,dog\nKatze,cat" {}
+                            }
+                            label.file.attach {
+                                span.attach-text { "Or choose a file" }
+                                " " span.muted.optional { "(.csv, .tsv, .txt)" }
+                                input type="file" name="file" accept=".csv,.tsv,.txt";
+                            }
+                            div.form-foot { button.btn type="submit" { "Import CSV" } }
                         }
                     }
-                    div.sheet.paste {
-                        label.face-label for="csv-text" { "Paste the cards" }
-                        textarea.csv id="csv-text" name="text" rows="5" placeholder="Hund,dog\nKatze,cat" {}
-                        label.file.attach {
-                            span.attach-text { "Or choose a file" }
-                            " " span.muted.optional { "(.csv, .tsv, .txt)" }
-                            input type="file" name="file" accept=".csv,.tsv,.txt";
-                        }
-                    }
-                    div.form-foot.end { button.btn type="submit" { "Import CSV" } }
                 }
             }
         },

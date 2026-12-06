@@ -38,7 +38,7 @@ test('quiet hours: a rest screen, and Study anyway lifts it', async ({ page, see
   {
     const wall = page.locator('.sleep-wall');
     await expect(wall).toBeVisible();
-    await expect(wall.locator('h1')).toHaveText(/^Rest until \d\d:00\.$/);
+    await expect(wall.locator('h1')).toHaveText(/^Rest until \d{1,2}:00\.$/);
     expect(await page.locator('body > main').evaluate((m) => (m as HTMLElement).inert)).toBe(true);
     const faint = wall.getByText('I really need to study now', { exact: true });
     await expect(faint).toBeVisible();
@@ -242,6 +242,10 @@ test('smart breaks: chosen in Settings, suggested when the work stretch is up', 
   const card = await seed.card(deck, 'q', 'a');
   await page.goto('/settings');
   await page.locator('select[name=session_minutes]').selectOption({ label: 'When I need one' });
+  // The choice saves at once and comes back to Settings; wait for that
+  // load, or it cuts off the next page.
+  await expect(page).toHaveURL(/\/settings#studying$/);
+  await page.waitForLoadState();
   await expect.poll(() => sql<{ m: number }>('SELECT session_minutes AS m FROM users WHERE id = ?', account.id)[0].m).toBe(-1);
 
   // 160 answers, one every 12 s and ending now, each 9 s on the front and
