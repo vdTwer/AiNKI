@@ -21,7 +21,6 @@ pub(crate) struct StatsPage {
     pub(crate) cal: crate::tuning::Calibration,
     pub(crate) sure: study::Confidence,
     pub(crate) retention: Vec<insight::DeckRetention>,
-    pub(crate) history: crate::service::History,
     /// The week ahead, with the cards that come back after you study them.
     pub(crate) outlook: Outlook,
     /// What studying asks for today, as on Home.
@@ -56,24 +55,13 @@ impl StatsPage {
             .collect();
         // The forecast is mostly arithmetic on its own thread, so it reads
         // first and then runs while the other reads wait on the database.
-        let (
-            outlook,
-            the_deck,
-            s,
-            cal,
-            sure,
-            retention,
-            history,
-            period,
-            presets,
-        ) = tokio::try_join!(
+        let (outlook, the_deck, s, cal, sure, retention, period, presets) = tokio::try_join!(
             app.outlook(access, &active),
             the_deck,
             app.stats(access, deck),
             app.calibration(access, deck),
             app.confidence(access, deck),
             app.deck_retention(access),
-            app.history(access, deck),
             app.period(access, deck, days),
             app.list_presets(access),
         )?;
@@ -99,7 +87,6 @@ impl StatsPage {
             cal,
             sure,
             retention,
-            history,
             outlook,
             total_due,
             period,
@@ -107,11 +94,25 @@ impl StatsPage {
         })
     }
 
-    /// The decks' average aim.
+    /// A deck's aim (desired retention).
+    fn aim_of(&self, deck_id: i64) -> f64 {
+        self.decks
+            .iter()
+            .find(|(d, _)| d.id == deck_id)
+            .map_or(0.9, |(_, aim)| *aim)
+    }
+
+    /// The aim the stretch's recall answers to: each deck's aim, weighted
+    /// by its answers when due.
     fn aim(&self) -> Option<f64> {
-        let aims: Vec<f64> = self.retention.iter().map(|r| r.target).collect();
-        (!aims.is_empty())
-            .then(|| aims.iter().sum::<f64>() / num::usize_f64(aims.len()))
+        let due = &self.period.due;
+        let n: i64 = due.iter().map(|d| d.reviews).sum();
+        (n > 0).then(|| {
+            due.iter()
+                .map(|d| self.aim_of(d.deck_id) * num::i64_f64(d.reviews))
+                .sum::<f64>()
+                / num::i64_f64(n)
+        })
     }
 }
 
@@ -128,7 +129,7 @@ pub(crate) async fn stats_page(
     };
     let days = match range {
         "month" => 30,
-        "year" => 365,
+        "year" => 364,
         _ => 7,
     };
     let d = StatsPage::load(&app, &user.access(), q.deck, days).await?;
@@ -173,21 +174,25 @@ fn duration_words(ms: i64) -> String {
 
 fn stats_facts(d: &StatsPage, range: &str) -> Markup {
     let p = &d.period;
-    let change = (p.previous > 0).then(|| {
+    let change = (p.comparable && p.previous > 0).then(|| {
         num::f64_i64(
             ((num::i64_f64(p.reviews) / num::i64_f64(p.previous) - 1.0)
                 * 100.0)
                 .round(),
         )
     });
-    let per_day = p.ms / p.days.max(1) / 60_000;
+    let per_day = p.ms / p.active_days.max(1) / 60_000;
+    let recall = p.recall();
     let aim = d.aim();
     html! {
         dl.facts4 {
             div.recall {
-                dt { "Recall" }
-                dd { (format::percent(d.s.average_retrievability)) }
-                @if let Some(a) = aim { dd.note { "aim " (format::percent(Some(a))) } }
+                dt data-tip=(format!("Learned cards you remembered when they came due, this {range}: {} of {}.", format::number(recall.recalled), format::number(recall.reviews))) { "Recall" }
+                dd { (format::percent(recall.share())) }
+                @match aim {
+                    Some(a) => { dd.note { "aim " (format::percent(Some(a))) } },
+                    None => { dd.note { "nothing due yet" } },
+                }
             }
             div {
                 dt { "Reviews" }
@@ -214,26 +219,41 @@ fn stats_facts(d: &StatsPage, range: &str) -> Markup {
 }
 
 fn reviews_chart(user: &User, d: &StatsPage) -> Markup {
-    let days: Vec<&(String, i64)> =
-        d.history.days.iter().rev().take(30).rev().collect();
-    let most = days.iter().map(|(_, n)| *n).max().unwrap_or(0).max(1);
-    let total: i64 = days.iter().map(|(_, n)| *n).sum();
-    let avg = num::i64_f64(total) / num::usize_f64(days.len().max(1));
+    let p = &d.period;
+    let bars = &p.bars;
+    let most = bars.iter().map(|(_, n)| *n).max().unwrap_or(0).max(1);
+    let avg = num::i64_f64(p.reviews) / num::i64_f64(p.active_days.max(1));
     let avg =
         if avg < 10.0 { format!("{avg:.1}") } else { format!("{avg:.0}") };
     let clock = user.clock();
-    let first = days.first().and_then(|(d, _)| {
-        chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()
+    let weekly = p.bar_days > 1;
+    let title = if weekly {
+        format!("Reviews, last {} weeks", bars.len())
+    } else {
+        format!("Reviews, last {} days", bars.len())
+    };
+    let label = |day: chrono::NaiveDate| {
+        if weekly {
+            format!("Week of {}", day.format("%-d %b"))
+        } else if day == clock.today() {
+            "Today".into()
+        } else {
+            day.format("%a %-d %b").to_string()
+        }
+    };
+    // The first bar's day, with its year once the bars span one.
+    let first = bars.first().map(|(day, _)| {
+        day.format(if weekly { "%b %Y" } else { "%-d %b" }).to_string()
     });
     html! {
         section.chart {
-            div.chart-head { h2 { "Reviews, last 30 days" } span.num { "avg " (avg) } }
-            div.bars role="img" aria-label=(format!("Reviews on each of the last 30 days, {total} in all")) {
-                @for (i, (day, n)) in days.iter().enumerate() {
-                    span.today[i + 1 == days.len()].none[*n == 0] data-tip=(format!("{day}: {}", count(*n, "review"))) style=(format!("height: {}px", if *n == 0 { 2 } else { (n * 96 / most).max(2) })) {}
+            div.chart-head { h2 { (title) } span.num data-tip="Reviews a day, counted from your first review if that came later." { (avg) " a day" } }
+            div.bars role="img" aria-label=(format!("{title}, {} in all", p.reviews)) {
+                @for (i, (day, n)) in bars.iter().enumerate() {
+                    span.today[i + 1 == bars.len()].none[*n == 0] data-tip=(format!("{}: {}", label(*day), count(*n, "review"))) style=(format!("height: {}px", if *n == 0 { 2 } else { (n * 96 / most).max(2) })) {}
                 }
             }
-            div.axis { span { @if let Some(f) = first { (format::short_day(&clock, f).replace("Today", "today")) } } span { "today" } }
+            div.axis { span { @if let Some(f) = &first { (f) } } span { (if weekly { "this week" } else { "today" }) } }
         }
     }
 }
@@ -270,19 +290,22 @@ fn week_chart(user: &User, d: &StatsPage) -> Markup {
 }
 
 fn recall_by_deck(d: &StatsPage) -> Markup {
-    let rows: Vec<(&Deck, f64, f64)> = d
+    // Decks with answers when due, in the order of the deck list.
+    let rows: Vec<(&Deck, crate::service::DeckRecall, f64)> = d
         .decks
         .iter()
         .filter_map(|(deck, aim)| {
-            d.s.recall_by_deck
+            d.period
+                .due
                 .iter()
-                .find(|(id, _)| *id == deck.id)
-                .map(|(_, r)| (deck, *r, *aim))
+                .find(|r| r.deck_id == deck.id)
+                .map(|r| (deck, *r, *aim))
         })
         .collect();
+    let few = |r: &crate::service::DeckRecall| r.reviews < insight::MIN_SAMPLE;
     let below: Vec<String> = rows
         .iter()
-        .filter(|(_, r, a)| r < a)
+        .filter(|(_, r, a)| !few(r) && r.share().is_some_and(|s| s < *a))
         .map(|(dk, ..)| deck_plain(&dk.name))
         .collect();
     let aims: Vec<f64> = rows.iter().map(|(_, _, a)| *a).collect();
@@ -293,16 +316,17 @@ fn recall_by_deck(d: &StatsPage) -> Markup {
     html! {
         @if !rows.is_empty() {
             section.chart {
-                div.chart-head { h2 { "Recall by deck" } }
+                div.chart-head { h2 data-tip="Of the learned cards that came due in each deck, the share you remembered." { "Recall by deck" } }
                 div.rows {
                     @for (deck, r, aim) in &rows {
-                        a.row.low[r < aim] href=(format!("/decks/{}", deck.id)) {
+                        @let share = r.share().unwrap_or(0.0);
+                        a.row.low[!few(r) && share < *aim].grey[few(r)] href=(format!("/decks/{}", deck.id)) {
                             span.name data-tip=(deck_plain(&deck.name)) { (deck_parts(&deck.name).last().copied().unwrap_or(&deck.name)) }
-                            span.track data-tip=(format!("Recall now {}, aim {}", format::percent(Some(*r)), format::percent(Some(*aim)))) {
-                                span.fill style=(format!("width: {:.0}%", r * 100.0)) {}
+                            span.track data-tip=(format!("Remembered {} of {} when due, aim {}{}", r.recalled, r.reviews, format::percent(Some(*aim)), if few(r) { ". Too few to say much." } else { "." })) {
+                                span.fill style=(format!("width: {:.0}%", share * 100.0)) {}
                                 span.tick style=(format!("left: {:.0}%", aim * 100.0)) {}
                             }
-                            span.num { (format::percent(Some(*r))) }
+                            span.num { (format::percent(Some(share))) }
                         }
                     }
                 }
@@ -310,10 +334,11 @@ fn recall_by_deck(d: &StatsPage) -> Markup {
                     "Blue tick = "
                     @if let Some(a) = one_aim { "your " (format::percent(Some(a))) " aim." } @else { "each deck's aim." }
                     @match below.as_slice() {
-                        [] => " Every deck is at or above it.",
+                        [] => " No deck is clearly below it.",
                         [one] => { " " (one) " is below it." },
                         _ => { " " (below.len()) " decks are below it." },
                     }
+                    @if rows.iter().any(|(_, r, _)| few(r)) { " Grey decks had fewer than " (insight::MIN_SAMPLE) " cards due." }
                 }
             }
         }
@@ -358,10 +383,10 @@ fn time_chart(d: &StatsPage) -> Markup {
     html! {
         @if total > 0 {
             section.chart {
-                div.chart-head { h2 { "Answer time" } span.num { "median " (median) "–" (median + 1) " s" } }
-                div.bars.short role="img" aria-label=(format!("Answers by thinking time, {total} in all")) {
+                div.chart-head { h2 data-tip="From the card showing to you turning it over, as your browser measured it. Paused time and time in another tab are left out." { "Thinking time" } span.num { "median " (median) "–" (median + 1) " s" } }
+                div.bars.short role="img" aria-label=(format!("Cards by thinking time, {total} in all")) {
                     @for (i, n) in bins.iter().enumerate() {
-                        span.today[i == median] data-tip=(format!("{}{} s: {}", i, if i == 11 { "+" } else { "" }, count(*n, "answer"))) style=(format!("height: {}px", if *n == 0 { 2 } else { (n * 64 / most).max(2) })) {}
+                        span.today[i == median] data-tip=(format!("{}{} s: {}", i, if i == 11 { "+" } else { "" }, count(*n, "card"))) style=(format!("height: {}px", if *n == 0 { 2 } else { (n * 64 / most).max(2) })) {}
                     }
                 }
                 div.axis { span { "0 s" } span { "6 s" } span { "12 s+" } }
@@ -374,7 +399,7 @@ fn cards_chart(d: &StatsPage) -> Markup {
     let s = &d.s;
     let total = s.total.max(1);
     let parts = [
-        ("known", s.review, "known well"),
+        ("known", s.review, "learned"),
         ("learning", s.learning, "learning"),
         ("new", s.new, "new"),
         ("paused", s.suspended, "paused"),
@@ -384,7 +409,7 @@ fn cards_chart(d: &StatsPage) -> Markup {
             section.chart {
                 div.chart-head { h2 { "Your " (count(s.total, "card")) } }
                 div.stack role="img" aria-label=(parts.iter().map(|(_, n, l)| format!("{n} {l}")).collect::<Vec<_>>().join(", ")) {
-                    @for (k, n, l) in parts { @if n > 0 { span class=(k) data-tip=(format!("{} {l}", format::number(n))) style=(format!("width: {}%", n * 100 / total)) {} } }
+                    @for (k, n, l) in parts { @if n > 0 { span class=(k) data-tip=(format!("{} {l}", format::number(n))) style=(format!("width: {:.2}%", num::i64_f64(n) * 100.0 / num::i64_f64(total))) {} } }
                 }
                 div.legend {
                     @for (k, n, l) in parts { span class=(k) { span.num { (format::number(n)) } br; span.l { (l) } } }

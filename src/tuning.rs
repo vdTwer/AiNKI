@@ -148,6 +148,9 @@ pub struct Workload {
     pub remembered: f64,
     /// This is the preset's own setting.
     pub current: bool,
+    /// New cards a day the simulation learns on average: those waiting,
+    /// and more at your pace lately, within the preset's limit.
+    pub new_per_day: f64,
 }
 
 /// One band of predicted recall: what FSRS said and what happened.
@@ -172,6 +175,12 @@ pub struct Calibration {
 const BANDS: [(u32, u32); 7] =
     [(0, 70), (70, 75), (75, 80), (80, 85), (85, 90), (90, 95), (95, 100)];
 
+/// Days of answers the simulation learns your answer times and buttons
+/// from.
+const HABIT_DAYS: i64 = 90;
+/// Days over which your pace of new cards is measured.
+const PACE_DAYS: i64 = 28;
+
 /// A learned card as the workload simulation starts from it.
 #[derive(Clone, Copy)]
 struct SimCard {
@@ -183,16 +192,68 @@ struct SimCard {
     lapses: u32,
 }
 
+/// How the user answers, from their own review log: seconds per answer
+/// and how often each button is pressed, by card state, leaning on the
+/// simulator's defaults while the log is short.
+#[derive(Clone, Copy)]
+struct Habits {
+    first_rating_prob: [f32; 4],
+    review_rating_prob: [f32; 3],
+    learning_step_transitions: [[f32; 4]; 3],
+    relearning_step_transitions: [[f32; 4]; 3],
+    state_rating_costs: [[f32; 4]; 3],
+}
+
+impl Habits {
+    /// From answers as (time, card, rating, state before, ms), oldest
+    /// first. `day_start` is the start of some day, before every answer.
+    fn of(
+        answers: &[(i64, i64, i64, i64, Option<i64>)],
+        day_start: i64,
+    ) -> Self {
+        let revlog: Vec<fsrs::RevlogEntry> = answers
+            .iter()
+            .filter_map(|&(at, card, rating, state, ms)| {
+                let review_kind = match CardState::from_stored(state)? {
+                    CardState::New | CardState::Learning => {
+                        fsrs::RevlogReviewKind::Learning
+                    }
+                    CardState::Review => fsrs::RevlogReviewKind::Review,
+                    CardState::Relearning => fsrs::RevlogReviewKind::Relearning,
+                };
+                Some(fsrs::RevlogEntry {
+                    id: at.saturating_mul(1000),
+                    cid: card,
+                    button_chosen: u8::try_from(rating).ok()?,
+                    taken_millis: ms
+                        .and_then(|ms| u32::try_from(ms).ok())
+                        .unwrap_or(0),
+                    review_kind,
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let c = fsrs::extract_simulator_config(revlog, day_start, true);
+        Self {
+            first_rating_prob: c.first_rating_prob,
+            review_rating_prob: c.review_rating_prob,
+            learning_step_transitions: c.learning_step_transitions,
+            relearning_step_transitions: c.relearning_step_transitions,
+            state_rating_costs: c.state_rating_costs,
+        }
+    }
+}
+
 /// One preset's workload simulation, to run at several retentions.
 struct SimPlan {
     existing: Vec<SimCard>,
     /// New cards to learn over the span.
     to_learn: usize,
     days: usize,
-    /// The user's thinking time against the simulator's default.
-    scale: f32,
+    habits: Habits,
     max_ivl: i64,
-    new_per_day: i64,
+    /// New cards learned a day.
+    new_per_day: usize,
     reviews_per_day: i64,
     learning_steps: usize,
     relearning_steps: usize,
@@ -207,17 +268,26 @@ impl SimPlan {
         r: f64,
     ) -> std::result::Result<Workload, fsrs::FSRSError> {
         let current = (r - self.current).abs() < 0.005;
-        let mut config = fsrs::SimulatorConfig {
+        let h = self.habits;
+        let config = fsrs::SimulatorConfig {
             deck_size: self.existing.len() + self.to_learn,
             learn_span: self.days,
             max_cost_perday: f32::MAX,
             max_ivl: num::i64_f32(self.max_ivl),
-            learn_limit: num::i64_usize(self.new_per_day.max(0)),
+            learn_limit: self.new_per_day,
             review_limit: num::i64_usize(self.reviews_per_day.max(0)),
             learning_step_count: self.learning_steps,
             relearning_step_count: self.relearning_steps,
+            first_rating_prob: h.first_rating_prob,
+            review_rating_prob: h.review_rating_prob,
+            learning_step_transitions: h.learning_step_transitions,
+            relearning_step_transitions: h.relearning_step_transitions,
+            state_rating_costs: h.state_rating_costs,
             ..Default::default()
         };
+        let pace =
+            num::usize_f64(self.to_learn.min(self.new_per_day * self.days))
+                / num::usize_f64(self.days.max(1));
         if config.deck_size == 0 {
             return Ok(Workload {
                 retention: r,
@@ -225,10 +295,8 @@ impl SimPlan {
                 reviews_per_day: 0.0,
                 remembered: 0.0,
                 current,
+                new_per_day: 0.0,
             });
-        }
-        for c in config.state_rating_costs.iter_mut().flatten() {
-            *c *= self.scale;
         }
         let cards: Vec<fsrs::Card> = (self.existing.iter().enumerate())
             .map(|(i, c)| fsrs::Card {
@@ -267,6 +335,7 @@ impl SimPlan {
                 sim.memorized_cnt_per_day.last().copied().unwrap_or(0.0),
             ),
             current,
+            new_per_day: pace,
         })
     }
 }
@@ -583,7 +652,9 @@ impl App {
 
     /// Simulate a preset's decks for `days` at several desired retentions:
     /// study time, reviews, and how much you would remember at the end. It
-    /// assumes you keep learning the preset's new cards every day.
+    /// answers as you do (your times and buttons, from your log), learns
+    /// the new cards there are within the preset's daily limit, and adds
+    /// more at the pace new cards were started over the last four weeks.
     ///
     /// # Errors
     ///
@@ -607,13 +678,14 @@ impl App {
         let params = if own.is_empty() { access.user.params() } else { own };
         let (existing, new_cards) =
             self.simulator_cards(access, &deck_ids).await?;
-        // Thinking time: the simulator's defaults, scaled to the user's own
-        // typical time per review once there is enough history.
-        let scale = self
-            .stats(access, None)
-            .await?
-            .seconds_per_review
-            .map_or(1.0, |s| num::f64_f32((s / 12.32).clamp(0.3, 4.0)));
+        let (habits, pace) = self.answer_habits(access, &deck_ids).await?;
+        let limit = num::i64_usize(preset.new_per_day.max(0));
+        // The new cards there are wait for the preset's daily limit; more
+        // come at the pace new cards were started lately.
+        let added = pace.map_or(0, |p| {
+            num::i64_usize(num::f64_i64((p * num::usize_f64(days)).round()))
+        });
+        let to_learn = new_cards + added;
         let current = preset.desired_retention;
         let mut retentions = vec![0.80, 0.85, 0.90, 0.95];
         if !retentions.iter().any(|r: &f64| (r - current).abs() < 0.005) {
@@ -621,13 +693,12 @@ impl App {
             retentions.sort_by(f64::total_cmp);
         }
         let plan = SimPlan {
-            to_learn: new_cards
-                .max(num::i64_usize(preset.new_per_day.max(0)) * days),
+            to_learn,
             existing,
             days,
-            scale,
+            habits,
             max_ivl: preset.max_interval,
-            new_per_day: preset.new_per_day,
+            new_per_day: limit,
             reviews_per_day: preset.reviews_per_day,
             learning_steps: scheduler::parse_steps(&preset.learning_steps)
                 .map_err(AppError::BadRequest)?
@@ -647,6 +718,63 @@ impl App {
         .await
         .map_err(|e| AppError::Internal(e.into()))??;
         Ok(out)
+    }
+
+    /// How the user answers (see `Habits`), from the last `HABIT_DAYS` of
+    /// answers in every deck; and how many new cards a day these decks
+    /// took on over the last `PACE_DAYS`, or since their first answer if
+    /// that is later. `None` when these decks have no answers yet.
+    async fn answer_habits(
+        &self,
+        access: &Access,
+        deck_ids: &[i64],
+    ) -> Result<(Habits, Option<f64>)> {
+        let clock = access.user.clock();
+        let today = clock.start_of_today();
+        type Row = (i64, i64, i64, i64, i64, Option<i64>);
+        // One JSON array: months of answers are tens of thousands of rows.
+        let Json(rows): Json<Vec<Row>> = sqlx::query_scalar(
+            "SELECT json_group_array(json_array(reviewed_at, card_id, deck_id, rating, state_before, duration_ms))
+             FROM (SELECT * FROM review_log WHERE user_id = ? AND rating > 0 AND reviewed_at >= ?
+                   ORDER BY reviewed_at, id)",
+        )
+        .bind(access.user_id())
+        .bind(today - HABIT_DAYS * 86_400)
+        .fetch_one(&self.db)
+        .await?;
+        let answers: Vec<_> = rows
+            .iter()
+            .map(|&(at, card, _, rating, state, ms)| {
+                (at, card, rating, state, ms)
+            })
+            .collect();
+        let habits = Habits::of(&answers, today - (HABIT_DAYS + 1) * 86_400);
+        let first: Option<i64> = sqlx::query_scalar(
+            "SELECT MIN((SELECT r.reviewed_at FROM review_log r
+                 WHERE r.deck_id = d.value AND r.user_id = ? AND r.rating > 0
+                 ORDER BY r.reviewed_at LIMIT 1))
+             FROM json_each(?) d",
+        )
+        .bind(access.user_id())
+        .bind(id_list(deck_ids))
+        .fetch_one(&self.db)
+        .await?;
+        let pace = first.map(|first| {
+            let since = (today + 86_400 - PACE_DAYS * 86_400).max(first);
+            let started = rows
+                .iter()
+                .filter(|&&(at, _, deck, _, state, _)| {
+                    at >= since
+                        && state == CardState::New as i64
+                        && deck_ids.contains(&deck)
+                })
+                .map(|r| r.1)
+                .collect::<std::collections::HashSet<i64>>()
+                .len();
+            let days = (num::i64_f64(clock.now - since) / 86_400.0).max(1.0);
+            num::usize_f64(started) / days
+        });
+        Ok((habits, pace))
     }
 
     /// The learned cards of these decks as the simulator sees them (days
@@ -798,4 +926,42 @@ async fn preset_params(app: &App, preset_id: i64) -> Result<Vec<f32>> {
             .fetch_one(&app.db)
             .await?;
     Ok(params)
+}
+
+#[cfg(test)]
+mod habit_tests {
+    use super::Habits;
+
+    #[test]
+    fn answer_times_and_buttons_come_from_the_log() {
+        let default = fsrs::SimulatorConfig::default();
+        // 200 reviews over 200 days: 4 s each, one in ten forgotten.
+        let answers: Vec<_> = (0..200)
+            .map(|i| {
+                let rating = if i % 10 == 0 { 1 } else { 3 };
+                (i * 86_400 + 3_600, i, rating, 2, Some(4_000))
+            })
+            .collect();
+        let h = Habits::of(&answers, 0);
+        let good = h.state_rating_costs[1][2];
+        // Mostly the user's 4 s, a little of the default while the log is
+        // short.
+        assert!(
+            good < 0.25f32.mul_add(default.state_rating_costs[1][2] - 4.0, 4.0)
+        );
+        assert!(good >= 4.0, "{good}");
+        // Only Good after a recall: Hard and Easy fade toward nothing.
+        assert!(h.review_rating_prob[1] > default.review_rating_prob[1]);
+
+        // No log: the simulator's defaults.
+        let none = Habits::of(&[], 0);
+        let same = |a: &[f32], b: &[f32]| {
+            a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6)
+        };
+        assert!(same(
+            none.state_rating_costs.as_flattened(),
+            default.state_rating_costs.as_flattened()
+        ));
+        assert!(same(&none.first_rating_prob, &default.first_rating_prob));
+    }
 }

@@ -844,22 +844,24 @@ fn median(mut v: Vec<f64>) -> Option<f64> {
     }
 }
 
-/// Sessions from answer times (oldest first): each one's length in
-/// minutes. A pause of ten minutes or more starts a new session.
+/// Sessions from answers as (when answered, time on the card), oldest
+/// first: each one's length in minutes, from the first card showing to the
+/// last answer. A pause of ten minutes or more starts a new session.
 pub fn session_lengths(answers: &[(i64, i64)]) -> Vec<f64> {
     let mut out = Vec::new();
     let mut start: Option<(i64, i64)> = None;
     for &(at, ms) in answers {
-        let end = at + ms.clamp(0, MAX_ANSWER_MS) / 1000;
+        // The card was on screen before it was answered.
+        let shown = at - ms.clamp(0, crate::study::COUNTED_MAX_MS) / 1000;
         start = match start {
-            Some((first, last)) if at - last < SESSION_GAP_SECS => {
-                Some((first, end))
+            Some((first, last)) if shown - last < SESSION_GAP_SECS => {
+                Some((first, at))
             }
             Some((first, last)) => {
                 out.push(num::i64_f64(last - first) / 60.0);
-                Some((at, end))
+                Some((shown, at))
             }
-            None => Some((at, end)),
+            None => Some((shown, at)),
         };
     }
     if let Some((first, last)) = start {
@@ -1031,9 +1033,26 @@ impl App {
         .bind(access.user_id())
         .bind(now)
         .fetch_all(&self.db);
-        let (answers, last, uncapped) =
-            tokio::try_join!(answers, last, async { Ok(uncapped.await?) })?;
-        Ok(Rows { answers, last, uncapped: uncapped.into_iter().collect() })
+        // First looks of the last week: time on cards with no answer.
+        let looks = sqlx::query_as::<_, (i64, i64, i64)>(
+            "SELECT deck_id, first_look_at, first_look_ms FROM cards
+             WHERE user_id = ? AND first_look_at >= ? AND first_look_ms IS NOT NULL",
+        )
+        .bind(access.user_id())
+        .bind(now - 8 * 86_400)
+        .fetch_all(&self.db);
+        let (answers, last, uncapped, looks) = tokio::try_join!(
+            answers,
+            last,
+            async { Ok(uncapped.await?) },
+            async { Ok(looks.await?) }
+        )?;
+        Ok(Rows {
+            answers,
+            last,
+            uncapped: uncapped.into_iter().collect(),
+            looks,
+        })
     }
 }
 
@@ -1086,7 +1105,7 @@ fn signals_with(
     let visible: HashSet<i64> = known.decks.iter().map(|d| d.deck.id).collect();
     let ago = |at: i64| (today - clock.date_of(at)).num_days();
 
-    let Rows { answers, last, uncapped } = rows;
+    let Rows { answers, last, uncapped, looks } = rows;
     let last: HashMap<i64, i64> =
         last.into_iter().filter(|(d, _)| visible.contains(d)).collect();
     let mut s = Signals {
@@ -1125,9 +1144,10 @@ fn signals_with(
     }
     let visible_answers: Vec<&Answer> =
         answers.iter().filter(|r| visible.contains(&r.deck_id)).collect();
-    let tally = Tally::of(&visible_answers, ago, |deck| {
+    let mut tally = Tally::of(&visible_answers, ago, |deck| {
         deck_target.get(&deck).copied().unwrap_or(0.9)
     });
+    tally.add_looks(looks, |deck, at| visible.contains(&deck) && ago(at) < 7);
     tally.add_to(&mut s, clock.start_of_today(), &deck_target);
     let per_deck = PerDeck {
         tally: &tally,
@@ -1174,6 +1194,8 @@ struct Rows {
     last: Vec<(i64, i64)>,
     /// Review cards due now per deck, before the limits.
     uncapped: HashMap<i64, i64>,
+    /// First looks of the last week: deck, when, and their time.
+    looks: Vec<(i64, i64, i64)>,
 }
 
 /// What six weeks of answers add up to, counted without the database.
@@ -1241,6 +1263,22 @@ impl Tally {
             });
         }
         t
+    }
+
+    /// Sessions hold first looks too: (deck, when, time on the card), those
+    /// that `keep` keeps by deck and time.
+    fn add_looks(
+        &mut self,
+        looks: Vec<(i64, i64, i64)>,
+        keep: impl Fn(i64, i64) -> bool,
+    ) {
+        self.answers_7d.extend(
+            looks
+                .into_iter()
+                .filter(|&(deck, at, _)| keep(deck, at))
+                .map(|(_, at, ms)| (at, ms)),
+        );
+        self.answers_7d.sort_unstable();
     }
 
     /// Fills in the signals that come from the answers alone.
@@ -1775,18 +1813,39 @@ mod tests {
         }
     }
     #[test]
+    fn first_looks_join_the_sessions() {
+        let mut t = Tally {
+            answers_7d: vec![(100, 5_000), (700, 5_000)],
+            ..Tally::default()
+        };
+        // Deck 2 is hidden, and the look at 50 is too old.
+        t.add_looks(
+            vec![(1, 400, 9_000), (2, 300, 9_000), (1, 50, 1)],
+            |d, at| d == 1 && at >= 100,
+        );
+        assert_eq!(t.answers_7d, [(100, 5_000), (400, 9_000), (700, 5_000)]);
+    }
+
+    #[test]
     fn sessions_split_at_ten_minute_pauses() {
         let t = 1_000_000;
-        // Two answers a minute apart, then a long pause, then one more.
+        // Two answers a minute apart, the first after 10 s on its card,
+        // then a long pause, then one more.
         let s = session_lengths(&[
             (t, 10_000),
             (t + 60, 30_000),
             (t + 3600, 5_000),
         ]);
         assert_eq!(s.len(), 2);
-        assert!((s[0] - 1.5).abs() < 0.01, "{s:?}");
-        // A card left open for an hour counts as a minute.
-        assert!(session_lengths(&[(t, 3_600_000)])[0] <= 1.0);
+        assert!((s[0] - 70.0 / 60.0).abs() < 0.01, "{s:?}");
+        assert!((s[1] - 5.0 / 60.0).abs() < 0.01, "{s:?}");
+        // A card left open for an hour counts as five minutes.
+        assert!((session_lengths(&[(t, 3_600_000)])[0] - 5.0).abs() < 0.01);
+        // Nine minutes between answers, but the second card took four of
+        // them: one session.
+        assert_eq!(session_lengths(&[(t, 0), (t + 540, 240_000)]).len(), 1);
+        assert_eq!(session_lengths(&[(t, 0), (t + 830, 240_000)]).len(), 1);
+        assert_eq!(session_lengths(&[(t, 0), (t + 900, 240_000)]).len(), 2);
         assert_eq!(session_lengths(&[]), [] as [f64; 0]);
     }
 

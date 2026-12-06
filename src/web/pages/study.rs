@@ -809,9 +809,8 @@ async fn session_end(
     let stats = app.stats(access, deck).await?;
     let next = app.next_review_at(access, deck).await?;
     let clock = access.user.clock();
-    let per_card = (stats.reviews_today > 0).then(|| {
-        stats.minutes_today * 60.0 / num::i64_f64(stats.reviews_today)
-    });
+    let per_card = (stats.cards_today > 0)
+        .then(|| stats.minutes_today * 60.0 / num::i64_f64(stats.cards_today));
     Ok(html! {
     section.session-end {
         @if any_cards {
@@ -825,7 +824,7 @@ async fn session_end(
                 @if stats.cards_today > 0 {
                     (count(stats.cards_today, "card"))
                     @if stats.minutes_today >= 0.5 { " in " (format::minutes(stats.minutes_today).trim_start_matches("about ")) }
-                    @if let Some(r) = stats.right_today { ", " (num::f64_i64((r * num::i64_f64(stats.reviews_today)).round())) " right" }
+                    ", " (stats.cards_right_today) " right the first time"
                     ". "
                 }
                 @if let Some(t) = next {
@@ -836,9 +835,9 @@ async fn session_end(
             }
             @if stats.cards_today > 0 {
                 dl.end-facts {
-                    div { dd { (format::percent(stats.right_today)) } dt { "right" } }
+                    div { dd { (format::percent(stats.right_today)) } dt { "right first time" } }
                     @if let Some(s) = per_card { div { dd { (format!("{s:.1} s")) } dt { "per card" } } }
-                    @if let Some(r) = stats.average_retrievability { div { dd { (format::percent(Some(r))) } dt { "recall" } } }
+                    @if let Some(r) = stats.average_retrievability { div { dd { (format::percent(Some(r))) } dt { "recall now" } } }
                 }
             }
         } @else {
@@ -1008,11 +1007,20 @@ pub(crate) async fn study_answer(
         Some("0") => Some(false),
         _ => None,
     };
+    let timing = study::Timing::checked(
+        f.think_ms,
+        f.answer_ms,
+        f.away_ms,
+        f.paused_ms,
+        f.input.as_deref(),
+    );
     if f.look == Some(1) {
         return match app.look_card(&access, f.card, Some(f.reps)).await {
-            Ok(_) | Err(AppError::Conflict(_)) => {
+            Ok(_) => {
+                app.note_look(&access, f.card, &timing).await?;
                 Ok(redirect(study_url(f.deck)))
             }
+            Err(AppError::Conflict(_)) => Ok(redirect(study_url(f.deck))),
             Err(e) => Err(e.into()),
         };
     }
@@ -1057,13 +1065,6 @@ pub(crate) async fn study_answer(
         }
     };
     if answered.is_ok() {
-        let timing = study::Timing::checked(
-            f.think_ms,
-            f.answer_ms,
-            f.away_ms,
-            f.paused_ms,
-            f.input.as_deref(),
-        );
         app.note_answer(&access, f.card, sure, timed_out, &timing).await?;
         if let Some(r) = f.response.as_deref().filter(|r| !r.is_empty()) {
             // The rating stands either way; a broken response is the type's

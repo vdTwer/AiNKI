@@ -163,8 +163,8 @@ fn home_done(h: &Home, o: &Outlook) -> Markup {
         }
         @if s.reviews_today > 0 { div.go-row { (day_bar(s.reviews_today, 0)) } }
         dl.facts3 {
-            div { dt { "Right today" } dd { (format::percent(s.right_today)) } }
-            div.recall { dt { "Recall" } dd { a href="/stats" { (format::percent(s.average_retrievability)) } } }
+            div { dt data-tip="Today's cards you knew the first time they came up." { "Right today" } dd { (format::percent(s.right_today)) } }
+            div.recall { dt data-tip="What you'd remember of every learned card right now." { "Recall now" } dd { a href="/stats" { (format::percent(s.average_retrievability)) } } }
             div { dt { "Streak" } dd { (count(s.streak_days, "day")) } }
         }
     }
