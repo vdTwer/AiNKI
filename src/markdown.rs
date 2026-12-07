@@ -14,7 +14,7 @@ pub fn options() -> Options {
 }
 
 pub fn render(src: &str) -> String {
-    let src = tidy(src);
+    let src = rules(&tidy(src));
     let parser = Parser::new_ext(&src, options()).map(|e| match e {
         Event::Html(s) | Event::InlineHtml(s) => Event::Text(s),
         // Single newlines become line breaks: what people expect on a card.
@@ -90,6 +90,34 @@ pub fn tidy(src: &str) -> String {
     s
 }
 
+/// A line of three or more dashes is a rule: it starts the part of a card
+/// shown smaller and muted. Right under a line of text, Markdown would make
+/// that text a heading instead, so the rule gets a blank line before it.
+fn rules(src: &str) -> String {
+    let mut out = String::with_capacity(src.len() + 8);
+    let mut fence: Option<&str> = None;
+    let mut prev_text = false;
+    for line in src.split_inclusive('\n') {
+        let t = line.trim();
+        if let Some(f) = fence {
+            if t.starts_with(f) {
+                fence = None;
+            }
+        } else if t.starts_with("```") || t.starts_with("~~~") {
+            fence = t.get(..3);
+        } else if prev_text
+            && indent(line) < 4
+            && t.len() >= 3
+            && t.bytes().all(|b| b == b'-')
+        {
+            out.push('\n');
+        }
+        prev_text = fence.is_none() && !t.is_empty();
+        out.push_str(line);
+    }
+    out
+}
+
 /// Leading spaces, with a tab as four.
 fn indent(line: &str) -> usize {
     line.chars()
@@ -132,6 +160,25 @@ fn is_item(t: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{render, tidy};
+
+    #[test]
+    fn dashes_under_text_are_a_rule_not_a_heading() {
+        let html = render("The answer\n---\nMore about it");
+        assert!(!html.contains("<h2>"), "{html}");
+        assert!(
+            html.contains("<p>The answer</p>\n<hr>\n<p>More about it</p>"),
+            "{html}"
+        );
+        // Longer runs and a blank line before work the same.
+        assert!(render("a\n-----\nb").contains("<hr>"));
+        assert!(render("a\n\n---\n\nb").contains("<p>a</p>\n<hr>\n<p>b</p>"));
+        // Other headings and dashes in code stay what they are.
+        assert!(render("Title\n===").contains("<h1>Title</h1>"));
+        assert!(render("```\nx\n---\n```").contains("x\n---\n"));
+        assert!(render("    x\n    ---").contains("x\n---"));
+        // A table's divider row is not a rule.
+        assert!(render("| a |\n|---|\n| b |").contains("<table>"));
+    }
 
     #[test]
     fn renders_markdown_and_strips_html() {
