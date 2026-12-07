@@ -207,11 +207,14 @@ async fn seed_v1(db: &SqlitePool) -> V1 {
         .await
         .unwrap();
         if !extra.is_empty() {
-            sqlx::query(&format!("UPDATE cards SET {extra} WHERE id = ?"))
-                .bind(id)
-                .execute(db)
-                .await
-                .unwrap();
+            // Safe: `extra` is written by the test.
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE cards SET {extra} WHERE id = ?"
+            )))
+            .bind(id)
+            .execute(db)
+            .await
+            .unwrap();
         }
         id
     };

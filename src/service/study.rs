@@ -138,7 +138,8 @@ impl App {
                 if ids.is_empty() {
                     return Ok::<Option<Card>, AppError>(None);
                 }
-                let q = sqlx::query_as::<_, Card>(&sql)
+                // Safe: `cond` and `order` are fixed fragments or the clock.
+                let q = sqlx::query_as::<_, Card>(sqlx::AssertSqlSafe(sql))
                     .bind(user_id)
                     .bind(id_list(&ids));
                 Ok(q.bind(n).fetch_optional(&self.db).await?)
