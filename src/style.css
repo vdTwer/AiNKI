@@ -427,7 +427,7 @@
   .end-mark .check { width: 2rem; height: 2rem; }
 
   /* Studying, as drawn: no menu; today's bar across the whole column with
-     the count under it; the card and its buttons on a
+     the way home and the count under it; the card and its buttons on a
      narrower measure; Undo / Card / Pause faint below. */
   body[data-page^="study"]:has(:is(.study, .session-end)) {
     & nav.top, & .keys-hint { display: none; }
@@ -492,13 +492,14 @@
   }
   /* Today's bar, as wide as the column: one plain line that fills by the
      share of cards answered, the same step for every card. Under it the
-     count on the right. */
+     way home on the left and the count on the right. */
   .study-top {
     position: absolute; top: 40px; left: 1.25rem; right: 1.25rem;
     & .progress { height: 4px; margin: 0; border-radius: 2px; mask: none; }
     & .progress .bar { background: var(--ink); border-radius: inherit; }
     & .study-meta { height: 32px; margin-top: 8px; align-items: center; font: 400 12px var(--mono); color: var(--faint); }
     & .study-meta > :is(.count, .num) { margin-left: auto; }
+    & a.home { display: inline-flex; align-items: center; gap: .4rem; min-height: 2rem; font: 600 13px var(--sans); letter-spacing: -.01em; color: var(--muted); text-decoration: none; &:hover { color: var(--ink); text-decoration: none; } }
   }
   /* "14 of 32" or "19 cards left", as last picked. */
   .count .left, html.count-left .count .of { display: none; }

@@ -49,7 +49,7 @@ pub(crate) fn study_url(deck: Option<i64>) -> String {
     }
 }
 
-/// Today's bar across the column, and under it "14 / 32".
+/// Today's bar across the column, and under it the way home and "14 / 32".
 /// `done` is in half cards (see `App::session_progress`), so a first look
 /// moves the bar half as far as an answer.
 pub(crate) fn study_foot(
@@ -70,6 +70,7 @@ pub(crate) fn study_foot(
                     (progress_bar(done, total))
                 }
                 div.study-meta {
+                    a.home href="/" title="Back home" { (logo(14)) "AiNKI" }
                     // Click to see what is left instead (app.js remembers it).
                     button.link.count type="button" title=(format!("In {}", deck_plain(deck_name))) data-deck=(deck_id) {
                         span.of { (position) " / " (total) }
@@ -824,6 +825,7 @@ async fn session_end(
             div.study-top.end-head {
                 div.progress.full role="img" aria-label="Everything done" { div.bar data-progress="100.00" {} }
                 div.study-meta {
+                    a.home href="/" title="Back home" { (logo(14)) "AiNKI" }
                     @if stats.cards_today > 0 { span.num { (stats.cards_today) " / " (stats.cards_today) } }
                 }
             }

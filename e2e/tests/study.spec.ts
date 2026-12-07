@@ -463,3 +463,11 @@ test("today's bar spans the column and fills by the share answered", async ({ pa
     expect(await share()).toBeCloseTo(i / 4, 2);
   }
 });
+
+test('the name at the top of the study page goes home', async ({ page, seed }) => {
+  await threeCards(seed);
+  await page.goto('/study');
+  await page.locator('main .study-top a.home').click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.locator('nav.top')).toBeVisible();
+});
