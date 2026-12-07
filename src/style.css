@@ -35,6 +35,8 @@
     --r: 6px;
     --tap: 2.75rem;
     --col: 880px;
+    /* Card text and its buttons: a comfortable line inside the column. */
+    --measure: 608px;
     --scale: 1;
   }
   /* E-ink: black on white, every line visible. */
@@ -432,6 +434,8 @@
   }
   body[data-page="study"]:has(.study) main { padding-top: 248px; }
   .study {
+    max-width: var(--measure);
+    margin-inline: auto;
     /* Card text is the one place for the serif. No letter-spacing:
        browsers drop ligatures (fi, fl) when it is set. */
     & .face { font-family: var(--serif); font-variant-ligatures: common-ligatures; font-size: 28px; line-height: 1.3; overflow-wrap: anywhere; text-wrap: pretty; }
