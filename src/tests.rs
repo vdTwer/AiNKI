@@ -986,6 +986,7 @@ mod http {
     mod api;
     mod extension;
     mod mcp_tools;
+    mod pages;
     mod perf;
 
     use super::*;
