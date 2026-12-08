@@ -43,5 +43,5 @@ AiNKI is one Rust binary. `src/service/` holds everything a user can do; the web
 ## Tests
 
 - `src/tests.rs`, `src/tests/`: Rust tests, including HTTP and MCP tests (`src/tests/http/`), Anki import, concurrency, merged decks and pinned checksums of the v1 migrations.
-- `e2e/tests/`: Playwright tests against the real server binary, started on a temporary data directory by `e2e/support/serve.ts`.
+- `e2e/tests/`: a few Playwright smoke tests of the main journeys against the real server binary, started on a temporary data directory by `e2e/support/serve.ts`. Whatever the server decides belongs in the Rust tests; a browser test is only for what needs the page and its scripts.
 - `e2e/upgrade/`: seeds data with a v1 binary, then checks it after the upgrade.

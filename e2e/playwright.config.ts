@@ -1,9 +1,10 @@
-// Browser tests against the real server: one look, on a desktop and on a
-// phone, in Chromium and Firefox.
+// Smoke tests of the critical journeys against the real server, on a
+// desktop in Chromium and Firefox. Everything the server decides is tested
+// in Rust; these only prove the pages and their scripts work.
 //
 //   cargo build && cd e2e && npm ci && npx playwright test
 //
-// Firefox projects run where Firefox is installed (CI installs it; set
+// The Firefox project runs where Firefox is installed (CI installs it; set
 // E2E_BROWSERS=chromium to leave them out).
 import { defineConfig, devices } from '@playwright/test';
 import { baseURL } from './support/env.ts';
@@ -12,11 +13,8 @@ const browsers = (process.env.E2E_BROWSERS ?? 'chromium,firefox').split(',');
 const desk = { viewport: { width: 1440, height: 900 } };
 
 const projects = [
-  { name: 'desk-chromium', browser: 'chromium', use: { ...devices['Desktop Chrome'], ...desk } },
-  { name: 'phone-chromium', browser: 'chromium', use: { ...devices['Pixel 7'] } },
-  { name: 'desk-firefox', browser: 'firefox', use: { ...devices['Desktop Firefox'], ...desk } },
-  // Firefox has no phone emulation; a narrow window stands in.
-  { name: 'phone-firefox', browser: 'firefox', use: { ...devices['Desktop Firefox'], viewport: { width: 390, height: 844 } } },
+  { name: 'chromium', browser: 'chromium', use: { ...devices['Desktop Chrome'], ...desk } },
+  { name: 'firefox', browser: 'firefox', use: { ...devices['Desktop Firefox'], ...desk } },
 ];
 
 export default defineConfig({

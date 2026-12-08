@@ -55,7 +55,7 @@ Ready to try it? Jump to the [installation instructions](#installation).
 - OAuth uses PKCE (S256 only), exact redirect URIs, 1-hour access tokens and rotating refresh tokens; reusing an old refresh token revokes the connection. The one outgoing request, fetching OAuth client metadata, goes only to public HTTPS addresses, pinned against DNS rebinding.
 - Uploads are size-limited before decoding and re-encoded. Anki packages are read with limits against zip and zstd bombs, and opened read-only with SQLite's `trusted_schema` off.
 - The container runs as an unprivileged user with a read-only root filesystem, all capabilities dropped and `no-new-privileges`. `cargo audit` is clean apart from one advisory for code that is never compiled (see `.cargo/audit.toml`).
-- About 160 Rust tests and 88 Playwright tests, run in Chromium and Firefox on desktop and phone. A separate job seeds data with the last v1 release and checks that it survives the upgrade.
+- About 250 Rust tests, and eight Playwright smoke tests of the main journeys (signing in, adding cards, decks, studying with keys, undo, clozes and first looks, Stats) in Chromium and Firefox. A separate job seeds data with the last v1 release and checks that it survives the upgrade.
 
 ## Tech stack
 
