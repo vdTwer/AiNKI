@@ -537,11 +537,11 @@
     var doc = new DOMParser().parseFromString(html, 'text/html');
     var next = doc.querySelector('main');
     if (!next) throw new Error('no page');
-    var oldBar = document.querySelector('.study-foot .bar');
+    var oldBar = document.querySelector('.study-top .bar');
     var from = oldBar ? oldBar.getAttribute('data-progress') : null;
     place(doc, next, url);
     // The progress line glides on from where it was; a miss slips back.
-    var bar = next.querySelector('.study-foot .bar');
+    var bar = next.querySelector('.study-top .bar');
     if (bar && from !== null) {
       var to = bar.getAttribute('data-progress');
       bar.style.transition = 'none';

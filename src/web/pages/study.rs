@@ -49,8 +49,9 @@ pub(crate) fn study_url(deck: Option<i64>) -> String {
     }
 }
 
-/// The thin line and "14 of 32" under the card. `done` is in half cards
-/// (see `App::session_progress`).
+/// Today's bar across the column, and under it the way home and "14 / 32".
+/// `done` is in half cards (see `App::session_progress`), so a first look
+/// moves the bar half as far as an answer.
 pub(crate) fn study_foot(
     deck_name: &str,
     deck_id: i64,
@@ -62,20 +63,19 @@ pub(crate) fn study_foot(
 ) -> Markup {
     let total = total.max(1);
     let position = (done / 2 + 1).min(total);
-    // Fourteen blocks of 8px: the ones done in ink, the last (this card)
-    // in blue.
-    let blocks = (position * 14 + total - 1) / total;
-    let pct = blocks * 800 / 110;
     html! {
         div.study-foot {
-            div.progress role="progressbar" aria-label=(format!("Today's progress, in {}", deck_plain(deck_name))) aria-valuemin="0" aria-valuemax=(total) aria-valuenow=(done / 2) {
-                div.bar data-progress=(pct) style=(format!("width:{pct}%")) {}
-            }
-            div.study-meta {
-                // Click to see what is left instead (app.js remembers it).
-                button.link.count type="button" title=(format!("In {}", deck_plain(deck_name))) data-deck=(deck_id) {
-                    span.of { (position) " / " (total) }
-                    span.left { (format::count(total - position + 1, "card")) " left" }
+            div.study-top {
+                div.progress role="progressbar" aria-label=(format!("Today's progress, in {}", deck_plain(deck_name))) aria-valuemin="0" aria-valuemax=(total) aria-valuenow=(done / 2) {
+                    (progress_bar(done, total))
+                }
+                div.study-meta {
+                    a.home href="/" title="Back home" { (logo(14)) "AiNKI" }
+                    // Click to see what is left instead (app.js remembers it).
+                    button.link.count type="button" title=(format!("In {}", deck_plain(deck_name))) data-deck=(deck_id) {
+                        span.of { (position) " / " (total) }
+                        span.left { (format::count(total - position + 1, "card")) " left" }
+                    }
                 }
             }
             div.study-tools {
@@ -110,6 +110,14 @@ pub(crate) fn study_foot(
             }
         }
     }
+}
+
+/// The filled part of today's bar: exactly the share of cards answered,
+/// so every answer moves it by the same step.
+pub(crate) fn progress_bar(done_halves: i64, total: i64) -> Markup {
+    let pct = (num::i64_f64(done_halves) * 50.0 / num::i64_f64(total.max(1)))
+        .clamp(0.0, 100.0);
+    html! { div.bar data-progress=(format!("{pct:.2}")) style=(format!("width:{pct:.2}%")) {} }
 }
 
 /// What people see for a card's state. Relearning counts as learning,
@@ -814,9 +822,12 @@ async fn session_end(
     Ok(html! {
     section.session-end {
         @if any_cards {
-            div.end-head {
-                div.progress.full role="img" aria-label="Everything done" { div.bar {} }
-                @if stats.cards_today > 0 { span.num { (stats.cards_today) " / " (stats.cards_today) } }
+            div.study-top.end-head {
+                div.progress.full role="img" aria-label="Everything done" { div.bar data-progress="100.00" {} }
+                div.study-meta {
+                    a.home href="/" title="Back home" { (logo(14)) "AiNKI" }
+                    @if stats.cards_today > 0 { span.num { (stats.cards_today) " / " (stats.cards_today) } }
+                }
             }
             div.end-mark aria-hidden="true" { (done_check(40, "check")) }
             h1 { "All done." }
