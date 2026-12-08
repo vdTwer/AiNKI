@@ -433,3 +433,65 @@ test('a cloze\'s first look shows every part, none to tap', async ({ page, seed 
   await page.keyboard.press(' ');
   await expect(page.locator('main form.list-answer')).toBeVisible();
 });
+
+test("today's bar spans the column and fills by the share answered", async ({ page, seed }) => {
+  const deck = await seed.deck('Bar');
+  await seed.cards(deck, [['a', '1'], ['b', '2'], ['c', '3'], ['d', '4']]);
+  seed.looked(deck);
+  await page.goto('/study');
+  const bar = page.locator('main .study-top .progress');
+  const fill = bar.locator('.bar');
+  const share = async () => {
+    const [outer, inner] = await Promise.all([bar.boundingBox(), fill.boundingBox()]);
+    return (inner?.width ?? 0) / (outer?.width ?? 1);
+  };
+  // The bar is as wide as the column; the card and its buttons are narrower.
+  const column = await page.locator('main').evaluate((m) => {
+    const s = getComputedStyle(m);
+    return m.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight);
+  });
+  expect((await bar.boundingBox())?.width).toBeCloseTo(column, 0);
+  const card = (await page.locator('main .study .card-area').boundingBox())?.width ?? 0;
+  expect(card).toBeLessThanOrEqual(Math.min(608, column) + 0.5);
+
+  // Every answer moves the bar by the same step: exactly one card's share.
+  expect(await share()).toBeCloseTo(0, 2);
+  for (let i = 1; i <= 3; i++) {
+    await showAnswer(page).click();
+    await answers(page).getByRole('button', { name: /good/i }).click();
+    await expect(count(page)).toHaveText(`${i + 1} / 4`);
+    expect(await share()).toBeCloseTo(i / 4, 2);
+  }
+});
+
+test('the name at the top of the study page goes home', async ({ page, seed }) => {
+  await threeCards(seed);
+  await page.goto('/study');
+  await page.locator('main .study-top a.home').click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.locator('nav.top')).toBeVisible();
+});
+
+test('only what follows the first --- is muted, lists stay plain', async ({ page, seed }) => {
+  const deck = await seed.deck('Grammar');
+  await seed.cards(deck, [['Lexical aspect?', 'The built-in meaning\n- of the verb\n- of its phrase\n---\nWhy it matters\n\nMore of the aside']]);
+  seed.looked(deck);
+  await page.goto('/study');
+  await showAnswer(page).click();
+  const style = (text: string) =>
+    back(page).getByText(text, { exact: true }).evaluate((e) => {
+      const s = getComputedStyle(e);
+      return { color: s.color, size: parseFloat(s.fontSize) };
+    });
+  const lead = await style('The built-in meaning');
+  // The list right under the text is plain card text, not an aside.
+  expect(await style('of the verb')).toEqual(lead);
+  expect(await style('of its phrase')).toEqual(lead);
+  await expect(back(page).locator('.md > hr')).toHaveCount(1);
+  await expect(back(page).locator('h2')).toHaveCount(0);
+  for (const aside of ['Why it matters', 'More of the aside']) {
+    const s = await style(aside);
+    expect(s.color).not.toBe(lead.color);
+    expect(s.size).toBeLessThan(lead.size);
+  }
+});

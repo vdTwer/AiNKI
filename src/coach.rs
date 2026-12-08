@@ -548,9 +548,10 @@ impl App {
             })
             .map(|c| c.0)
             .collect();
-        let Json(candidates): Json<Vec<Card>> = sqlx::query_scalar(&format!(
+        // Safe: CARD_JSON is a constant column list.
+        let Json(candidates): Json<Vec<Card>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT json_group_array({CARD_JSON}) FROM cards WHERE id IN (SELECT value FROM json_each(?))"
-        ))
+        )))
         .bind(id_list(&maybe))
         .fetch_one(&self.db)
         .await?;

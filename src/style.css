@@ -35,6 +35,8 @@
     --r: 6px;
     --tap: 2.75rem;
     --col: 880px;
+    /* Card text and its buttons: a comfortable line inside the column. */
+    --measure: 608px;
     --scale: 1;
   }
   /* E-ink: black on white, every line visible. */
@@ -291,6 +293,9 @@
     & :is(td, th) { border: 1px solid var(--line); padding: .2rem .4rem; }
     & blockquote { margin: 0; padding-left: .8rem; border-left: 3px solid var(--line); }
     & img { display: block; height: auto; margin: 0 auto .75rem; border-radius: calc(var(--r) / 2); }
+    /* Everything after the first --- is the card's aside: smaller and muted. */
+    & > hr { margin: 24px 0 16px; }
+    & > hr ~ * { font-family: var(--sans); font-size: 15px; line-height: 1.55; color: var(--muted); }
   }
   img.thumb { display: block; max-height: 10rem; height: auto; }
 
@@ -424,19 +429,22 @@
   .done-check, .end-mark .check { color: var(--accent); vertical-align: -.1em; }
   .end-mark .check { width: 2rem; height: 2rem; }
 
-  /* Studying, as drawn: no menu, today's bar and the count on one line at
-     the top, the card, one big button, and Undo / Card / Pause faint below. */
+  /* Studying, as drawn: no menu; today's bar across the whole column with
+     the way home and the count under it; the card and its buttons on a
+     narrower measure; Undo / Card / Pause faint below. */
   body[data-page^="study"]:has(:is(.study, .session-end)) {
     & nav.top, & .keys-hint { display: none; }
     & main { position: relative; padding-top: 40px; }
   }
   body[data-page="study"]:has(.study) main { padding-top: 248px; }
   .study {
+    max-width: var(--measure);
+    margin-inline: auto;
     /* Card text is the one place for the serif. No letter-spacing:
        browsers drop ligatures (fi, fl) when it is set. */
     & .face { font-family: var(--serif); font-variant-ligatures: common-ligatures; font-size: 28px; line-height: 1.3; overflow-wrap: anywhere; text-wrap: pretty; }
     & .face.front { font-size: 44px; line-height: 1.15; }
-    & .face.back { color: color-mix(in oklab, var(--ink) 80%, var(--bg)); & .md :is(p, li) + :is(p, li) { font-family: var(--sans); font-size: 15px; color: var(--muted); } }
+    & .face.back { color: color-mix(in oklab, var(--ink) 80%, var(--bg)); }
     & .card-area > .face.back { margin-top: 36px; }
     & hr.divider { display: none; }
     & .reveal { margin-top: 160px; }
@@ -474,19 +482,27 @@
     mask: repeating-linear-gradient(90deg, #000 0 6px, transparent 6px 8px);
   }
   :is(.progress .bar, .timer-fill, .break-fill) { height: 100%; background: var(--accent); }
-  .study-foot .progress .bar { background: linear-gradient(to left, var(--accent) 0 8px, var(--ink) 8px); }
   .timer-fill { width: 100%; }
   .study-meta, .timer-meta { display: flex; justify-content: space-between; gap: 1rem; margin-top: .5rem; font-size: .8125rem; color: var(--muted); & a { color: inherit; } }
   .study-tools, .session-end .end-links { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.5rem; margin-top: 1rem; }
   .study-foot {
     font-size: 12px;
     color: var(--faint);
-    & .progress { position: absolute; top: 50px; left: 1.25rem; width: 110px; margin: 0; }
-    & .study-meta { position: absolute; top: 40px; right: 1.25rem; height: 32px; margin: 0; align-items: center; font: 400 12px var(--mono); color: var(--faint); }
     & .count { min-height: 0; color: inherit; font: inherit; &:hover { color: var(--ink); text-decoration: none; } }
     & .study-tools { justify-content: center; gap: 0 20px; margin-top: 104px; }
     & .study-tools :is(a, button) { display: inline-flex; align-items: center; min-height: 2rem; color: inherit; font-size: inherit; text-decoration: none; &:hover { color: var(--ink); text-decoration: none; } }
     & .leech-note { margin-top: 1rem; text-align: center; color: var(--muted); }
+  }
+  /* Today's bar, as wide as the column: one plain line that fills by the
+     share of cards answered, the same step for every card. Under it the
+     way home on the left and the count on the right. */
+  .study-top {
+    position: absolute; top: 40px; left: 1.25rem; right: 1.25rem;
+    & .progress { height: 4px; margin: 0; border-radius: 2px; mask: none; }
+    & .progress .bar { background: var(--ink); border-radius: inherit; }
+    & .study-meta { height: 32px; margin-top: 8px; align-items: center; font: 400 12px var(--mono); color: var(--faint); }
+    & .study-meta > :is(.count, .num) { margin-left: auto; }
+    & a.home { display: inline-flex; align-items: center; gap: .4rem; min-height: 2rem; font: 600 13px var(--sans); letter-spacing: -.01em; color: var(--muted); text-decoration: none; &:hover { color: var(--ink); text-decoration: none; } }
   }
   /* "14 of 32" or "19 cards left", as last picked. */
   .count .left, html.count-left .count .of { display: none; }
@@ -731,8 +747,8 @@
     @media (width < 48rem) { grid-template-columns: minmax(0, 1fr); gap: 2.5rem; }
     & .face { font-family: var(--serif); overflow-wrap: anywhere; font-variant-ligatures: common-ligatures; }
     & .face.front { font-size: 44px; line-height: 1.15; }
-    & hr { margin: 32px 0; }
-    & .face.back { font-size: 28px; line-height: 1.3; color: color-mix(in oklab, var(--ink) 80%, var(--bg)); & .md :is(p, li) + :is(p, li) { margin-top: 10px; font-family: var(--sans); font-size: 15px; line-height: 1.55; color: var(--muted); } }
+    & .detail-main > hr { margin: 32px 0; }
+    & .face.back { font-size: 28px; line-height: 1.3; color: color-mix(in oklab, var(--ink) 80%, var(--bg)); }
     & .card-links {
       display: flex;
       flex-wrap: wrap;
@@ -824,8 +840,7 @@
   /* All done, as drawn: the bar full and the count at the top, a drawn
      check, three small numbers over a hairline, three ways on. */
   .session-end {
-    & .end-head { position: absolute; top: 40px; left: 1.25rem; right: 1.25rem; display: flex; justify-content: space-between; align-items: center; height: 32px; font: 400 12px var(--mono); color: var(--faint); }
-    & .progress.full { width: 110px; margin: 0; & .bar { width: 100%; } }
+    & .progress.full .bar { width: 100%; }
     & .end-mark { margin-top: 208px; & .check { display: block; color: var(--accent); width: 40px; height: 40px; } }
     & h1 { margin-top: 16px; font-size: 44px; line-height: 1.1; letter-spacing: -.035em; }
     & .summary { margin-top: 8px; color: var(--muted); }
@@ -1086,12 +1101,11 @@
       & .btn.primary { justify-content: center; min-height: 56px; }
       & .progress.mini { width: 100%; height: 6px; }
     }
-    .progress.mini, .study-foot .progress {
+    .progress.mini {
       mask: repeating-linear-gradient(90deg, #000 0 calc((100% - 26px) / 14), transparent 0 calc((100% - 26px) / 14 + 2px));
     }
     body[data-page="study"]:has(.study) main { padding-top: 200px; padding-bottom: 180px; }
-    .study-foot .progress { top: 20px; left: 20px; right: 20px; width: auto; height: 6px; }
-    .study-foot .study-meta { top: 32px; height: 24px; }
+    .study-top { top: 20px; left: 20px; right: 20px; }
     .study {
       & .face.front { font-size: 36px; }
       & .face { font-size: 24px; }

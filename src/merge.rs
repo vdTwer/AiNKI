@@ -221,10 +221,11 @@ impl App {
         access: &Access,
         deck: &Deck,
         card: &Source,
-        schedule: &str,
+        schedule: &'static str,
         t: i64,
     ) -> Result<i64> {
-        let id: i64 = sqlx::query_scalar(&format!(
+        // Safe: `schedule` is one of two fixed column lists.
+        let id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "INSERT INTO cards (user_id, deck_id, front, back, front_image, back_image,
                 state, step, stability, difficulty, due, last_review, reps, lapses,
                 suspended, cloze, copy_of, position, created_by, created_at, updated_at)
@@ -234,7 +235,7 @@ impl App {
                 'merged', ?, ?
              FROM cards WHERE id = ?
              RETURNING id"
-        ))
+        )))
         .bind(deck.id)
         // The new deck is active: what only rested with its old deck wakes.
         .bind(card.suspended && !card.held)
@@ -246,12 +247,13 @@ impl App {
         .fetch_one(&mut *tx)
         .await?;
         if card.cloze {
-            sqlx::query(&format!(
+            // Safe: as above.
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "INSERT INTO card_items (card_id, position, text,
                     state, step, stability, difficulty, due, last_review, reps, lapses)
                  SELECT ?, position, text, {schedule}
                  FROM card_items WHERE card_id = ? ORDER BY position, id"
-            ))
+            )))
             .bind(id)
             .bind(card.id)
             .execute(&mut *tx)

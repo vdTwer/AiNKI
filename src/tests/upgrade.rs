@@ -207,11 +207,14 @@ async fn seed_v1(db: &SqlitePool) -> V1 {
         .await
         .unwrap();
         if !extra.is_empty() {
-            sqlx::query(&format!("UPDATE cards SET {extra} WHERE id = ?"))
-                .bind(id)
-                .execute(db)
-                .await
-                .unwrap();
+            // Safe: `extra` is written by the test.
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE cards SET {extra} WHERE id = ?"
+            )))
+            .bind(id)
+            .execute(db)
+            .await
+            .unwrap();
         }
         id
     };
@@ -696,7 +699,7 @@ async fn every_multicard_becomes_a_cloze_and_keeps_its_items() {
                 "Intro\n\n{{## One\n\nfirst}}\n\n{{## Two\nsecond}}".into(),
                 true
             ),
-            ("{{first}}\n\n---\n\n{{second}}".into(), true),
+            ("{{first}}\n\n{{second}}".into(), true),
             ("Both {{good}} and {{bad}}.".into(), true),
             ("It is {{Paris}}.".into(), true),
             ("just text".into(), false),

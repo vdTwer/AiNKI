@@ -626,14 +626,17 @@ impl App {
         let limit = filter.limit.unwrap_or(50).clamp(1, 500);
         let offset = filter.offset.unwrap_or(0).max(0);
 
+        // Safe: `cond` holds only fixed fragments; user text is bound.
         let count_sql = format!("SELECT COUNT(*) FROM cards WHERE {cond}");
         let list_sql = format!(
             "SELECT * FROM cards WHERE {cond} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
         );
         let mut count_q =
-            sqlx::query_scalar::<_, i64>(&count_sql).bind(access.user_id());
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql))
+                .bind(access.user_id());
         let mut list_q =
-            sqlx::query_as::<_, Card>(&list_sql).bind(access.user_id());
+            sqlx::query_as::<_, Card>(sqlx::AssertSqlSafe(list_sql))
+                .bind(access.user_id());
         count_q = count_q.bind(id_list(&deck_ids));
         list_q = list_q.bind(id_list(&deck_ids));
         if let Some(l) = &like {

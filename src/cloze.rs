@@ -132,7 +132,8 @@ pub fn items(back: &str, how: Split) -> Option<Vec<String>> {
 
 /// The back with the items of `how` marked `{{like this}}`, so it asks
 /// the same items as a cloze: the way older multicards were split, written
-/// out. Each item is marked where it stands; should that not ask the same
+/// out. Each item is marked where it stands (parts are written anew, their
+/// `---` lines dropped); should that not ask the same
 /// items again, the back is written anew, its texts as paragraphs and every
 /// item a marked block. `None` when the back doesn't split this way.
 pub fn mark(back: &str, how: Split) -> Option<String> {
@@ -167,7 +168,8 @@ pub fn mark(back: &str, how: Split) -> Option<String> {
         out.insert_str(r.end, "}}");
         out.insert_str(r.start, "{{");
     }
-    if asks_the_same(&out) {
+    // A `---` now starts a card's muted rest, so parts lose their rules.
+    if how != Split::Parts && asks_the_same(&out) {
         return Some(out);
     }
     let anew = split(&src, how)?
@@ -666,9 +668,12 @@ impl App {
                 );
             }
         }
-        sqlx::query(&format!("PRAGMA user_version = {SPLIT_VERSION}"))
-            .execute(&self.db)
-            .await?;
+        // Safe: SPLIT_VERSION is a constant.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "PRAGMA user_version = {SPLIT_VERSION}"
+        )))
+        .execute(&self.db)
+        .await?;
         Ok(())
     }
 
@@ -1253,7 +1258,7 @@ mod tests {
         let back = "first\n\n---\n\nsecond\n\nmore";
         assert_eq!(
             mark(back, Split::Parts).unwrap(),
-            "{{first}}\n\n---\n\n{{second\n\nmore}}"
+            "{{first}}\n\n{{second\n\nmore}}"
         );
         assert_eq!(mark("just text", Split::List), None);
     }
