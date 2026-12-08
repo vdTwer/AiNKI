@@ -433,3 +433,27 @@ test('a cloze\'s first look shows every part, none to tap', async ({ page, seed 
   await page.keyboard.press(' ');
   await expect(page.locator('main form.list-answer')).toBeVisible();
 });
+
+test('only what follows the first --- is muted, lists stay plain', async ({ page, seed }) => {
+  const deck = await seed.deck('Grammar');
+  await seed.cards(deck, [['Lexical aspect?', 'The built-in meaning\n- of the verb\n- of its phrase\n---\nWhy it matters\n\nMore of the aside']]);
+  seed.looked(deck);
+  await page.goto('/study');
+  await showAnswer(page).click();
+  const style = (text: string) =>
+    back(page).getByText(text, { exact: true }).evaluate((e) => {
+      const s = getComputedStyle(e);
+      return { color: s.color, size: parseFloat(s.fontSize) };
+    });
+  const lead = await style('The built-in meaning');
+  // The list right under the text is plain card text, not an aside.
+  expect(await style('of the verb')).toEqual(lead);
+  expect(await style('of its phrase')).toEqual(lead);
+  await expect(back(page).locator('.md > hr')).toHaveCount(1);
+  await expect(back(page).locator('h2')).toHaveCount(0);
+  for (const aside of ['Why it matters', 'More of the aside']) {
+    const s = await style(aside);
+    expect(s.color).not.toBe(lead.color);
+    expect(s.size).toBeLessThan(lead.size);
+  }
+});

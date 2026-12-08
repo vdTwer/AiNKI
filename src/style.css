@@ -291,6 +291,9 @@
     & :is(td, th) { border: 1px solid var(--line); padding: .2rem .4rem; }
     & blockquote { margin: 0; padding-left: .8rem; border-left: 3px solid var(--line); }
     & img { display: block; height: auto; margin: 0 auto .75rem; border-radius: calc(var(--r) / 2); }
+    /* Everything after the first --- is the card's aside: smaller and muted. */
+    & > hr { margin: 24px 0 16px; }
+    & > hr ~ * { font-family: var(--sans); font-size: 15px; line-height: 1.55; color: var(--muted); }
   }
   img.thumb { display: block; max-height: 10rem; height: auto; }
 
@@ -436,7 +439,7 @@
        browsers drop ligatures (fi, fl) when it is set. */
     & .face { font-family: var(--serif); font-variant-ligatures: common-ligatures; font-size: 28px; line-height: 1.3; overflow-wrap: anywhere; text-wrap: pretty; }
     & .face.front { font-size: 44px; line-height: 1.15; }
-    & .face.back { color: color-mix(in oklab, var(--ink) 80%, var(--bg)); & .md :is(p, li) + :is(p, li) { font-family: var(--sans); font-size: 15px; color: var(--muted); } }
+    & .face.back { color: color-mix(in oklab, var(--ink) 80%, var(--bg)); }
     & .card-area > .face.back { margin-top: 36px; }
     & hr.divider { display: none; }
     & .reveal { margin-top: 160px; }
@@ -731,8 +734,8 @@
     @media (width < 48rem) { grid-template-columns: minmax(0, 1fr); gap: 2.5rem; }
     & .face { font-family: var(--serif); overflow-wrap: anywhere; font-variant-ligatures: common-ligatures; }
     & .face.front { font-size: 44px; line-height: 1.15; }
-    & hr { margin: 32px 0; }
-    & .face.back { font-size: 28px; line-height: 1.3; color: color-mix(in oklab, var(--ink) 80%, var(--bg)); & .md :is(p, li) + :is(p, li) { margin-top: 10px; font-family: var(--sans); font-size: 15px; line-height: 1.55; color: var(--muted); } }
+    & .detail-main > hr { margin: 32px 0; }
+    & .face.back { font-size: 28px; line-height: 1.3; color: color-mix(in oklab, var(--ink) 80%, var(--bg)); }
     & .card-links {
       display: flex;
       flex-wrap: wrap;
