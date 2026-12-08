@@ -571,9 +571,10 @@ impl App {
     ///
     /// `Internal` if the database fails.
     pub async fn card_types(&self, access: &Access) -> Result<Vec<CardType>> {
-        let rows: Vec<TypeRow> = sqlx::query_as(&format!(
+        // Safe: TYPE_COLUMNS is a constant.
+        let rows: Vec<TypeRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {TYPE_COLUMNS} FROM card_types t WHERE t.user_id = ? ORDER BY t.name, t.version DESC"
-        ))
+        )))
         .bind(access.user_id())
         .fetch_all(&self.db)
         .await?;
@@ -605,7 +606,8 @@ impl App {
         id: i64,
     ) -> Result<CardType> {
         let row: TypeRow =
-            sqlx::query_as(&format!("SELECT {TYPE_COLUMNS} FROM card_types t WHERE t.id = ? AND t.user_id = ?"))
+            // Safe: TYPE_COLUMNS is a constant.
+            sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT {TYPE_COLUMNS} FROM card_types t WHERE t.id = ? AND t.user_id = ?")))
                 .bind(id)
                 .bind(access.user_id())
                 .fetch_one(&self.db)
@@ -689,9 +691,10 @@ impl App {
     /// `Internal` if the database fails or the stored fields are broken.
     pub async fn typed_card(&self, card: &Card) -> Result<Option<TypedCard>> {
         let Some(type_id) = card.type_id else { return Ok(None) };
-        let row: TypeRow = sqlx::query_as(&format!(
+        // Safe: TYPE_COLUMNS is a constant.
+        let row: TypeRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT {TYPE_COLUMNS} FROM card_types t WHERE t.id = ?"
-        ))
+        )))
         .bind(type_id)
         .fetch_one(&self.db)
         .await?;

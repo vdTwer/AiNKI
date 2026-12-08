@@ -51,6 +51,10 @@ updates:
     open-pull-requests-limit: 2
     commit-message:
       prefix: "ci"
+    ignore:
+      # Pinned on purpose (see the lint job), and the action has branches
+      # for Rust releases that do not exist yet, so Dependabot proposes them.
+      - dependency-name: dtolnay/rust-toolchain
     groups:
       actions:
         patterns: ["*"]

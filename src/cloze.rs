@@ -668,9 +668,12 @@ impl App {
                 );
             }
         }
-        sqlx::query(&format!("PRAGMA user_version = {SPLIT_VERSION}"))
-            .execute(&self.db)
-            .await?;
+        // Safe: SPLIT_VERSION is a constant.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "PRAGMA user_version = {SPLIT_VERSION}"
+        )))
+        .execute(&self.db)
+        .await?;
         Ok(())
     }
 
