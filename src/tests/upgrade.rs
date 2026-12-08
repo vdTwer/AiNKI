@@ -696,7 +696,7 @@ async fn every_multicard_becomes_a_cloze_and_keeps_its_items() {
                 "Intro\n\n{{## One\n\nfirst}}\n\n{{## Two\nsecond}}".into(),
                 true
             ),
-            ("{{first}}\n\n---\n\n{{second}}".into(), true),
+            ("{{first}}\n\n{{second}}".into(), true),
             ("Both {{good}} and {{bad}}.".into(), true),
             ("It is {{Paris}}.".into(), true),
             ("just text".into(), false),
