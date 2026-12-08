@@ -1,34 +1,58 @@
-# Deploys main to production over SSH on every push (or by hand from the
-# Actions tab). It runs no tests itself: main only takes pull requests whose
-# checks in test.yml all passed (ruleset "Checks pass"). The testing branch
-# is not deployed: it is pulled and run on local machines.
+# Deploys a release to production over SSH: pushing a version tag such as
+# v2.8.0 ships exactly that commit. Pushes to main deploy nothing. The tag
+# must point at a commit on main, and main only takes pull requests whose
+# checks in test.yml all passed (ruleset "Checks pass"), so this workflow
+# runs no tests itself.
+#
+# To redeploy or roll back, run it by hand from the Actions tab on main and
+# give the tag to ship (for example the previous release).
 #
 # Settings > Environments > production holds where and how to deploy:
 #   secrets:   SSH_HOST, SSH_USER, SSH_PRIVATE_KEY, SSH_KNOWN_HOSTS
 #   variables: DEPLOY_PATH (the checkout on the server), SSH_PORT (optional)
+# Its deployment rules must allow the branch main and the tag pattern v*.
 name: Deploy
 
 on:
   push:
-    branches: [main]
+    tags: ['v*']
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to deploy, such as v2.8.0
+        required: true
+        type: string
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
     environment: production
-    # One deploy at a time; a newer push waits for the running one instead
+    # One deploy at a time; a newer one waits for the running one instead
     # of cancelling it halfway through a build.
     concurrency:
       group: deploy-production
       cancel-in-progress: false
     timeout-minutes: 30
     steps:
-      - name: Only main deploys
-        if: github.ref_name != 'main'
+      - name: Pick the release
+        id: release
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          echo "::error::Only main deploys to production (got $GITHUB_REF_NAME)"
-          exit 1
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            if [ "$GITHUB_REF" != refs/heads/main ]; then
+              echo "::error::Run this workflow from main (got $GITHUB_REF), and name the tag in its input"
+              exit 1
+            fi
+            tag="$INPUT_TAG"
+          else
+            tag="$GITHUB_REF_NAME"
+          fi
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Not a release tag: '$tag' (expected vMAJOR.MINOR.PATCH, such as v2.8.0)"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Set up SSH
         env:
@@ -40,30 +64,43 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
 
-      - name: Pull, build and restart on the server
+      - name: Check out the tag, build and restart on the server
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_USER: ${{ secrets.SSH_USER }}
           SSH_PORT: ${{ vars.SSH_PORT || '22' }}
           DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
-          BRANCH: main
-          # The pushed commit, not whatever main points to by now.
-          COMMIT: ${{ github.sha }}
+          TAG: ${{ steps.release.outputs.tag }}
         run: |
           test -n "$DEPLOY_PATH" || { echo "::error::DEPLOY_PATH is not set for this environment"; exit 1; }
           ssh -i ~/.ssh/deploy_key -p "$SSH_PORT" \
               -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
               "$SSH_USER@$SSH_HOST" \
-              "bash -s -- $(printf '%q %q %q' "$DEPLOY_PATH" "$BRANCH" "$COMMIT")" <<'SCRIPT'
+              "bash -s -- $(printf '%q %q' "$DEPLOY_PATH" "$TAG")" <<'SCRIPT'
           set -euo pipefail
           cd "${1/#\~/$HOME}"
-          git fetch --prune origin "$2"
-          git checkout "$2"
-          # Fails instead of overwriting if the server copy has local commits.
-          git merge --ff-only "$3"
-          echo "Deploying $(git log -1 --format='%h %s')"
+          tag="$2"
+          # Never throw away work made on the server itself.
+          if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+            echo "The server checkout has local changes; commit them elsewhere or reset them first." >&2
+            exit 1
+          fi
+          git fetch --prune --prune-tags --tags --force origin main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "The server checkout has commits that are not on main; move them to a branch first." >&2
+            exit 1
+          fi
+          commit="$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}")" \
+            || { echo "No tag $tag on origin." >&2; exit 1; }
+          # Only tested code ships: main takes nothing that failed the checks.
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "Tag $tag ($commit) is not on main." >&2
+            exit 1
+          fi
+          git checkout --quiet --detach "$commit"
+          echo "Deploying $tag: $(git log -1 --format='%h %s')"
           # Build first: if it fails, the running container stays up.
-          AINKI_BUILD="$(git log -1 --format='%h, %cd' --date=format:'%Y-%m-%d %H:%M')" docker compose build
+          AINKI_BUILD="$tag, $(git log -1 --format='%h, %cd' --date=format:'%Y-%m-%d')" docker compose build
           docker compose up -d --remove-orphans
           docker image prune -f
           docker compose ps
