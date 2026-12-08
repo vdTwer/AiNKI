@@ -1,5 +1,6 @@
 //! Names the build for the settings page: `AINKI_BUILD` when the deploy sets
-//! it, else the git commit when built from a checkout.
+//! it (release tag, commit, date), else the same from the git checkout, the
+//! tag only when the commit has one.
 
 use std::process::Command;
 
@@ -13,6 +14,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=AINKI_BUILD");
     println!("cargo:rerun-if-changed=.git/HEAD");
     println!("cargo:rerun-if-changed=.git/index");
+    println!("cargo:rerun-if-changed=.git/refs/tags");
     let build = std::env::var("AINKI_BUILD")
         .ok()
         .filter(|b| !b.trim().is_empty())
@@ -21,8 +23,17 @@ fn main() {
                 "log",
                 "-1",
                 "--format=%h, %cd",
-                "--date=format:%Y-%m-%d %H:%M",
+                "--date=format:%Y-%m-%d",
             ])?;
+            let commit = match git(&[
+                "describe",
+                "--tags",
+                "--exact-match",
+                "--match=v*",
+            ]) {
+                Some(tag) => format!("{tag}, {commit}"),
+                None => commit,
+            };
             let dirty = git(&["status", "--porcelain", "--untracked-files=no"])
                 .is_some();
             Some(if dirty {

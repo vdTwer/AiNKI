@@ -197,7 +197,7 @@ fn account_section(u: &User) -> Markup {
                     }
                     form.inline.logout method="post" action="/logout" { button.link type="submit" { "Log out" } }
                 }
-                p.build { "Build " (env!("AINKI_BUILD")) }
+                p.build { "Version " (env!("AINKI_BUILD")) }
             }
         }
     }
