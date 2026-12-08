@@ -1,7 +1,7 @@
 # Runs every test on pull requests (and by hand from the Actions tab). It
 # never deploys. Every job is a required check on main (ruleset "Checks
 # pass"), so a pull request merges only once all of them pass; main itself is
-# not tested again, and deploy.yml ships it as soon as it lands.
+# not tested again, and deploy.yml ships a version tag on main as it is.
 #
 #   lint     rustfmt and clippy; any warning fails
 #   rust     cargo test (unit, HTTP, MCP, Anki import, migration checks)
