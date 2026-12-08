@@ -1,26 +1,65 @@
-# Automatic deploys
+# Releases and deploys
 
-`.github/workflows/deploy.yml` deploys `main` to production on every push
-(merged pull requests included). In the server's checkout it fast-forwards
-to the pushed commit, then runs `docker compose build` and
-`docker compose up -d`. It builds before it restarts, so a broken build
-leaves the running version up.
+`.github/workflows/deploy.yml` deploys a release: pushing a version tag
+such as `v2.8.0` ships exactly the commit it points at. Merging into `main`
+deploys nothing by itself. There are no release branches; a tag marks each
+release.
+
+On the server, the deploy fetches `main` and the tags, checks that the tag
+is on `main`, checks out the tagged commit (detached), then runs
+`docker compose build` and `docker compose up -d`. It builds before it
+restarts, so a broken build leaves the running version up. Settings shows
+the version, for example `Version v2.8.0, 1a2b3c4, 2026-12-08`.
 
 The deploy runs no tests of its own. The tests run on pull requests
 (`.github/workflows/test.yml`), and the "Checks pass" ruleset only lets a
 pull request merge into `main` once every job there has passed on a branch
-that is up to date with `main`. So whatever lands on `main` is tested
-already, and it ships right away. The `docker` job builds the image and
+that is up to date with `main`. A tag is only deployed if it is on `main`,
+so whatever ships is tested already. The `docker` job builds the image and
 starts it, so a broken Dockerfile fails the pull request, not the deploy.
 
-The `testing` branch is not deployed anywhere: pull it and run it locally
-with `docker compose up -d --build`. Changes reach `main` through a pull
-request.
-
-You can also start a deploy by hand: Actions > Deploy > Run workflow.
+The deploy refuses to touch a server checkout with local edits to tracked
+files or with commits that are not on `main`. Untracked files such as
+`docker-compose.override.yml` are fine.
 
 Nothing about the server is stored in the repo; it all lives in the
 `production` GitHub environment.
+
+## Releasing
+
+Work reaches `main` through pull requests. When `main` holds what you want
+to ship:
+
+```sh
+git switch main && git pull
+git tag -a v2.9.0 -m "v2.9.0"
+git push origin v2.9.0
+```
+
+Versions are `vMAJOR.MINOR.PATCH`; the deploy refuses anything else. Raise
+the patch number for fixes only, the minor number for anything users notice,
+and the major number for an upgrade that needs steps of its own (like v1 to
+v2 below). Never move or reuse a tag: release a new one instead.
+
+Actions > Deploy shows the run. Afterwards Settings shows the new version.
+
+To record a release on GitHub as well, Releases > Draft a new release, pick
+the tag and "Generate release notes". This is optional; the tag alone
+deploys.
+
+## Redeploying and rolling back
+
+Actions > Deploy > Run workflow, keep "Use workflow from" on `main`, and type
+the tag to ship: the current one to redeploy, or the one before it to roll
+back. Tags list with `git tag --sort=-v:refname`.
+
+A rollback only changes the code. Migrations only go forward, so an older
+version may refuse to start on a database that a newer one migrated; then
+restore a backup as in "Going back" below. A rollback lasts until the next
+tag: fix the problem on `main` and release a new patch version.
+
+The `testing` branch is not deployed anywhere: pull it and run it locally
+with `docker compose up -d --build`.
 
 ## One-time setup
 
@@ -42,14 +81,15 @@ ssh-keyscan -t ed25519 your.server > known_hosts
 ```
 
 Check that `ssh -i ainki-deploy user@your.server` logs in, and that this user
-can run `git pull` and `docker compose` in the checkout.
+can run `git fetch` and `docker compose` in the checkout.
 
 ### 2. The production environment
 
 Repository Settings > Environments > New environment, named `production`.
 
-Deployment branches and tags: "Selected branches", add `main`. Only
-workflows running on `main` can then read these secrets.
+Deployment branches and tags: "Selected branches and tags", add the branch
+`main` and the tag pattern `v*`. Only tag pushes and runs started on `main`
+can then read these secrets.
 
 Environment secrets:
 
@@ -90,6 +130,18 @@ empty bypass list so that it holds even for the bypass above:
 If you add, rename or remove a job in `test.yml`, update this list, or
 pull requests will wait forever for a check that never comes.
 
+### 4. Protect the release tags
+
+Settings > Rules > Rulesets > New tag ruleset, named "Releases", target
+pattern `v*`:
+
+- Restrict updates
+- Restrict deletions
+- Block force pushes
+
+A release tag then always means the same commit, and a rollback to it ships
+what shipped before.
+
 ## Upgrading from v1 to v2
 
 v2 adds migrations 0009 to 0014. They run by themselves when the new
@@ -121,7 +173,7 @@ To rehearse, unpack a copy on your own machine and start v2 on it with
 ### The merge
 
 Merge v2 into `main` with a merge commit (not squash or rebase), so later v2
-work still merges cleanly. The push deploys as usual.
+work still merges cleanly, then tag and push the release as usual.
 
 ### After the deploy
 
@@ -139,10 +191,10 @@ Reviews made on v2 since the backup are lost.
 docker compose stop
 docker run --rm -v ainki_ainki-data:/data -v "$PWD":/backup debian:trixie-slim \
   sh -c 'rm -rf /data/* && tar xzf /backup/ainki-v1-<date>.tgz -C /data'
-git checkout --detach <last v1 commit>
+git checkout --detach <last v1 tag or commit>
 docker tag ainki:v1 ainki:latest
 docker compose up -d --no-build
 ```
 
-Then revert the merge on `main`, or the next deploy brings v2 back. The
-deploy's own `git checkout main` returns the checkout to the branch.
+Then revert the merge on `main` before the next release, or it brings v2
+back.

@@ -1735,7 +1735,7 @@ mod http {
         )
         .await;
         let page = text(res).await;
-        assert!(page.contains(&format!("Build {}", env!("AINKI_BUILD"))));
+        assert!(page.contains(&format!("Version {}", env!("AINKI_BUILD"))));
         assert!(page.contains(r#"rel="icon""#));
     }
 
