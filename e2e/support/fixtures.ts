@@ -133,8 +133,6 @@ function watchErrors(page: Page, errors: string[]) {
 type Fixtures = {
   account: Account;
   seed: Seed;
-  /** Push a pattern here when a test provokes an error on purpose. */
-  allowErrors: RegExp[];
   pageErrors: string[];
 };
 
@@ -169,25 +167,13 @@ export const test = base.extend<Fixtures, { browser: Browser }>({
   seed: async ({ page, account }, use) => {
     await use(new Seed(page.request, account, page.context()));
   },
-  allowErrors: async ({}, use) => {
-    await use([]);
-  },
   pageErrors: [
-    async ({ page, allowErrors }, use) => {
+    async ({ page }, use) => {
       const errors: string[] = [];
       watchErrors(page, errors);
       await use(errors);
-      const unexpected = errors.filter((e) => !allowErrors.some((re) => re.test(e)));
-      expect(unexpected, 'no script errors on the page').toEqual([]);
+      expect(errors, 'no script errors on the page').toEqual([]);
     },
     { auto: true },
   ],
 });
-
-/** A form the server refused shows up in the console as a 4xx. */
-export const REFUSED = /Failed to load resource: the server responded with a status of 4\d\d/;
-
-/** Skip on phones: for keys, hovering and other things of a desktop. */
-export function desktopOnly() {
-  test.skip(({ isMobile, viewport }) => isMobile || (viewport?.width ?? 0) < 960, 'desktops only');
-}
