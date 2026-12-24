@@ -27,7 +27,7 @@ AiNKI is one Rust binary. `src/service/` holds everything a user can do; the web
 - `src/fuzzy.rs`: fuzzy matching for the quick find.
 - `src/security.rs`: rate limiting, security headers, Origin checks, flash messages.
 - `core/src/markdown.rs`: card Markdown, with raw HTML escaped and the output sanitized.
-- `core/src/doc.rs`: docs: `[[links]]` and how they resolve (own deck first, then `Deck/Title`, then a title only one doc has), what a tag is (`tag_set`), questions (`> [!question]` callouts), top-level blocks, rendering block by block, rewriting links after a rename.
+- `core/src/doc.rs`: docs: `[[links]]` and how they resolve (own deck first, then `Deck/Title`, then a title only one doc has), what a tag is (`tag_set`), questions (`> [!question]` callouts) and the passage each comes from, top-level blocks, rendering block by block, rewriting links after a rename.
 - `src/service/question.rs`: a doc's questions kept in step with its cards and open questions: matched by question, then answer, then place on every save; a card's edit, move or delete written back into its doc.
 - `src/service/open.rs`: open questions: asking, answering (a card, written into its doc), dropping, and the ranking of which to offer next (ready when two days old and at least half the questions near it are solid; none waits more than 30 days).
 - `src/service/doc.rs`: docs in their decks, their links (rebuilt from the text) and their own tag sets kept in tables beside them, backlinks, and links that follow a renamed doc or deck.
