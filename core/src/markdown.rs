@@ -1,10 +1,12 @@
 //! Card text is Markdown. Raw HTML is not allowed: it is escaped before
-//! rendering and the output is sanitized again.
+//! rendering and the output is sanitized again. Docs (see [`crate::doc`])
+//! use the same dialect plus links between docs and tags.
 
 use pulldown_cmark::{Event, Options, Parser, html};
 
 /// The Markdown dialect of cards: `CommonMark` plus tables, strikethrough and
 /// task lists. Finding a cloze's parts parses with the same options.
+#[must_use]
 pub fn options() -> Options {
     let mut opts = Options::empty();
     opts.insert(Options::ENABLE_TABLES);
@@ -13,6 +15,7 @@ pub fn options() -> Options {
     opts
 }
 
+#[must_use]
 pub fn render(src: &str) -> String {
     let src = rules(&tidy(src));
     let parser = Parser::new_ext(&src, options()).map(|e| match e {
@@ -32,6 +35,7 @@ pub fn render(src: &str) -> String {
 
 /// The words of card text without its Markdown, on one line: for lists
 /// that show a card in a few words (the quick find).
+#[must_use]
 pub fn plain(src: &str) -> String {
     let mut out = String::new();
     for e in Parser::new_ext(src, options()) {
@@ -46,11 +50,15 @@ pub fn plain(src: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Turns indented list items under a line of text into the list they were
+/// meant to be.
+///
 /// Lines that look like list items but are indented four spaces or more
 /// right under a line of text are, in Markdown, more of that text: the
 /// dashes would show. Text pasted from elsewhere often looks like that, so
 /// such a run of lines loses its indent and becomes the list it was meant
 /// to be. Nothing else is changed.
+#[must_use]
 pub fn tidy(src: &str) -> String {
     let lines: Vec<&str> = src.lines().collect();
     let mut out: Vec<String> = Vec::with_capacity(lines.len());
@@ -93,7 +101,7 @@ pub fn tidy(src: &str) -> String {
 /// A line of three or more dashes is a rule: it starts the part of a card
 /// shown smaller and muted. Right under a line of text, Markdown would make
 /// that text a heading instead, so the rule gets a blank line before it.
-fn rules(src: &str) -> String {
+pub(crate) fn rules(src: &str) -> String {
     let mut out = String::with_capacity(src.len() + 8);
     let mut fence: Option<&str> = None;
     let mut prev_text = false;

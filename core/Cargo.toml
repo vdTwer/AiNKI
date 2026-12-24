@@ -1,0 +1,13 @@
+[package]
+name = "ainki-core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "What the AiNKI server and its page scripts share: Markdown, doc links and tags"
+
+[dependencies]
+ammonia = "4"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+
+[lints]
+workspace = true

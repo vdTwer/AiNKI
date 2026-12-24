@@ -22,7 +22,7 @@ mod fuzzy;
 mod import;
 mod insight;
 mod invites;
-mod markdown;
+use ainki_core::markdown;
 mod mcp;
 mod media;
 mod merge;
