@@ -310,3 +310,34 @@ async fn a_miss_shows_its_passage_and_the_way_into_the_doc() {
     let res = submit(&app, &cookie, "/study/answer", &body).await;
     assert_eq!(location(&res), "/study");
 }
+
+#[tokio::test]
+async fn all_done_offers_ready_open_questions() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let deck = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let cookie = login_cookie(&app, "kolja").await;
+    app.create_doc(
+        &a,
+        deck.id,
+        "Leaves",
+        "> [!question] Green?\n> Chlorophyll.\n\n> [!question] Why red in autumn?",
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE open_questions SET created_at = created_at - 3 * 86400",
+    )
+    .execute(&app.db)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE cards SET stability = 30.0")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    let page = text(send(&app, get("/study", &cookie)).await).await;
+    assert!(page.contains("All done."), "{page}");
+    assert!(page.contains("Ready to answer"), "{page}");
+    assert!(page.contains("Why red in autumn?"), "{page}");
+    assert!(page.contains(r#"name="back_to" value="/study""#), "{page}");
+}

@@ -142,7 +142,7 @@ async fn the_next_open_questions_are_the_ready_ones() {
             ("Stoma?", Readiness::Alone)
         ]
     );
-    let next = app.offer_open_questions(&a, 3).await.unwrap();
+    let next = app.offer_open_questions(&a, None, 3).await.unwrap();
     assert_eq!(next.len(), 1);
     let offered = app.open_question(&a, next[0].question.id).await.unwrap();
     assert!(offered.offered_at.is_some());

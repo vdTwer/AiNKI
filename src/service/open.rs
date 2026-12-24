@@ -227,8 +227,8 @@ impl App {
         Ok(rank(questions, &links, &cards, now()))
     }
 
-    /// The next `n` open questions to answer, ready ones only, marked as
-    /// offered now.
+    /// The next `n` open questions to answer, ready ones only (of one deck,
+    /// if given), marked as offered now.
     ///
     /// # Errors
     ///
@@ -236,6 +236,7 @@ impl App {
     pub async fn offer_open_questions(
         &self,
         access: &Access,
+        deck: Option<i64>,
         n: usize,
     ) -> Result<Vec<Offer>> {
         let offers: Vec<Offer> = self
@@ -243,6 +244,7 @@ impl App {
             .await?
             .into_iter()
             .filter(|o| o.readiness.is_ready())
+            .filter(|o| deck.is_none_or(|d| d == o.question.deck_id))
             .take(n)
             .collect();
         if access.require_write().is_ok() {

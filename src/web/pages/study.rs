@@ -880,6 +880,21 @@ async fn session_end(
     let clock = access.user.clock();
     let per_card = (stats.cards_today > 0)
         .then(|| stats.minutes_today * 60.0 / num::i64_f64(stats.cards_today));
+    // Grow: three open questions ready to answer now.
+    let offers = if any_cards {
+        app.offer_open_questions(access, deck, 3).await?
+    } else {
+        Vec::new()
+    };
+    let all_docs = crate::service::DocFilter::default();
+    let docs = if offers.iter().any(|o| o.question.doc_id.is_some()) {
+        app.docs(access, &all_docs).await?
+    } else {
+        Vec::new()
+    };
+    let titles: HashMap<i64, &str> =
+        docs.iter().map(|d| (d.id, d.title.as_str())).collect();
+    let here = study_url(deck);
     Ok(html! {
     section.session-end {
         @if any_cards {
@@ -910,6 +925,13 @@ async fn session_end(
                     div { dd { (format::percent(stats.right_today)) } dt { "right first time" } }
                     @if let Some(s) = per_card { div { dd { (format!("{s:.1} s")) } dt { "per card" } } }
                     @if let Some(r) = stats.average_retrievability { div { dd { (format::percent(Some(r))) } dt { "recall now" } } }
+                }
+            }
+            @if !offers.is_empty() {
+                section.shelf.ready-offers {
+                    h2 { "Ready to answer" }
+                    @for o in &offers { (open_row(o, &titles, clock.now, &here)) }
+                    p.small { a.quiet href="/library/open" { "All open questions" } }
                 }
             }
         } @else {

@@ -1153,6 +1153,7 @@
     & .miss-foot .fix { color: var(--accent); }
   }
   .back-study { margin: 0 0 1.5rem; font-size: .875rem; & a { color: var(--muted); &:hover { color: var(--accent); } } }
+  .session-end .ready-offers { margin-top: 48px; & .small { margin-top: 1rem; } }
   .open-foot { margin-top: 1.5rem; max-width: 40rem; }
   .add-foot .open-hint { font-size: .875rem; }
   .shelf-foot { display: flex; gap: 1.25rem; margin-top: 1.5rem; font-size: .875rem; }

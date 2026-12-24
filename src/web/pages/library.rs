@@ -179,10 +179,14 @@ fn why(o: &Offer, now: i64) -> String {
 }
 
 /// One open question: click it to answer it here, drop it, or (without a
-/// doc) start a doc with it.
-fn open_row(o: &Offer, docs: &HashMap<i64, &str>, now: i64) -> Markup {
+/// doc) start a doc with it. `back` is the page to come back to.
+pub(crate) fn open_row(
+    o: &Offer,
+    docs: &HashMap<i64, &str>,
+    now: i64,
+    back: &str,
+) -> Markup {
     let q: &OpenQuestion = &o.question;
-    let back = "/library/open";
     html! {
         details.open-q id=(format!("q{}", q.id)) {
             summary {
@@ -294,13 +298,13 @@ pub(crate) async fn library_open_page(
             @if !ready.is_empty() {
                 section.shelf {
                     h2.label { "Ready" }
-                    @for o in &ready { (open_row(o, &titles, t)) }
+                    @for o in &ready { (open_row(o, &titles, t, "/library/open")) }
                 }
             }
             @for (deck, list) in &groups {
                 section.shelf {
                     h2.label { (deck_plain(&deck.name)) }
-                    @for o in list { (open_row(o, &titles, t)) }
+                    @for o in list { (open_row(o, &titles, t, "/library/open")) }
                 }
             }
             @if !offers.is_empty() {
