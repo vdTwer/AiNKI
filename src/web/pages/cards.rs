@@ -108,19 +108,19 @@ pub(crate) async fn path_of(
 }
 
 /// The namespace a question or doc goes into, as a path
-/// (`Science::Biology`). It completes the paths there are; a new one is
-/// made when the form is sent. `form` ties it to a form it isn't inside.
+/// (`Science::Biology`); left empty, the top level. It completes the paths
+/// there are; a new one is made when the form is sent. `form` ties it to a form it isn't inside.
 pub(crate) fn namespace_field(
     decks: &[Deck],
     value: &str,
     form: Option<&str>,
 ) -> Markup {
     html! {
-        input.namespace type="text" name="namespace" list="namespaces" required
+        input.namespace type="text" name="namespace" list="namespaces"
             autocomplete="off" spellcheck="false" maxlength="200"
-            placeholder="e.g. Languages::Spanish" value=(value) form=[form];
+            placeholder=(TOP_LEVEL) value=(value) form=[form];
         datalist #namespaces {
-            @for d in decks { option value=(d.name) {} }
+            @for d in decks.iter().filter(|d| !d.name.is_empty()) { option value=(d.name) {} }
         }
     }
 }
@@ -330,7 +330,7 @@ pub(crate) async fn card_create(
         // A path not taken yet makes the namespace; the message says so.
         let (ns, made) = app.namespace(&access, &f.namespace).await?;
         let deck = ns.id;
-        let msg = if made {
+        let msg = if made && !ns.name.is_empty() {
             format!("Question added to the new namespace {}.", deck_plain(&ns.name))
         } else {
             "Question added.".to_string()

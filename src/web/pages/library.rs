@@ -88,7 +88,10 @@ pub(crate) async fn library_page(
         app.library_counts(&access),
     )?;
     let mut decks = open_decks(decks, q.deck);
-    decks.sort_by_key(|d| deck_plain(&d.name).to_lowercase());
+    // The top level first, then by name.
+    decks.sort_by_key(|d| {
+        (!d.name.is_empty(), deck_plain(&d.name).to_lowercase())
+    });
     let mut by_deck: HashMap<i64, Vec<&DocSummary>> = HashMap::new();
     for d in &docs {
         by_deck.entry(d.deck_id).or_default().push(d);
@@ -260,7 +263,9 @@ pub(crate) async fn library_open_page(
         (ready, rest)
     };
     let mut sorted = decks.clone();
-    sorted.sort_by_key(|d| deck_plain(&d.name).to_lowercase());
+    sorted.sort_by_key(|d| {
+        (!d.name.is_empty(), deck_plain(&d.name).to_lowercase())
+    });
     let groups: Vec<(&Deck, Vec<&Offer>)> = sorted
         .iter()
         .filter_map(|d| {
