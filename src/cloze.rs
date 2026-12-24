@@ -550,8 +550,8 @@ impl App {
     /// item from its memory.
     pub(crate) async fn sync_items(&self, card: &Card) -> Result<()> {
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
-        let cloze = card.type_id.is_none()
-            && match_items_to_back(&mut tx, card.id, &card.back, &card.sched())
+        let cloze =
+            match_items_to_back(&mut tx, card.id, &card.back, &card.sched())
                 .await?;
         sqlx::query("UPDATE cards SET cloze = ? WHERE id = ?")
             .bind(cloze)

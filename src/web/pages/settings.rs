@@ -185,7 +185,6 @@ fn account_section(u: &User) -> Markup {
                 div.set-links {
                     a.go href="/presets" { "Presets" }
                     a.go href="/access" { "Connected apps" }
-                    a.go href="/settings/types" { "Card types" }
                     a.go href="/invites" { "Invite someone" }
                     details.password {
                         summary { "Change password" }

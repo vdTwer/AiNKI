@@ -244,14 +244,10 @@ pub(crate) fn card_form(
 #[derive(Deserialize)]
 pub(crate) struct NewCardQuery {
     pub(crate) deck: Option<i64>,
-    /// A brought card type, see `types`.
-    #[serde(rename = "type")]
-    pub(crate) ty: Option<i64>,
 }
 
 pub(crate) fn card_new_view(
     user: &User,
-    types: &[crate::types::CardType],
     decks: &[Deck],
     c: &CardDraft,
     msg: Option<&str>,
@@ -264,7 +260,6 @@ pub(crate) fn card_new_view(
         Some(user),
         html! {
             (add_head("card", "Add card", flash(msg)))
-            (type_pick(types, None, c.deck))
             (form_error(error))
             (card_form("/cards/new", decks, c, "Add card", true, &[], Some(added_today)))
         },
@@ -277,13 +272,7 @@ pub(crate) async fn card_new_page(
     Flash(msg): Flash,
     Query(q): Query<NewCardQuery>,
 ) -> WebResult {
-    if let Some(ty) = q.ty {
-        return Ok(typed_new_page(&app, &user.0, ty, q.deck, msg.as_deref())
-            .await?
-            .into_response());
-    }
     let access = user.access();
-    let types = app.latest_card_types(&access).await?;
     let decks = open_decks(app.decks(&access).await?, q.deck);
     // The deck from the link, else the one last added to, else the first.
     let deck = match q.deck {
@@ -303,16 +292,8 @@ pub(crate) async fn card_new_page(
         back_image: &None,
     };
     let added = app.cards_added_today(&access).await?;
-    Ok(card_new_view(
-        &user.0,
-        &types,
-        &decks,
-        &draft,
-        msg.as_deref(),
-        None,
-        added,
-    )
-    .into_response())
+    Ok(card_new_view(&user.0, &decks, &draft, msg.as_deref(), None, added)
+        .into_response())
 }
 
 /// A picked image can't be put back into a form; say so with the problem.
@@ -382,10 +363,8 @@ pub(crate) async fn card_create(
                 front_image: &None,
                 back_image: &None,
             };
-            let types = app.latest_card_types(&access).await?;
             Ok(form_again(card_new_view(
                 &user.0,
-                &types,
                 &decks,
                 &draft,
                 None,
@@ -429,14 +408,6 @@ impl CardFrom {
     }
 }
 
-/// What an edit sent, when it comes back with a problem.
-#[derive(Clone, Copy)]
-pub(crate) enum Sent<'a> {
-    Nothing,
-    Plain(&'a CardFormData),
-    Typed(&'a TypedSent),
-}
-
 /// The card page; `sent` and `error` when an edit comes back with a problem.
 pub(crate) async fn card_view(
     app: &App,
@@ -444,12 +415,11 @@ pub(crate) async fn card_view(
     id: i64,
     from: &CardFrom,
     msg: Option<&str>,
-    sent: Sent<'_>,
+    sent: Option<&CardFormData>,
     error: Option<&str>,
 ) -> Result<Markup, AppError> {
     let access = Access::web(user.clone());
     let card = app.card(&access, id).await?;
-    let typed = app.typed_card(&card).await?;
     let decks = open_decks(app.decks(&access).await?, Some(card.deck_id));
     let history = app.card_history(&access, id).await?;
     let items = app.card_items(&card).await?;
@@ -465,8 +435,7 @@ pub(crate) async fn card_view(
     let decay =
         scheduler::decay_for(&app.deck_params(&access, card.deck_id).await?)?;
     let draft = edit_draft(&card, sent);
-    let editing =
-        from.editing() || error.is_some() || !matches!(sent, Sent::Nothing);
+    let editing = from.editing() || error.is_some() || sent.is_some();
     if !editing {
         let deck = decks.iter().find(|d| d.id == card.deck_id);
         let preset = match deck {
@@ -479,7 +448,6 @@ pub(crate) async fn card_view(
             &CardDetail {
                 deck,
                 preset: preset.as_ref(),
-                typed: typed.as_ref(),
                 items: &items,
                 flags: &flags,
                 history: &history,
@@ -502,11 +470,7 @@ pub(crate) async fn card_view(
             h1 { "Edit card" }
             (form_error(error))
             (coach_box(&card, &flags))
-            @if let Some(t) = &typed {
-                (typed_edit_form(&decks, &card, t, sent, from))
-            } @else {
-                (card_form(&format!("/cards/{id}{}", from.query()), &decks, &draft, "Save", false, &hints, None))
-            }
+            (card_form(&format!("/cards/{id}{}", from.query()), &decks, &draft, "Save", false, &hints, None))
             (card_schedule(&card, &items, decay, &clock))
             (card_actions(&card))
             (card_log(&history, &clock))
@@ -518,7 +482,6 @@ pub(crate) async fn card_view(
 struct CardDetail<'a> {
     deck: Option<&'a Deck>,
     preset: Option<&'a crate::service::Preset>,
-    typed: Option<&'a crate::types::TypedCard>,
     items: &'a [crate::cloze::CardItem],
     flags: &'a [coach::Flag],
     history: &'a [serde_json::Value],
@@ -554,13 +517,9 @@ fn card_detail(
             (coach_box(card, d.flags))
             div.card-detail {
                 div.detail-main {
-                    @if let Some(t) = d.typed {
-                        p.face.front { (t.ty.name) " card" }
-                    } @else {
-                        div.face.front { (face(&card.front, card.front_image.as_deref())) }
-                        hr;
-                        div.face.back { (face(&card.back, card.back_image.as_deref())) }
-                    }
+                    div.face.front { (face(&card.front, card.front_image.as_deref())) }
+                    hr;
+                    div.face.back { (face(&card.back, card.back_image.as_deref())) }
                     div.card-links {
                         a.btn.primary href=(format!("/cards/{id}?edit=1")) { "Edit" }
                         form.inline method="post" action=(format!("/cards/{id}/{}", if card.suspended { "unsuspend" } else { "suspend" })) {
@@ -753,10 +712,13 @@ fn forgetting_curve(
     }
 }
 
-/// The plain edit form's content: the card, or what was sent.
-fn edit_draft<'a>(card: &'a Card, sent: Sent<'a>) -> CardDraft<'a> {
+/// The edit form's content: the card, or what was sent.
+fn edit_draft<'a>(
+    card: &'a Card,
+    sent: Option<&'a CardFormData>,
+) -> CardDraft<'a> {
     match sent {
-        Sent::Plain(f) => CardDraft {
+        Some(f) => CardDraft {
             id: Some(card.id),
             deck: f.deck.or(Some(card.deck_id)),
             new_deck: "",
@@ -773,7 +735,7 @@ fn edit_draft<'a>(card: &'a Card, sent: Sent<'a>) -> CardDraft<'a> {
                 &card.back_image
             },
         },
-        Sent::Nothing | Sent::Typed(_) => CardDraft {
+        None => CardDraft {
             id: Some(card.id),
             deck: Some(card.deck_id),
             new_deck: "",
@@ -783,32 +745,6 @@ fn edit_draft<'a>(card: &'a Card, sent: Sent<'a>) -> CardDraft<'a> {
             back_image: &card.back_image,
         },
     }
-}
-
-/// A typed card's edit form, with what was sent when it comes back.
-fn typed_edit_form(
-    decks: &[Deck],
-    card: &Card,
-    t: &crate::types::TypedCard,
-    sent: Sent<'_>,
-    from: &CardFrom,
-) -> Markup {
-    let (values, deck) = match sent {
-        Sent::Typed(s) => (&s.fields, s.deck.or(Some(card.deck_id))),
-        _ => (&t.fields, Some(card.deck_id)),
-    };
-    typed_form(
-        decks,
-        &TypedDraft {
-            action: format!("/cards/{}/fields{}", card.id, from.query()),
-            deck,
-            new_deck: "",
-            ty: &t.ty,
-            values,
-            submit: "Save",
-            allow_new_deck: false,
-        },
-    )
 }
 
 fn card_schedule(
@@ -908,7 +844,7 @@ pub(crate) async fn card_page(
     Query(from): Query<CardFrom>,
     Flash(msg): Flash,
 ) -> WebResult {
-    Ok(card_view(&app, &user.0, id, &from, msg.as_deref(), Sent::Nothing, None)
+    Ok(card_view(&app, &user.0, id, &from, msg.as_deref(), None, None)
         .await?
         .into_response())
 }
@@ -960,16 +896,8 @@ pub(crate) async fn card_update(
         Err(e) => {
             let msg = with_image_hint(fixable(&e).ok_or(e)?, &f);
             Ok(form_again(
-                card_view(
-                    &app,
-                    &user.0,
-                    id,
-                    &from,
-                    None,
-                    Sent::Plain(&f),
-                    Some(&msg),
-                )
-                .await?,
+                card_view(&app, &user.0, id, &from, None, Some(&f), Some(&msg))
+                    .await?,
             ))
         }
     }

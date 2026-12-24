@@ -728,3 +728,143 @@ async fn every_multicard_becomes_a_cloze_and_keeps_its_items() {
             .unwrap();
     assert_eq!(logs, logs_after, "item history survives");
 }
+
+/// The column names of `table`.
+async fn columns(db: &SqlitePool, table: &str) -> Vec<String> {
+    sqlx::query_scalar("SELECT name FROM pragma_table_info(?)")
+        .bind(table)
+        .fetch_all(db)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn cards_of_a_brought_type_stay_as_plain_cards() {
+    let opts = SqliteConnectOptions::from_str("sqlite::memory:")
+        .unwrap()
+        .foreign_keys(true);
+    let db = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(opts)
+        .await
+        .unwrap();
+    // The last migration that had card types.
+    let before = Migrator {
+        migrations: Cow::Owned(
+            all_migrations()
+                .migrations
+                .iter()
+                .filter(|m| m.version <= 26)
+                .cloned()
+                .collect(),
+        ),
+        ..all_migrations()
+    };
+    before.run(&db).await.unwrap();
+    let user: i64 = sqlx::query_scalar(
+        "INSERT INTO users (username, discriminator, password_hash, timezone, created_at)
+         VALUES ('kolja', 1, 'x', 'UTC', 0) RETURNING id",
+    )
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let preset: i64 = sqlx::query_scalar(
+        "INSERT INTO presets (user_id, name, desired_retention, new_per_day, reviews_per_day,
+            learning_steps, relearning_steps, max_interval, created_at)
+         VALUES (?, 'Standard', 0.9, 20, 200, '1m 10m', '10m', 36500, 0) RETURNING id",
+    )
+    .bind(user)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let deck: i64 = sqlx::query_scalar(
+        "INSERT INTO decks (user_id, name, preset_id, created_at) VALUES (?, 'Chess', ?, 0) RETURNING id",
+    )
+    .bind(user)
+    .bind(preset)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    let ty: i64 = sqlx::query_scalar(
+        "INSERT INTO card_types (user_id, token, name, version, manifest, bytes, created_at)
+         VALUES (?, 'tok', 'Chess', 1, '{}', 3, 0) RETURNING id",
+    )
+    .bind(user)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO card_type_files (type_id, path, mime, body) VALUES (?, 'chess.js', 'text/javascript', x'00')",
+    )
+    .bind(ty)
+    .execute(&db)
+    .await
+    .unwrap();
+    let card: i64 = sqlx::query_scalar(
+        "INSERT INTO cards (user_id, deck_id, front, back, type_id, fields, state, stability,
+            difficulty, due, last_review, reps, created_at, updated_at, position)
+         VALUES (?, ?, 'White to move: 8/8/8/8/8/8/8/K6k w', 'Kb2', ?, '{\"fen\":\"x\"}',
+            2, 7.0, 5.0, 1000, 500, 3, 0, 0, 0) RETURNING id",
+    )
+    .bind(user)
+    .bind(deck)
+    .bind(ty)
+    .fetch_one(&db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO review_log (user_id, card_id, deck_id, rating, reviewed_at, state_before,
+            elapsed_days, scheduled_secs, source, response)
+         VALUES (?, ?, ?, 3, 500, 0, 0, 500, 'web', '\"Kb2\"')",
+    )
+    .bind(user)
+    .bind(card)
+    .bind(deck)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    all_migrations().run(&db).await.unwrap();
+
+    let (front, back, state, reps): (String, String, i64, i64) =
+        sqlx::query_as(
+            "SELECT front, back, state, reps FROM cards WHERE id = ?",
+        )
+        .bind(card)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(
+        (front.as_str(), back.as_str(), state, reps),
+        ("White to move: 8/8/8/8/8/8/8/K6k w", "Kb2", 2, 3),
+        "the summary stays as the card's sides, and so does its memory"
+    );
+    let reviews: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM review_log WHERE card_id = ?")
+            .bind(card)
+            .fetch_one(&db)
+            .await
+            .unwrap();
+    assert_eq!(reviews, 1, "its history stays");
+    assert!(
+        !columns(&db, "review_log").await.iter().any(|c| c == "response"),
+        "review_log.response"
+    );
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE name LIKE 'card_type%'",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!(tables, Vec::<String>::new());
+    let cols = columns(&db, "cards").await;
+    for gone in ["type_id", "fields"] {
+        assert!(!cols.iter().any(|c| c == gone), "cards.{gone}");
+    }
+    let fk: Vec<(String, i64, String, String)> =
+        sqlx::query_as("PRAGMA foreign_key_check")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    assert!(fk.is_empty(), "{fk:?}");
+}

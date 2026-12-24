@@ -166,7 +166,6 @@ async fn every_page_of_a_well_used_account_answers() {
         "/access".into(),
         "/decks/merge".into(),
         "/decks/archived".into(),
-        "/settings/types".into(),
         "/find".into(),
     ]
     .into();

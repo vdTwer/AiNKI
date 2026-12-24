@@ -37,10 +37,6 @@ pub struct Card {
     /// memory (see `cloze`). Kept by the server, never set directly.
     #[serde(deserialize_with = "stored_bool")]
     pub cloze: bool,
-    /// The brought card type it was written with, see `types`; `None` for
-    /// the built-in kinds.
-    #[serde(default)]
-    pub type_id: Option<i64>,
     /// When the card was first shown with its answer, while still new.
     /// See `App::look_card`.
     pub first_look_at: Option<i64>,
@@ -54,7 +50,7 @@ pub(crate) const CARD_JSON: &str = "json_object('id', id, 'user_id', user_id, 'd
     'back', back, 'front_image', front_image, 'back_image', back_image, 'state', state, 'step', step,
     'stability', stability, 'difficulty', difficulty, 'due', due, 'last_review', last_review, 'reps', reps,
     'lapses', lapses, 'suspended', suspended, 'position', position, 'created_by', created_by,
-    'created_at', created_at, 'updated_at', updated_at, 'cloze', cloze, 'type_id', type_id,
+    'created_at', created_at, 'updated_at', updated_at, 'cloze', cloze,
     'first_look_at', first_look_at)";
 
 /// A card state as stored, a number (the API writes it as a word).
@@ -312,13 +308,6 @@ impl App {
     ) -> Result<Card> {
         access.require_write()?;
         let mut card = self.card(access, id).await?;
-        if card.type_id.is_some()
-            && (input.front.is_some() || input.back.is_some())
-        {
-            return Err(AppError::bad(
-                "this card's type writes its sides; change its fields instead",
-            ));
-        }
         if let Some(f) = input.front {
             card.front = markdown::tidy(f.trim());
         }
