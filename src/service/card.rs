@@ -40,6 +40,12 @@ pub struct Card {
     /// When the card was first shown with its answer, while still new.
     /// See `App::look_card`.
     pub first_look_at: Option<i64>,
+    /// The doc it is a question in, if any.
+    #[serde(default)]
+    pub doc_id: Option<i64>,
+    /// Its place among that doc's questions (for keeping them in step).
+    #[serde(default, skip_serializing)]
+    pub doc_pos: Option<i64>,
 }
 
 /// Every column of a card as one JSON object, for reading many cards in one
@@ -51,7 +57,7 @@ pub(crate) const CARD_JSON: &str = "json_object('id', id, 'user_id', user_id, 'd
     'stability', stability, 'difficulty', difficulty, 'due', due, 'last_review', last_review, 'reps', reps,
     'lapses', lapses, 'suspended', suspended, 'position', position, 'created_by', created_by,
     'created_at', created_at, 'updated_at', updated_at, 'cloze', cloze,
-    'first_look_at', first_look_at)";
+    'first_look_at', first_look_at, 'doc_id', doc_id, 'doc_pos', doc_pos)";
 
 /// A card state as stored, a number (the API writes it as a word).
 fn stored_state<'de, D: serde::Deserializer<'de>>(
@@ -306,6 +312,22 @@ impl App {
         id: i64,
         input: CardInput,
     ) -> Result<Card> {
+        let before = self.card(access, id).await?;
+        let card = self.update_card_only(access, id, input).await?;
+        if card.front != before.front || card.back != before.back {
+            self.write_back(access, &before, Some(&card)).await?;
+            return self.card(access, id).await;
+        }
+        Ok(card)
+    }
+
+    /// Changes a card, and not the doc it is a question in.
+    pub(crate) async fn update_card_only(
+        &self,
+        access: &Access,
+        id: i64,
+        input: CardInput,
+    ) -> Result<Card> {
         access.require_write()?;
         let mut card = self.card(access, id).await?;
         if let Some(f) = input.front {
@@ -353,13 +375,14 @@ impl App {
     /// - `Internal` if the database fails.
     pub async fn delete_card(&self, access: &Access, id: i64) -> Result<()> {
         access.require_write()?;
-        self.card(access, id).await?;
+        let before = self.card(access, id).await?;
         sqlx::query("DELETE FROM cards WHERE id = ? AND user_id = ?")
             .bind(id)
             .bind(access.user_id())
             .execute(&self.db)
             .await?;
-        Ok(())
+        // A question in a doc goes from the doc too.
+        self.write_back(access, &before, None).await
     }
 
     /// # Errors
@@ -375,7 +398,23 @@ impl App {
         deck_id: i64,
     ) -> Result<Card> {
         access.require_write()?;
-        self.card(access, id).await?;
+        let before = self.card(access, id).await?;
+        if before.deck_id != deck_id {
+            // Out of its doc's deck, a card leaves the doc: the question
+            // goes from the doc, which lets go of the card.
+            self.deck(access, deck_id).await?;
+            self.write_back(access, &before, None).await?;
+        }
+        self.move_card_only(access, id, deck_id).await
+    }
+
+    /// Moves a card, and not out of its doc.
+    pub(crate) async fn move_card_only(
+        &self,
+        access: &Access,
+        id: i64,
+        deck_id: i64,
+    ) -> Result<Card> {
         // A card moved into a resting deck rests with it; one the deck held
         // wakes when it moves to a deck being studied. Suspended by hand
         // stays suspended.

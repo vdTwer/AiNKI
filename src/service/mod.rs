@@ -25,6 +25,7 @@ mod card;
 mod deck;
 mod doc;
 mod preset;
+mod question;
 mod settings;
 mod stats;
 mod study;

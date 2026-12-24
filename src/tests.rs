@@ -23,6 +23,7 @@ mod concurrency;
 mod docs;
 mod first_look;
 mod merge;
+mod questions;
 mod stats;
 mod upgrade;
 
