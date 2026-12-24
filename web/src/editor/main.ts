@@ -109,11 +109,14 @@ function wrapLink(view: EditorView): boolean {
 async function start(form: HTMLFormElement): Promise<void> {
   const body = form.elements.namedItem("body");
   const title = form.elements.namedItem("title");
-  const deckSelect = form.elements.namedItem("deck_id");
+  const place = form.elements.namedItem("namespace");
   const status = form.querySelector<HTMLElement>(".doc-status");
-  if (!(body instanceof HTMLTextAreaElement) || !(title instanceof HTMLInputElement) || !(deckSelect instanceof HTMLSelectElement)) return;
+  if (!(body instanceof HTMLTextAreaElement) || !(title instanceof HTMLInputElement) || !(place instanceof HTMLInputElement)) return;
   const self = Number(form.dataset["doc"]);
-  const deck = (): number => Number(deckSelect.value);
+  const deck = (): number => Number(form.dataset["deck"]);
+  // The namespace as saved. Saves while writing send this one, so a path
+  // half typed into the field never makes a namespace of its own.
+  let savedPlace = place.value;
 
   // The module comes with the same ?v= as this script, cached for good.
   await init({ module_or_path: new URL(`/core.wasm${new URL(import.meta.url).search}`, location.href) });
@@ -139,9 +142,11 @@ async function start(form: HTMLFormElement): Promise<void> {
     saving = true;
     say("Saving…");
     try {
+      const sent = new FormData(form);
+      sent.set("namespace", savedPlace);
       const res = await fetch(form.action, {
         method: "POST",
-        body: new URLSearchParams(new FormData(form) as unknown as Record<string, string>),
+        body: new URLSearchParams(sent as unknown as Record<string, string>),
         headers: { "x-ainki-autosave": "1" },
         keepalive,
       });
@@ -226,10 +231,17 @@ async function start(form: HTMLFormElement): Promise<void> {
   title.addEventListener("input", soon);
   const tagField = form.elements.namedItem("tags");
   if (tagField instanceof HTMLInputElement) tagSet(tagField, () => void save());
-  deckSelect.addEventListener("change", () => {
-    // Links resolve from the deck, so blocks render anew.
-    view.setState(make());
-    void save();
+  place.addEventListener("change", () => {
+    if (place.value.trim() === savedPlace || !place.value.trim()) return;
+    // Links resolve from the namespace, so the page comes back from the
+    // server once the doc has moved.
+    savedPlace = place.value;
+    void (async () => {
+      await save();
+      // A save already under way sends this one after it.
+      while (saving || again) await new Promise((r) => setTimeout(r, 50));
+      if (!status?.classList.contains("problem")) location.reload();
+    })();
   });
   form.addEventListener("submit", (e) => {
     e.preventDefault();

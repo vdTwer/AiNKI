@@ -203,7 +203,6 @@ pub fn router(app: AppState) -> Router {
         .route("/study/undo", post(study_undo))
         .route("/study/anyway", post(study_anyway))
         .route("/study/keep-going", post(study_keep_going))
-        .route("/decks/new", get(deck_new_page).post(deck_create))
         .route("/decks/merge", get(deck_merge_page).post(deck_merge))
         .route("/decks/{id}", get(deck_page))
         .route("/decks/{id}/edit", get(deck_edit_page).post(deck_update))

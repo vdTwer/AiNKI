@@ -989,6 +989,7 @@ mod http {
     mod docs;
     mod extension;
     mod mcp_tools;
+    mod namespaces;
     mod pages;
     mod perf;
 
@@ -1215,7 +1216,11 @@ mod http {
             &app,
             &cookie,
             "/cards/new",
-            &[("deck", &d), ("front", "el gato"), ("back", "the cat")],
+            &[
+                ("namespace", deck.name.as_str()),
+                ("front", "el gato"),
+                ("back", "the cat"),
+            ],
         )
         .await;
         assert_eq!(res.status(), StatusCode::SEE_OTHER);
@@ -1235,7 +1240,11 @@ mod http {
             &app,
             &cookie,
             "/cards/new",
-            &[("deck", &d), ("front", ""), ("back", "kept back")],
+            &[
+                ("namespace", deck.name.as_str()),
+                ("front", ""),
+                ("back", "kept back"),
+            ],
         )
         .await;
         assert_eq!(res.status(), StatusCode::BAD_REQUEST);
@@ -1246,7 +1255,7 @@ mod http {
             &cookie,
             &format!("/cards/{id}"),
             &[
-                ("deck", &d),
+                ("namespace", deck.name.as_str()),
                 ("front", "el gato negro"),
                 ("back", "the black cat"),
             ],
@@ -1260,7 +1269,11 @@ mod http {
             &app,
             &cookie,
             &format!("/cards/{id}?study=1&deck={d}"),
-            &[("deck", &d), ("front", "el gato"), ("back", "the cat")],
+            &[
+                ("namespace", deck.name.as_str()),
+                ("front", "el gato"),
+                ("back", "the cat"),
+            ],
         )
         .await;
         assert_eq!(location(&res), format!("/study?deck={d}"));
@@ -1799,10 +1812,10 @@ mod http {
         user(&app, "kolja").await;
         let cookie = login_cookie(&app, "kolja").await;
         let post = |origin: &str| {
-            form("/decks/new", "")
+            form("/docs/new", "")
                 .header(header::ORIGIN, origin)
                 .header(header::COOKIE, cookie.clone())
-                .body(Body::from("name=Evil"))
+                .body(Body::from("namespace=Evil&title=Evil"))
                 .unwrap()
         };
         assert_eq!(
@@ -1972,7 +1985,7 @@ mod http {
                 .body(Body::empty())
                 .unwrap()
         };
-        for path in ["/", "/settings", "/decks/new", "/study"] {
+        for path in ["/", "/settings", "/docs/new", "/study"] {
             let res = send(&app, get(path, &admin)).await;
             assert_eq!(res.headers()[header::LOCATION], "/admin", "{path}");
         }
@@ -2164,7 +2177,6 @@ mod http {
         let deck =
             app.create_deck(&a, "Literary Studies", "", None).await.unwrap();
         let cookie = login_cookie(&app, "kolja").await;
-        let d = deck.id.to_string();
         let back = "1. {{Cultural body}}\n2. {{Always escapes}}\n3. {{Category crisis}}";
 
         // Marking parts is all it takes: there is nothing to pick.
@@ -2181,7 +2193,11 @@ mod http {
             &app,
             &cookie,
             "/cards/new",
-            &[("deck", &d), ("front", "Theses?"), ("back", back)],
+            &[
+                ("namespace", deck.name.as_str()),
+                ("front", "Theses?"),
+                ("back", back),
+            ],
         )
         .await;
         assert_eq!(res.status(), StatusCode::SEE_OTHER);
@@ -2271,12 +2287,15 @@ mod http {
         assert!(html.contains(r#"<span class="seg shown">"#));
         assert!(!html.contains("name=\"recalled\""));
 
-        let d = deck.id.to_string();
         submit_multipart(
             &app,
             &cookie,
             "/cards/new",
-            &[("deck", &d), ("front", "Future simple?"), ("back", back)],
+            &[
+                ("namespace", deck.name.as_str()),
+                ("front", "Future simple?"),
+                ("back", back),
+            ],
         )
         .await;
         let (cards, _) = app
@@ -2961,7 +2980,7 @@ async fn the_coach_warns_before_an_exam() {
     assert_eq!(notes[0].rule, Rule::ExamClose);
     assert!(
         notes[0].text.starts_with(
-            "Your Spanish exam is in 12 days and 300 cards are still new."
+            "Your Spanish exam is in 12 days and 300 questions are still new."
         ),
         "{}",
         notes[0].text

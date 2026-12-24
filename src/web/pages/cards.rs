@@ -8,9 +8,8 @@ use crate::web::*;
 
 #[derive(Default)]
 pub(crate) struct CardFormData {
-    pub(crate) deck: Option<i64>,
-    /// Set when the picker says "New deck…": the name to create.
-    pub(crate) new_deck: Option<String>,
+    /// The namespace's path, as typed; a new one is made.
+    pub(crate) namespace: String,
     pub(crate) front: String,
     pub(crate) back: String,
     pub(crate) front_upload: Option<Vec<u8>>,
@@ -49,11 +48,8 @@ pub(crate) async fn read_card_form(
 ) -> Result<CardFormData, AppError> {
     let mut fields = read_multipart(mp).await?;
     let text = |k: &str| field_text(&fields, k);
-    let deck = text("deck");
     let mut f = CardFormData {
-        // "New deck…" in the picker means: create the deck named alongside.
-        new_deck: (deck == NEW_DECK).then(|| text("new_deck")),
-        deck: deck.parse().ok(),
+        namespace: text("namespace"),
         front: text("front"),
         back: text("back"),
         remove_front_image: fields.contains_key("remove_front_image"),
@@ -69,26 +65,22 @@ pub(crate) async fn read_card_form(
     Ok(f)
 }
 
-/// The "Add" section: one click to a new card, a new deck, or an import.
-/// Three tabs over the page's title.
+/// The "Add" section: one click to a new question, a new doc, or an
+/// import. Three tabs over the page's title.
 #[expect(
     clippy::needless_pass_by_value,
     reason = "maud renders by reference; callers build the markup inline"
 )]
 pub(crate) fn add_head(current: &str, title: &str, notice: Markup) -> Markup {
-    const PLACES: [(&str, &str, &str); 4] = [
+    const PLACES: [(&str, &str, &str); 3] = [
         ("card", "/cards/new", "Question"),
-        ("deck", "/decks/new", "Namespace"),
         ("doc", "/docs/new", "Doc"),
         ("import", "/import", "Import"),
     ];
-    // Merging is a kind of new namespace: no tab of its own (it is linked
-    // from the new-namespace page).
-    let tab = if current == "merge" { "deck" } else { current };
     html! {
         nav.tabs aria-label="Add" {
             @for (key, href, label) in PLACES {
-                a href=(href) aria-current=[(key == tab).then_some("page")] { (label) }
+                a href=(href) aria-current=[(key == current).then_some("page")] { (label) }
             }
         }
         (notice)
@@ -96,8 +88,42 @@ pub(crate) fn add_head(current: &str, title: &str, notice: Markup) -> Markup {
     }
 }
 
-/// Value of the deck picker's "New deck…" option.
-pub(crate) const NEW_DECK: &str = "new";
+/// The path of namespace `id` for a form to start with: from the list,
+/// or looked up when the list leaves it out (an empty one, from a link).
+pub(crate) async fn path_of(
+    app: &App,
+    access: &Access,
+    decks: &[Deck],
+    id: Option<i64>,
+) -> Result<String, AppError> {
+    let Some(id) = id else { return Ok(String::new()) };
+    if let Some(d) = decks.iter().find(|d| d.id == id) {
+        return Ok(d.name.clone());
+    }
+    match app.deck(access, id).await {
+        Ok(d) => Ok(d.name),
+        Err(AppError::NotFound) => Ok(String::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The namespace a question or doc goes into, as a path
+/// (`Science::Biology`). It completes the paths there are; a new one is
+/// made when the form is sent. `form` ties it to a form it isn't inside.
+pub(crate) fn namespace_field(
+    decks: &[Deck],
+    value: &str,
+    form: Option<&str>,
+) -> Markup {
+    html! {
+        input.namespace type="text" name="namespace" list="namespaces" required
+            autocomplete="off" spellcheck="false" maxlength="200"
+            placeholder="e.g. Languages::Spanish" value=(value) form=[form];
+        datalist #namespaces {
+            @for d in decks { option value=(d.name) {} }
+        }
+    }
+}
 
 /// One side of the card being written: its text, and an optional image
 /// that can be picked, dropped or pasted.
@@ -139,8 +165,8 @@ pub(crate) fn face_field(
 pub(crate) struct CardDraft<'a> {
     /// The card being edited; none for a new one.
     pub(crate) id: Option<i64>,
-    pub(crate) deck: Option<i64>,
-    pub(crate) new_deck: &'a str,
+    /// The namespace's path.
+    pub(crate) namespace: &'a str,
     pub(crate) front: &'a str,
     pub(crate) back: &'a str,
     pub(crate) front_image: &'a Option<String>,
@@ -196,29 +222,14 @@ pub(crate) fn card_form(
     decks: &[crate::service::Deck],
     c: &CardDraft,
     submit: &str,
-    allow_new_deck: bool,
     hints: &[WriteHint],
     added_today: Option<i64>,
 ) -> Markup {
-    let new_selected = allow_new_deck && (decks.is_empty() || c.deck.is_none());
     html! {
         form.card-form method="post" action=(action) enctype="multipart/form-data" data-card=[c.id] {
             div.deck-line {
                 label.deck-pick { span.deck-label { "Into" }
-                    span.select {
-                        select name="deck" required data-new-deck-select=(NEW_DECK) {
-                            @for d in decks { option value=(d.id) selected[!new_selected && Some(d.id) == c.deck] { (deck_plain(&d.name)) } }
-                            @if allow_new_deck {
-                                option value=(NEW_DECK) selected[new_selected] { "New namespace…" }
-                            }
-                        }
-                    }
-                }
-                @if allow_new_deck {
-                    label.new-deck id="new-deck-field" {
-                        span.deck-label { "New namespace name" }
-                        input type="text" name="new_deck" maxlength="200" placeholder="e.g. Spanish verbs" value=(c.new_deck);
-                    }
+                    (namespace_field(decks, c.namespace, None))
                 }
             }
             div.sheet {
@@ -268,7 +279,7 @@ pub(crate) fn card_new_view(
         html! {
             (add_head("card", "Add question", flash(msg)))
             (form_error(error))
-            (card_form("/cards/new", decks, c, "Add question", true, &[], Some(added_today)))
+            (card_form("/cards/new", decks, c, "Add question", &[], Some(added_today)))
         },
     )
 }
@@ -280,7 +291,7 @@ pub(crate) async fn card_new_page(
     Query(q): Query<NewCardQuery>,
 ) -> WebResult {
     let access = user.access();
-    let decks = open_decks(app.decks(&access).await?, q.deck);
+    let decks = open_decks(app.namespaces(&access).await?, q.deck);
     // The deck from the link, else the one last added to, else the first.
     let deck = match q.deck {
         Some(id) => Some(id),
@@ -289,10 +300,10 @@ pub(crate) async fn card_new_page(
             .await?
             .or_else(|| decks.first().map(|d| d.id)),
     };
+    let namespace = path_of(&app, &access, &decks, deck).await?;
     let draft = CardDraft {
         id: None,
-        deck,
-        new_deck: "",
+        namespace: &namespace,
         front: "",
         back: "",
         front_image: &None,
@@ -316,26 +327,13 @@ pub(crate) async fn card_create(
     let access = user.access();
     let mut f = read_card_form(mp).await?;
     let result = async {
-        // A taken name adds to that deck instead of failing; the message says so.
-        let mut msg = "Question added.".to_string();
-        let deck = match (&f.new_deck, f.deck) {
-            (Some(name), _) => {
-                if name.trim().is_empty() {
-                    return Err(AppError::bad("give the new namespace a name"));
-                }
-                if let Some(existing) = app.deck_by_name(&access, name).await? {
-                    msg = format!(
-                        "Question added to your existing namespace {}.",
-                        deck_plain(&existing.name)
-                    );
-                    existing.id
-                } else {
-                    msg = "Namespace created and question added.".into();
-                    app.create_deck(&access, name, "", None).await?.id
-                }
-            }
-            (None, Some(id)) => id,
-            (None, None) => return Err(AppError::bad("pick a namespace")),
+        // A path not taken yet makes the namespace; the message says so.
+        let (ns, made) = app.namespace(&access, &f.namespace).await?;
+        let deck = ns.id;
+        let msg = if made {
+            format!("Question added to the new namespace {}.", deck_plain(&ns.name))
+        } else {
+            "Question added.".to_string()
         };
         // No answer: an open question, never scheduled until it has one.
         if f.back.trim().is_empty() && f.back_upload.is_none() {
@@ -377,11 +375,10 @@ pub(crate) async fn card_create(
         }
         Err(e) => {
             let msg = with_image_hint(fixable(&e).ok_or(e)?, &f);
-            let decks = open_decks(app.decks(&access).await?, f.deck);
+            let decks = open_decks(app.namespaces(&access).await?, None);
             let draft = CardDraft {
                 id: None,
-                deck: if f.new_deck.is_some() { None } else { f.deck },
-                new_deck: f.new_deck.as_deref().unwrap_or(""),
+                namespace: &f.namespace,
                 front: &f.front,
                 back: &f.back,
                 front_image: &None,
@@ -444,7 +441,7 @@ pub(crate) async fn card_view(
 ) -> Result<Markup, AppError> {
     let access = Access::web(user.clone());
     let card = app.card(&access, id).await?;
-    let decks = open_decks(app.decks(&access).await?, Some(card.deck_id));
+    let decks = open_decks(app.namespaces(&access).await?, Some(card.deck_id));
     let history = app.card_history(&access, id).await?;
     let items = app.card_items(&card).await?;
     let flags = app.card_flags(&access, &card).await?;
@@ -458,7 +455,11 @@ pub(crate) async fn card_view(
     let clock = user.clock();
     let decay =
         scheduler::decay_for(&app.deck_params(&access, card.deck_id).await?)?;
-    let draft = edit_draft(&card, sent);
+    let namespace = decks
+        .iter()
+        .find(|d| d.id == card.deck_id)
+        .map_or("", |d| d.name.as_str());
+    let draft = edit_draft(&card, namespace, sent);
     let editing = from.editing() || error.is_some() || sent.is_some();
     if !editing {
         let deck = decks.iter().find(|d| d.id == card.deck_id);
@@ -494,7 +495,7 @@ pub(crate) async fn card_view(
             h1 { "Edit question" }
             (form_error(error))
             (coach_box(&card, &flags))
-            (card_form(&format!("/cards/{id}{}", from.query()), &decks, &draft, "Save", false, &hints, None))
+            (card_form(&format!("/cards/{id}{}", from.query()), &decks, &draft, "Save", &hints, None))
             (card_schedule(&card, &items, decay, &clock))
             (card_actions(&card))
             (card_log(&history, &clock))
@@ -739,13 +740,13 @@ fn forgetting_curve(
 /// The edit form's content: the card, or what was sent.
 fn edit_draft<'a>(
     card: &'a Card,
+    namespace: &'a str,
     sent: Option<&'a CardFormData>,
 ) -> CardDraft<'a> {
     match sent {
         Some(f) => CardDraft {
             id: Some(card.id),
-            deck: f.deck.or(Some(card.deck_id)),
-            new_deck: "",
+            namespace: &f.namespace,
             front: &f.front,
             back: &f.back,
             front_image: if f.remove_front_image {
@@ -761,8 +762,7 @@ fn edit_draft<'a>(
         },
         None => CardDraft {
             id: Some(card.id),
-            deck: Some(card.deck_id),
-            new_deck: "",
+            namespace,
             front: &card.front,
             back: &card.back,
             front_image: &card.front_image,
@@ -883,6 +883,8 @@ pub(crate) async fn card_update(
     let access = user.access();
     let mut f = read_card_form(mp).await?;
     let result = async {
+        // The path first: a new one is made, an empty one stops the save.
+        let (ns, _) = app.namespace(&access, &f.namespace).await?;
         let front_image = match f.front_upload.take() {
             Some(d) => Patch::Set(Some(app.store_image(&access, d).await?.id)),
             None if f.remove_front_image => Patch::Set(None),
@@ -904,10 +906,9 @@ pub(crate) async fn card_update(
             },
         )
         .await?;
-        if let Some(deck) = f.deck
-            && deck != app.card(&access, id).await?.deck_id
-        {
-            app.move_card(&access, id, deck).await?;
+        // A changed path moves the question.
+        if ns.id != app.card(&access, id).await?.deck_id {
+            app.move_card(&access, id, ns.id).await?;
         }
         Ok::<_, AppError>(())
     }

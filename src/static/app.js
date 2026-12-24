@@ -66,24 +66,6 @@
             });
         });
     });
-    // Card form: only show the new deck name when "New deck…" is picked.
-    const deckSelect = document.querySelector('[data-new-deck-select]');
-    const newDeckField = document.getElementById('new-deck-field');
-    if (deckSelect && newDeckField) {
-        const toggle = () => {
-            const isNew = deckSelect.value === deckSelect.getAttribute('data-new-deck-select');
-            newDeckField.hidden = !isNew;
-            const input = newDeckField.querySelector('input');
-            if (input)
-                input.required = isNew;
-        };
-        deckSelect.addEventListener('change', () => {
-            toggle();
-            if (!newDeckField.hidden)
-                newDeckField.querySelector('input')?.focus();
-        });
-        toggle();
-    }
     // Card form: while you write, Preview shows the card as it will be
     // studied (a back that marks parts {{like this}} is a cloze). It uses the
     // server's Markdown, so what you see is what you get.

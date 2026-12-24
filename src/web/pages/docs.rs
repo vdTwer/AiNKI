@@ -53,13 +53,13 @@ pub(crate) struct NewDocQuery {
 
 #[derive(Deserialize)]
 pub(crate) struct NewDocForm {
-    deck_id: i64,
+    namespace: String,
     title: String,
 }
 
 fn new_doc_form(
     decks: &[Deck],
-    deck: Option<i64>,
+    namespace: &str,
     title: &str,
     error: Option<&str>,
 ) -> Markup {
@@ -74,9 +74,7 @@ fn new_doc_form(
                         input type="text" name="title" required autofocus placeholder="e.g. Irregular verbs" value=(title) maxlength=(core_doc::TITLE_MAX);
                     }
                     label.set-field { "Namespace"
-                        select name="deck_id" {
-                            @for d in decks { option value=(d.id) selected[Some(d.id) == deck] { (deck_plain(&d.name)) } }
-                        }
+                        (namespace_field(decks, namespace, None))
                     }
                 }
             }
@@ -91,13 +89,7 @@ pub(crate) async fn doc_new_page(
     Query(q): Query<NewDocQuery>,
 ) -> WebResult {
     let access = user.access();
-    let decks = app.decks(&access).await?;
-    if decks.is_empty() {
-        return Ok(redirect_msg(
-            "/decks/new",
-            "Docs live in namespaces: make one first.",
-        ));
-    }
+    let decks = open_decks(app.namespaces(&access).await?, q.deck);
     let title = q.title.unwrap_or_default();
     // A link to a doc that exists by now goes there.
     if let Some(deck) = q.deck
@@ -110,11 +102,20 @@ pub(crate) async fn doc_new_page(
     }
     // From a link like [[Spanish/Verbs]]: the title without its deck.
     let shown = title.rsplit('/').next().unwrap_or_default().trim().to_string();
+    // The namespace from the link, else the one last added to.
+    let last = match q.deck {
+        Some(d) => Some(d),
+        None => app
+            .last_used_deck(&access)
+            .await?
+            .or_else(|| decks.first().map(|d| d.id)),
+    };
+    let namespace = path_of(&app, &access, &decks, last).await?;
     Ok(layout_in(
         Nav::Add,
         "New doc",
         Some(&user.0),
-        new_doc_form(&decks, q.deck, &shown, None),
+        new_doc_form(&decks, &namespace, &shown, None),
     )
     .into_response())
 }
@@ -125,16 +126,22 @@ pub(crate) async fn doc_create(
     Form(f): Form<NewDocForm>,
 ) -> WebResult {
     let access = user.access();
-    match app.create_doc(&access, f.deck_id, &f.title, "").await {
+    let made = async {
+        // A path not taken yet makes the namespace.
+        let (ns, _) = app.namespace(&access, &f.namespace).await?;
+        app.create_doc(&access, ns.id, &f.title, "").await
+    }
+    .await;
+    match made {
         Ok(doc) => Ok(redirect(format!("/docs/{}", doc.id))),
         Err(e) => match fixable(&e) {
             Some(msg) => {
-                let decks = app.decks(&access).await?;
+                let decks = open_decks(app.namespaces(&access).await?, None);
                 Ok(form_again(layout_in(
                     Nav::Add,
                     "New doc",
                     Some(&user.0),
-                    new_doc_form(&decks, Some(f.deck_id), &f.title, Some(&msg)),
+                    new_doc_form(&decks, &f.namespace, &f.title, Some(&msg)),
                 )))
             }
             None => Err(e.into()),
@@ -178,7 +185,7 @@ pub(crate) async fn doc_page(
     let doc = app.doc(&access, id).await?;
     let (index, decks, linked, tags) = tokio::try_join!(
         app.doc_index(&access),
-        app.decks(&access),
+        app.namespaces(&access),
         app.backlinks(&access, id),
         app.doc_tags(&access),
     )?;
@@ -261,9 +268,7 @@ fn doc_sheet(
                 (remembered(&opened.memory, &opened.open))
             }
             label.doc-deck { span.muted { "In " }
-                select name="deck_id" form="doc-form" aria-label="Namespace" {
-                    @for d in decks { option value=(d.id) selected[d.id == doc.deck_id] { (deck_plain(&d.name)) } }
-                }
+                (namespace_field(decks, deck_name, Some("doc-form")))
             }
             @if !linked.is_empty() {
                 section.doc-linked {
@@ -398,7 +403,8 @@ const fn recall_of(m: Memory) -> f64 {
 #[derive(Deserialize)]
 pub(crate) struct DocForm {
     title: String,
-    deck_id: i64,
+    /// The namespace's path; a new one is made.
+    namespace: String,
     body: String,
     /// Left out, the tags stay as they are.
     tags: Option<String>,
@@ -424,19 +430,21 @@ pub(crate) async fn doc_save(
     let access = user.access();
     let autosave = headers.contains_key("x-ainki-autosave");
     let tags = f.tags.as_deref().map(core_doc::tag_set).transpose();
-    let saved = match tags {
-        Ok(tags) => {
-            let edit = DocEdit {
-                title: Patch::Set(f.title.clone()),
-                deck_id: Patch::Set(f.deck_id),
-                // Text areas send Windows line breaks.
-                body: Patch::Set(f.body.replace("\r\n", "\n")),
-                tags: tags.map_or(Patch::Keep, Patch::Set),
-            };
-            app.update_doc(&access, id, edit).await
-        }
-        Err(msg) => Err(AppError::bad(msg)),
-    };
+    let saved = async {
+        let tags = tags.map_err(AppError::bad)?;
+        // Someone else's doc is not found before any namespace is made.
+        app.doc(&access, id).await?;
+        let (ns, _) = app.namespace(&access, &f.namespace).await?;
+        let edit = DocEdit {
+            title: Patch::Set(f.title.clone()),
+            deck_id: Patch::Set(ns.id),
+            // Text areas send Windows line breaks.
+            body: Patch::Set(f.body.replace("\r\n", "\n")),
+            tags: tags.map_or(Patch::Keep, Patch::Set),
+        };
+        app.update_doc(&access, id, edit).await
+    }
+    .await;
     match saved {
         Ok(_) if autosave => Ok(StatusCode::NO_CONTENT.into_response()),
         Ok(_) => Ok(redirect_msg(format!("/docs/{id}"), "Saved.")),
@@ -452,7 +460,7 @@ pub(crate) async fn doc_save(
                 }
                 let (index, decks, linked, tags) = tokio::try_join!(
                     app.doc_index(&access),
-                    app.decks(&access),
+                    app.namespaces(&access),
                     app.backlinks(&access, id),
                     app.doc_tags(&access),
                 )?;

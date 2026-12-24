@@ -11,7 +11,14 @@ pub(crate) async fn import_page(
     user: WebUser,
     Flash(msg): Flash,
 ) -> WebResult {
-    let decks = app.decks(&user.access()).await?;
+    let access = user.access();
+    let decks = open_decks(app.namespaces(&access).await?, None);
+    let last = app.last_used_deck(&access).await?;
+    let namespace = decks
+        .iter()
+        .find(|d| Some(d.id) == last)
+        .or_else(|| decks.first())
+        .map_or("", |d| d.name.as_str());
     Ok(layout_in(
         Nav::Add,
         "Import",
@@ -38,13 +45,10 @@ pub(crate) async fn import_page(
             section.set {
                 div.set-about { h2 { "From a CSV file" } p { "One question per line: the question, then the answer. Commas, semicolons or tabs work. A header line \"front,back\" is skipped." } }
                 div.set-rows {
-                    @if decks.is_empty() {
-                        p { "CSV files go into an existing namespace. " a href="/decks/new" { "Create a namespace first." } }
-                    } @else {
-                        form method="post" action="/import" enctype="multipart/form-data" {
+                    form method="post" action="/import" enctype="multipart/form-data" {
                             input type="hidden" name="kind" value="csv";
                             label.set-row { span { "Into namespace" }
-                                select name="deck" { @for d in &decks { option value=(d.id) { (deck_plain(&d.name)) } } }
+                                (namespace_field(&decks, namespace, None))
                             }
                             label.set-field.paste { "Paste the questions"
                                 textarea.csv id="csv-text" name="text" rows="5" placeholder="Hund,dog\nKatze,cat" {}
@@ -56,7 +60,6 @@ pub(crate) async fn import_page(
                             }
                             div.form-foot { button.btn type="submit" { "Import CSV" } }
                         }
-                    }
                 }
             }
         },
@@ -87,9 +90,6 @@ pub(crate) async fn import_upload(
                 app.import_apkg(&access, data).await?
             }
             "csv" => {
-                let deck: i64 = text("deck")
-                    .parse()
-                    .map_err(|_| AppError::bad("pick a namespace"))?;
                 let mut body = String::from_utf8_lossy(
                     file.as_deref().unwrap_or_default(),
                 )
@@ -97,7 +97,14 @@ pub(crate) async fn import_upload(
                 if body.trim().is_empty() {
                     body = text("text");
                 }
-                app.import_csv(&access, deck, &body).await?
+                if body.trim().is_empty() {
+                    return Err(AppError::bad(
+                        "paste the questions or choose a file",
+                    ));
+                }
+                let (ns, _) =
+                    app.namespace(&access, &text("namespace")).await?;
+                app.import_csv(&access, ns.id, &body).await?
             }
             _ => return Err(AppError::bad("unknown import type")),
         })

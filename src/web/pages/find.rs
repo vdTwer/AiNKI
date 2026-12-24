@@ -21,7 +21,6 @@ pub(crate) const FIND_PLACES: &[(&str, &str, &str)] = &[
     ("Library", "/library", "docs notes knowledge links tags wiki"),
     ("Open questions", "/library/open", "ask unanswered library"),
     ("New doc", "/docs/new", "write note"),
-    ("New namespace", "/decks/new", "create namespace deck"),
     ("Import", "/import", "anki apkg csv upload"),
     ("Stats", "/stats", "statistics progress charts week retention"),
     (
@@ -105,7 +104,7 @@ pub(crate) async fn find_page(
     let access = user.access();
     let q = f.q.trim();
     let q = &q[..q.char_indices().nth(64).map_or(q.len(), |(i, _)| i)];
-    let decks = app.decks(&access).await?;
+    let decks = app.namespaces(&access).await?;
     let found = if q.is_empty() {
         browse(&decks)
     } else {

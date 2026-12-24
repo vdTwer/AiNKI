@@ -161,7 +161,7 @@ async fn every_page_of_a_well_used_account_answers() {
         format!("/cards/{}/split", ids[3]),
         format!("/stats?deck={deck}"),
         "/cards/new".into(),
-        "/decks/new".into(),
+        "/docs/new".into(),
         "/import".into(),
         "/stats".into(),
         "/settings".into(),

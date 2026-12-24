@@ -61,7 +61,7 @@ export async function logIn(request: APIRequestContext, account: Account): Promi
   expect(res.status(), 'login answers with a redirect').toBe(303);
 }
 
-/** Quick data: decks and cards through the website's own forms. */
+/** Quick data: questions through the website's own forms. */
 export class Seed {
   constructor(
     private readonly request: APIRequestContext,
@@ -74,21 +74,23 @@ export class Seed {
     await this.context?.clearCookies({ name: 'ainki_flash' });
   }
 
-  async deck(name: string, extra: Record<string, string> = {}): Promise<number> {
-    const res = await this.request.post('/decks/new', { form: { name, description: '', ...extra }, maxRedirects: 0 });
-    expect(res.status(), `deck ${name} created`).toBe(303);
-    await this.forgetFlash();
+  /** A namespace, as if a question had been written into it before. */
+  async deck(name: string): Promise<number> {
     const [{ id }] = sql<{ id: number }>(
-      'SELECT id FROM decks WHERE user_id = ? AND name = ? ORDER BY id DESC LIMIT 1',
+      `INSERT INTO decks (user_id, name, description, preset_id, created_at)
+       VALUES (?, ?, '', (SELECT id FROM presets WHERE user_id = ? ORDER BY id LIMIT 1), unixepoch())
+       RETURNING id`,
       this.account.id,
       name,
+      this.account.id,
     );
     return id;
   }
 
   async card(deckId: number, front: string, back: string, extra: Record<string, string> = {}): Promise<number> {
+    const [{ name }] = sql<{ name: string }>('SELECT name FROM decks WHERE id = ?', deckId);
     const res = await this.request.post('/cards/new', {
-      multipart: { deck: String(deckId), front, back, ...extra },
+      multipart: { namespace: name, front, back, ...extra },
       maxRedirects: 0,
     });
     expect(res.status(), `card ${front} created`).toBe(303);
