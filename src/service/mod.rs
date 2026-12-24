@@ -24,6 +24,7 @@ use crate::{
 mod card;
 mod deck;
 mod doc;
+mod open;
 mod preset;
 mod question;
 mod settings;
@@ -33,6 +34,7 @@ mod study;
 pub use card::*;
 pub use deck::*;
 pub use doc::*;
+pub use open::*;
 pub use preset::*;
 pub use settings::*;
 pub use stats::*;

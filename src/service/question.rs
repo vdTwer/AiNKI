@@ -17,22 +17,6 @@ use ainki_core::doc::{self as core_doc, Question};
 )]
 use super::*;
 
-/// An open question: asked, not answered yet.
-#[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow, Serialize)]
-pub struct OpenQuestion {
-    pub id: i64,
-    #[serde(skip)]
-    pub user_id: i64,
-    pub deck_id: i64,
-    pub doc_id: Option<i64>,
-    #[serde(skip)]
-    pub doc_pos: Option<i64>,
-    pub front: String,
-    pub created_at: i64,
-    pub updated_at: i64,
-    pub offered_at: Option<i64>,
-}
-
 /// A card or open question a doc had, as it was.
 #[derive(sqlx::FromRow)]
 struct Held {
@@ -52,8 +36,16 @@ enum Slot {
     Open(i64),
 }
 
+/// Takes a block out of a doc's text, with the blank lines after it.
+pub(crate) fn cut_block(body: &mut String, range: std::ops::Range<usize>) {
+    let after = body.get(range.end..).unwrap_or_default();
+    let end =
+        after.find(|c: char| c != '\n').map_or(body.len(), |n| range.end + n);
+    body.replace_range(range.start..end, "");
+}
+
 /// A question as cards keep it.
-fn tidy(q: &Question) -> (String, String) {
+pub(crate) fn tidy(q: &Question) -> (String, String) {
     (markdown::tidy(q.front.trim()), markdown::tidy(q.back.trim()))
 }
 
@@ -210,18 +202,7 @@ impl App {
             let card = self
                 .create_card(access, doc.deck_id, NewCard::new(front, back))
                 .await?;
-            // Written by the learner, so seen already: no first look. Its
-            // first test comes a day later.
-            let t = now();
-            sqlx::query(
-                "UPDATE cards SET first_look_at = ?, due = ?
-                 WHERE id = ? AND state = 0 AND first_look_at IS NULL",
-            )
-            .bind(t)
-            .bind(t + 86_400)
-            .bind(card.id)
-            .execute(&self.db)
-            .await?;
+            self.seen_already(card.id).await?;
             if let Slot::Open(open) = slot {
                 sqlx::query("DELETE FROM open_questions WHERE id = ?")
                     .bind(open)
@@ -237,6 +218,22 @@ impl App {
         .bind(pos)
         .bind(id)
         .bind(access.user_id())
+        .execute(&self.db)
+        .await?;
+        Ok(())
+    }
+
+    /// A card the learner wrote the answer to has been seen: no first
+    /// look. Its first test comes a day later.
+    pub(crate) async fn seen_already(&self, card_id: i64) -> Result<()> {
+        let t = now();
+        sqlx::query(
+            "UPDATE cards SET first_look_at = ?, due = ?
+             WHERE id = ? AND state = 0 AND first_look_at IS NULL",
+        )
+        .bind(t)
+        .bind(t + 86_400)
+        .bind(card_id)
         .execute(&self.db)
         .await?;
         Ok(())
@@ -377,12 +374,7 @@ impl App {
                 &core_doc::question_block(&c.front, &c.back),
             );
         } else {
-            // The block and the blank lines after it.
-            let after = body.get(range.end..).unwrap_or_default();
-            let end = after
-                .find(|c: char| c != '\n')
-                .map_or(body.len(), |n| range.end + n);
-            body.replace_range(range.start..end, "");
+            cut_block(&mut body, range);
         }
         if body == doc.body {
             return Ok(());
