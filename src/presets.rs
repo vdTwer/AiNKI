@@ -27,7 +27,7 @@ pub const TEMPLATES: &[PresetTemplate] = &[
     PresetTemplate {
         key: "standard",
         name: "Standard",
-        description: "Good default for most material. 90% target retention, 20 new cards a day.",
+        description: "Good default for most material. 90% target retention, 20 new questions a day.",
         desired_retention: 0.90,
         new_per_day: 20,
         reviews_per_day: 200,
@@ -38,7 +38,7 @@ pub const TEMPLATES: &[PresetTemplate] = &[
     PresetTemplate {
         key: "exam",
         name: "Exam prep",
-        description: "High retention for an upcoming test. Set an exam date on the deck so no card is scheduled past it. Expect about twice the reviews of Standard.",
+        description: "High retention for an upcoming test. Set an exam date on the namespace so no question is scheduled past it. Expect about twice the reviews of Standard.",
         desired_retention: 0.95,
         new_per_day: 50,
         reviews_per_day: 9999,
@@ -49,7 +49,7 @@ pub const TEMPLATES: &[PresetTemplate] = &[
     PresetTemplate {
         key: "language",
         name: "Language vocabulary",
-        description: "Lots of small cards learned every day. 90% retention, 30 new cards a day.",
+        description: "Lots of small questions learned every day. 90% retention, 30 new questions a day.",
         desired_retention: 0.90,
         new_per_day: 30,
         reviews_per_day: 300,
@@ -60,7 +60,7 @@ pub const TEMPLATES: &[PresetTemplate] = &[
     PresetTemplate {
         key: "relaxed",
         name: "Relaxed",
-        description: "Long-term learning on a small time budget. 85% retention is close to the least work per card remembered.",
+        description: "Long-term learning on a small time budget. 85% retention is close to the least work per question remembered.",
         desired_retention: 0.85,
         new_per_day: 10,
         reviews_per_day: 100,
@@ -71,7 +71,7 @@ pub const TEMPLATES: &[PresetTemplate] = &[
     PresetTemplate {
         key: "maintenance",
         name: "Maintenance",
-        description: "Keep old knowledge around with minimal effort. 80% retention, no new cards.",
+        description: "Keep old knowledge around with minimal effort. 80% retention, no new questions.",
         desired_retention: 0.80,
         new_per_day: 0,
         reviews_per_day: 100,

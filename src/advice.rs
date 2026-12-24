@@ -325,7 +325,7 @@ fn pct(v: f64) -> String {
 }
 
 fn cards(n: i64) -> String {
-    count(n, "card")
+    count(n, "question")
 }
 
 fn days(n: i64) -> String {
@@ -393,10 +393,10 @@ fn exam_close(s: &Signals) -> Option<Advice> {
         return Some(note(
             Rule::ExamClose,
             format!(
-                "Your {} exam is {when}. Stop new cards now and review what you already know.",
+                "Your {} exam is {when}. Stop new questions now and review what you already know.",
                 d.name
             ),
-            link(href, "Open the deck"),
+            link(href, "Open the namespace"),
         ));
     }
     let pace = s.deck_preset(d).map_or(0, |p| p.new_per_day);
@@ -410,11 +410,11 @@ fn exam_close(s: &Signals) -> Option<Advice> {
     Some(note(
         Rule::ExamClose,
         format!(
-            "Your {} exam is {when} and {} are still new. That takes {need} new cards a day; the preset allows {pace}.",
+            "Your {} exam is {when} and {} are still new. That takes {need} new questions a day; the preset allows {pace}.",
             d.name,
             cards(d.new_left)
         ),
-        link(href, "Open the deck"),
+        link(href, "Open the namespace"),
     ))
 }
 
@@ -433,7 +433,7 @@ fn pile_up(s: &Signals) -> Option<Advice> {
         ..note(
             Rule::PileUp,
             format!(
-                "{} piled up. Catch up over about {}, the ones you most likely still know first: a forgotten card is lost already, a remembered one is still at risk.",
+                "{} piled up. Catch up over about {}, the ones you most likely still know first: a forgotten question is lost already, a remembered one is still at risk.",
                 cards(s.overdue),
                 days(spread)
             ),
@@ -447,7 +447,7 @@ fn caught_up(s: &Signals) -> Option<Advice> {
         catch_up_toggle: Some(false),
         ..note(
             Rule::CaughtUp,
-            "You caught up. Turn catch-up mode off to get new cards again."
+            "You caught up. Turn catch-up mode off to get new questions again."
                 .into(),
             link("/settings", "Turn it off"),
         )
@@ -460,7 +460,7 @@ fn late(s: &Signals) -> Option<Advice> {
     (late && !s.quiet && s.minutes_due > 15).then(|| {
         note(
             Rule::Late,
-            "It's late. Sleep helps today's cards settle, and FSRS can wait a day. Do a short round now and the rest in the morning.".into(),
+            "It's late. Sleep helps today's questions settle, and FSRS can wait a day. Do a short round now and the rest in the morning.".into(),
             link("/settings#studying", "Set quiet hours"),
         )
     })
@@ -481,7 +481,7 @@ fn leeches(s: &Signals) -> Option<Advice> {
         )
     } else {
         format!(
-            "{} ask a lot at once or look like another card. A quick fix saves reviews later.",
+            "{} ask a lot at once or look like another question. A quick fix saves reviews later.",
             cards(all)
         )
     };
@@ -512,8 +512,8 @@ fn cause(s: &Signals, deck: Option<&DeckSignal>) -> (String, Option<Link>) {
     };
     if limit > 0 && new_7d / s.week_days() >= num::i64_f64(limit) * 0.8 {
         return (
-            "Many new cards came in this week. Fewer new cards for a while usually brings it back.".into(),
-            link(deck.map_or_else(|| "/presets".into(), |d| format!("/decks/{}", d.id)), "Change new cards"),
+            "Many new questions came in this week. Fewer new questions for a while usually brings it back.".into(),
+            link(deck.map_or_else(|| "/presets".into(), |d| format!("/decks/{}", d.id)), "Change new questions"),
         );
     }
     let fitted = match deck {
@@ -526,7 +526,7 @@ fn cause(s: &Signals, deck: Option<&DeckSignal>) -> (String, Option<Link>) {
             link("/settings#fsrs", "Optimize"),
         );
     }
-    ("Cards that ask less are easier to keep.".into(), None)
+    ("Questions that ask less are easier to keep.".into(), None)
 }
 
 /// One deck clearly under its target while the rest is fine.
@@ -570,7 +570,7 @@ fn below_target(s: &Signals) -> Option<Advice> {
     Some(note(
         Rule::BelowTarget,
         format!(
-            "You remembered {} of your cards; you aim for {}. {why}",
+            "You remembered {} of your questions; you aim for {}. {why}",
             pct(r),
             pct(s.target)
         ),
@@ -586,7 +586,7 @@ fn sliding(s: &Signals) -> Option<Advice> {
         return None;
     }
     let why = if s.new_per_day_7d() >= 1.0 && s.new_limit() > 0 {
-        " Many new cards came in lately; a few calmer days usually bring it back."
+        " Many new questions came in lately; a few calmer days usually bring it back."
     } else if s.days_studied_7 <= 3 && s.whole_week() {
         " You studied on fewer days; short daily rounds bring it back."
     } else {
@@ -613,7 +613,7 @@ fn too_sure(s: &Signals) -> Option<Advice> {
     Some(note(
         Rule::TooSure,
         format!(
-            "You forget 1 in {one_in} cards you feel sure about. Knowing an answer when you see it isn't recalling it, so say it out loud before you turn the card."
+            "You forget 1 in {one_in} questions you feel sure about. Knowing an answer when you see it isn't recalling it, so say it out loud before you show the answer."
         ),
         None,
     ))
@@ -634,11 +634,11 @@ fn wave_coming(s: &Signals) -> Option<Advice> {
     Some(note(
         Rule::WaveComing,
         format!(
-            "The next week brings about {} reviews a day, {} more than now. Pause new cards for a few days.",
+            "The next week brings about {} reviews a day, {} more than now. Pause new questions for a few days.",
             num::f64_i64(ahead.round()),
             num::f64_i64((ahead - usual).round())
         ),
-        link("/presets", "Change new cards"),
+        link("/presets", "Change new questions"),
     ))
 }
 
@@ -651,11 +651,11 @@ fn too_fast(s: &Signals) -> Option<Advice> {
     Some(note(
         Rule::TooFast,
         format!(
-            "You start about {} new cards a day. Each brings about ten reviews in its first month, so your reviews will grow toward {} a day.",
+            "You start about {} new questions a day. Each brings about ten reviews in its first month, so your reviews will grow toward {} a day.",
             num::f64_i64(new.round()),
             num::f64_i64((new * REVIEWS_PER_NEW_CARD).round())
         ),
-        link("/presets", "Change new cards"),
+        link("/presets", "Change new questions"),
     ))
 }
 
@@ -665,7 +665,7 @@ fn heavy_day(s: &Signals) -> Option<Advice> {
         note(
             Rule::HeavyDay,
             format!(
-                "Today is heavier than usual: {} against about {}. Do the reviews first; new cards can wait until tomorrow.",
+                "Today is heavier than usual: {} against about {}. Do the reviews first; new questions can wait until tomorrow.",
                 cards(s.due_today),
                 num::f64_i64(usual.round())
             ),
@@ -700,7 +700,7 @@ fn few_days(s: &Signals) -> Option<Advice> {
         note(
             Rule::FewDays,
             format!(
-                "You studied on {} of the last seven. A little every day works better than a lot on a few days, because the gaps are what make cards stick.",
+                "You studied on {} of the last seven. A little every day works better than a lot on a few days, because the gaps are what make questions stick.",
                 days(s.days_studied_7)
             ),
             None,
@@ -728,7 +728,7 @@ fn slow_answers(s: &Signals) -> Option<Advice> {
         note(
             Rule::SlowAnswers,
             format!(
-                "A card takes you about {} seconds. Cards that ask one clear thing, with a short answer, are quicker and stick better.",
+                "A question takes you about {} seconds. Questions that ask one clear thing, with a short answer, are quicker and stick better.",
                 num::f64_i64(secs.round())
             ),
             None,
@@ -757,7 +757,7 @@ fn above_target(s: &Signals) -> Option<Advice> {
         note(
             Rule::AboveTarget,
             format!(
-                "You remembered {}; you aim for {}. Optimizing lets FSRS space your cards further apart.",
+                "You remembered {}; you aim for {}. Optimizing lets FSRS space your questions further apart.",
                 pct(r),
                 pct(s.target)
             ),
@@ -810,7 +810,7 @@ fn tight_limit(s: &Signals) -> Option<Advice> {
     Some(note(
         Rule::TightLimit,
         format!(
-            "{} allows {} new cards but only {} reviews a day. Each new card brings about ten reviews, so the limit will hold cards back.",
+            "{} allows {} new questions but only {} reviews a day. Each new question brings about ten reviews, so the limit will hold questions back.",
             p.name, p.new_per_day, p.reviews_per_day
         ),
         link(format!("/presets/{}", p.id), "Change it"),
@@ -1523,7 +1523,7 @@ mod tests {
         s.decks[0].new_left = 300;
         let a = advise(&s);
         assert_eq!(a[0].rule, Rule::ExamClose);
-        assert!(a[0].text.contains("30 new cards a day"), "{}", a[0].text);
+        assert!(a[0].text.contains("30 new questions a day"), "{}", a[0].text);
         // Enough time at the preset's pace: nothing to say.
         s.decks[0].new_left = 100;
         assert_eq!(first(&s), None);
@@ -1541,7 +1541,7 @@ mod tests {
         assert_eq!(a[0].rule, Rule::ExamClose);
         assert!(
             a[0].text.contains("in 2 days")
-                && a[0].text.contains("Stop new cards")
+                && a[0].text.contains("Stop new questions")
         );
         s.decks[0].exam_in_days = Some(0);
         assert!(advise(&s)[0].text.contains("is today"));
@@ -1594,7 +1594,7 @@ mod tests {
         s.leeches = 1;
         let a = advise(&s);
         assert_eq!(a[0].rule, Rule::Leeches);
-        assert!(a[0].text.starts_with("1 card is"));
+        assert!(a[0].text.starts_with("1 question is"));
     }
 
     fn two_decks() -> Signals {
@@ -1618,7 +1618,7 @@ mod tests {
         assert_eq!(a[0].rule, Rule::DeckLags);
         assert!(
             a[0].text.starts_with(
-                "French: you remembered 80%, you aim for 90%. 4 cards"
+                "French: you remembered 80%, you aim for 90%. 4 questions"
             ),
             "{}",
             a[0].text
@@ -1659,10 +1659,10 @@ mod tests {
         // 35 new cards in 7 days against a limit of 20: not many.
         let a = advise(&s);
         assert_eq!(a[0].rule, Rule::BelowTarget);
-        assert!(a[0].text.contains("Cards that ask less"), "{}", a[0].text);
+        assert!(a[0].text.contains("Questions that ask less"), "{}", a[0].text);
         // Close to the limit every day: too many new cards.
         s.new_started_7d = 140;
-        assert!(advise(&s)[0].text.contains("Many new cards"));
+        assert!(advise(&s)[0].text.contains("Many new questions"));
         // Never fitted with plenty of reviews: optimize.
         s.new_started_7d = 0;
         s.ever_optimized = false;
@@ -1726,7 +1726,7 @@ mod tests {
         assert_eq!(first(&s), None);
         s.first_answer_ago = Some(2);
         assert_eq!(first(&s), Some(Rule::TooFast));
-        assert!(advise(&s)[0].text.contains("about 33 new cards a day"));
+        assert!(advise(&s)[0].text.contains("about 33 new questions a day"));
     }
 
     #[test]
@@ -1759,7 +1759,7 @@ mod tests {
         let a = advise(&s);
         assert_eq!(a[0].rule, Rule::BackAfterGap);
         assert!(a[0].text.starts_with(
-            "Welcome back. 100 cards waited for you, about 20 minutes."
+            "Welcome back. 100 questions waited for you, about 20 minutes."
         ));
     }
 
@@ -1807,7 +1807,7 @@ mod tests {
         assert_eq!(first(&s), Some(Rule::TightLimit));
         s.presets[0].reviews_per_day = 200;
         s.held_back = 60;
-        assert!(advise(&s)[0].text.contains("held back 60 cards"));
+        assert!(advise(&s)[0].text.contains("held back 60 questions"));
     }
 
     #[test]

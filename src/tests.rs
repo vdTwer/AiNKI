@@ -2980,7 +2980,7 @@ async fn the_coach_warns_before_an_exam() {
     assert_eq!(notes[0].rule, Rule::ExamClose);
     assert!(
         notes[0].text.starts_with(
-            "Your Spanish exam is in 12 days and 300 cards are still new."
+            "Your Spanish exam is in 12 days and 300 questions are still new."
         ),
         "{}",
         notes[0].text
