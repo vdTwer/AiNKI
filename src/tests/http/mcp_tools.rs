@@ -1056,3 +1056,39 @@ async fn an_agent_can_pause_and_resume_a_namespace() {
         .is_err()
     );
 }
+
+#[tokio::test]
+async fn empty_namespaces_are_not_listed() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    app.create_deck(&a, "Left empty", "", None).await.unwrap();
+    let t = token(&app, &a).await;
+    let t = t.as_str();
+    assert_eq!(ok(&app, t, "list_namespaces", json!({})).await, json!([]));
+    assert_eq!(
+        ok(&app, t, "get_overview", json!({})).await["namespaces"],
+        json!([])
+    );
+    // Writing into its path finds it again rather than making another.
+    ok(&app, t, "add_questions", json!({ "namespace": "left empty", "questions": [{ "front": "a", "back": "b" }] }))
+        .await;
+    let listed = ok(&app, t, "list_namespaces", json!({})).await;
+    assert_eq!(listed[0]["namespace"], "Left empty");
+}
+
+#[tokio::test]
+async fn no_path_is_the_top_level() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let t = token(&app, &a).await;
+    let t = t.as_str();
+    let made = ok(&app, t, "add_questions", json!({ "namespace": " :: ", "questions": [{ "front": "a", "back": "b" }] }))
+        .await;
+    assert_eq!(made["namespace"], "");
+    let again = ok(&app, t, "add_questions", json!({ "namespace": "", "questions": [{ "front": "c", "back": "d" }] }))
+        .await;
+    assert_eq!(again["added"], 1);
+    let listed =
+        ok(&app, t, "list_questions", json!({ "namespace": "" })).await;
+    assert_eq!(listed["total"], 2, "both went into the one top level");
+}
