@@ -33,21 +33,16 @@ async fn a_doc_is_made_written_and_saved() {
     let deck = app.create_deck(&a, "Biology", "", None).await.unwrap();
     let cookie = login_cookie(&app, "kolja").await;
 
-    let res = submit(
-        &app,
-        &cookie,
-        "/docs/new",
-        &format!("deck_id={}&title=Cells", deck.id),
-    )
-    .await;
+    let res =
+        submit(&app, &cookie, "/docs/new", "namespace=Biology&title=Cells")
+            .await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     let at = location(&res).to_string();
     let id: i64 = at.trim_start_matches("/docs/").parse().unwrap();
 
     // The editor saves as you write: 204, nothing else to send.
     let body = format!(
-        "title=Cells&deck_id={}&body={}",
-        deck.id,
+        "title=Cells&namespace=Biology&body={}",
         urlencode("# Cells\n\nMade of [[Proteins]]. #bio")
     );
     let res = autosave(&app, &cookie, id, &body).await;
@@ -76,13 +71,9 @@ async fn a_doc_is_made_written_and_saved() {
     assert_eq!(location(&res), format!("/docs/{}", made.id));
 
     // A title the deck already has: the editor gets the reason as text.
-    let res = autosave(
-        &app,
-        &cookie,
-        made.id,
-        &format!("title=cells&deck_id={}&body=", deck.id),
-    )
-    .await;
+    let res =
+        autosave(&app, &cookie, made.id, "title=cells&namespace=Biology&body=")
+            .await;
     assert_eq!(res.status(), StatusCode::CONFLICT);
     assert!(text(res).await.contains("already has a doc"));
 
@@ -92,7 +83,7 @@ async fn a_doc_is_made_written_and_saved() {
         &app,
         &cookie,
         &at,
-        &format!("title=Cells&deck_id={}&body=a%0D%0Ab", deck.id),
+        "title=Cells&namespace=Biology&body=a%0D%0Ab",
     )
     .await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
@@ -100,12 +91,11 @@ async fn a_doc_is_made_written_and_saved() {
     assert_eq!(app.doc(&a, id).await.unwrap().body, "a\nb");
 
     // Lists by tag and the deck page show it.
-    let tagged =
-        format!("title=Cells&deck_id={}&body=b&tags=Bio+%23cells", deck.id);
-    autosave(&app, &cookie, id, &tagged).await;
+    let tagged = "title=Cells&namespace=Biology&body=b&tags=Bio+%23cells";
+    autosave(&app, &cookie, id, tagged).await;
     assert_eq!(app.doc(&a, id).await.unwrap().tags, ["bio", "cells"]);
-    let bad = format!("title=Cells&deck_id={}&body=b&tags=a%23b", deck.id);
-    let res = autosave(&app, &cookie, id, &bad).await;
+    let bad = "title=Cells&namespace=Biology&body=b&tags=a%23b";
+    let res = autosave(&app, &cookie, id, bad).await;
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     assert!(text(res).await.contains("“a#b” isn't a tag"));
     // The old address of the list leads to Library.
@@ -138,7 +128,7 @@ async fn a_doc_is_made_written_and_saved() {
 async fn other_peoples_docs_stay_out_of_reach() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    user(&app, "mallory").await;
+    let m = user(&app, "mallory").await;
     let deck = app.create_deck(&a, "Biology", "", None).await.unwrap();
     let doc = app.create_doc(&a, deck.id, "Secret", "mine").await.unwrap();
     let theirs = login_cookie(&app, "mallory").await;
@@ -148,22 +138,23 @@ async fn other_peoples_docs_stay_out_of_reach() {
         &app,
         &theirs,
         doc.id,
-        &format!("title=Stolen&deck_id={}&body=x", deck.id),
+        "title=Stolen&namespace=Biology&body=x",
     )
     .await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
     let res =
         submit(&app, &theirs, &format!("/docs/{}/delete", doc.id), "").await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
-    // Nor can a doc be made in someone else's deck.
-    let res = submit(
-        &app,
-        &theirs,
-        "/docs/new",
-        &format!("deck_id={}&title=Mine", deck.id),
-    )
-    .await;
-    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    // Nor did any of it make a namespace for them.
+    assert!(app.decks(&m).await.unwrap().is_empty());
+    // The same path is a namespace of their own, apart from Kolja's.
+    let res =
+        submit(&app, &theirs, "/docs/new", "namespace=Biology&title=Mine")
+            .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let mine = app.decks(&m).await.unwrap();
+    assert_eq!(mine.len(), 1);
+    assert_ne!(mine[0].id, deck.id);
     assert_eq!(app.doc(&a, doc.id).await.unwrap().body, "mine");
     let list = text(send(&app, get("/docs", &theirs)).await).await;
     assert!(!list.contains("Secret"));
@@ -189,22 +180,24 @@ async fn the_editor_module_loads_under_the_policy() {
 async fn an_answerless_card_is_an_open_question_answered_in_library() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Biology", "", None).await.unwrap();
     let cookie = login_cookie(&app, "kolja").await;
-    let id = deck.id.to_string();
 
     // Add with no answer: an open question, not a card.
     let res = submit_multipart(
         &app,
         &cookie,
         "/cards/new",
-        &[("deck", &id), ("front", "What is a stoma?"), ("back", " ")],
+        &[
+            ("namespace", "Biology"),
+            ("front", "What is a stoma?"),
+            ("back", " "),
+        ],
     )
     .await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     assert_eq!(
         flash(&res),
-        "Open question added. It waits in Library until it has an answer."
+        "Open question added to the new namespace Biology. It waits in Library until it has an answer."
     );
     assert_eq!(app.list_cards(&a, &CardFilter::default()).await.unwrap().1, 0);
     // Asked from Library too.
@@ -212,7 +205,7 @@ async fn an_answerless_card_is_an_open_question_answered_in_library() {
         &app,
         &cookie,
         "/library/open",
-        &format!("deck_id={id}&front=Why+red%3F"),
+        "namespace=Biology&front=Why+red%3F",
     )
     .await;
     assert_eq!(location(&res), "/library/open");
@@ -224,12 +217,12 @@ async fn an_answerless_card_is_an_open_question_answered_in_library() {
     assert!(open.contains("put it in a doc"), "{open}");
     let all = text(send(&app, get("/library", &cookie)).await).await;
     assert!(all.contains("Without a doc"), "{all}");
-    // A doc and a namespace are made from the top of Library, and a doc
-    // from Add too.
+    // Questions and docs are made from the top of Library, and from Add.
     assert!(
-        all.contains(r#"<a href="/docs/new">New doc</a><a href="/decks/new">New namespace</a>"#),
+        all.contains(r#"<a href="/cards/new">New question</a><a href="/docs/new">New doc</a>"#),
         "{all}"
     );
+    assert!(!all.contains("/decks/new"), "{all}");
     let new_doc = text(send(&app, get("/docs/new", &cookie)).await).await;
     assert!(
         new_doc.contains(r#"<a href="/docs/new" aria-current="page">Doc</a>"#),

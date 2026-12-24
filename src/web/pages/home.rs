@@ -1,4 +1,4 @@
-//! The home page, with the decks and the coach's notes.
+//! The home page, with the namespaces and the coach's notes.
 
 #[allow(
     clippy::wildcard_imports,
@@ -109,7 +109,7 @@ pub(crate) async fn home(
                 p.facts { "Restore one to study it again." }
             } @else {
                 h1 { "Welcome, " (capitalize(&u.username)) "." }
-                p.facts { "Make a namespace and write your first questions, or bring your Anki decks." }
+                p.facts { a href="/cards/new" { "Write your first question" } " or " a href="/docs/new" { "a doc" } ", or bring your Anki decks from " a href="/import" { "Import" } "." }
             }
             (catch_up_note(u, h.overdue))
         }
@@ -246,7 +246,8 @@ fn home_decks(h: &Home) -> Markup {
         }
     }
     p.home-links {
-        a.go href="/decks/new" { "New namespace" }
+        a.go href="/cards/new" { "New question" }
+        a.quiet href="/docs/new" { "New doc" }
         a.quiet href="/import" { "Import" }
         @if archived > 0 {
             a.quiet href="/decks/archived" { "Archived (" (archived) ")" }

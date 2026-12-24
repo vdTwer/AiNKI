@@ -1,26 +1,25 @@
-// Decks and cards: making them through the forms, then the deck page and
-// a card's own page.
+// Namespaces and questions: making them through the forms, then a
+// namespace's page and a question's own page.
 import { test, expect, sql } from '../support/fixtures.ts';
-import { fillDeckName, flash } from '../support/ui.ts';
+import { flash } from '../support/ui.ts';
 
-test('a new namespace goes straight on to its first question', async ({ page, account }) => {
-  await page.goto('/decks/new');
-  const form = page.locator('form[action="/decks/new"]');
-  await fillDeckName(form, 'Languages::Spanish');
-  await form.getByRole('button', { name: 'Create namespace' }).click();
-  await expect(page).toHaveURL(/\/cards\/new\?deck=\d+/);
-  await expect(flash(page)).toHaveText('Namespace created. Add its first question.');
-
+test('a namespace comes into being with its first question', async ({ page, account }) => {
+  await page.goto('/cards/new');
+  await page.locator('input[name=namespace]').fill('Languages :: Spanish');
   await page.locator('#front').fill('el perro');
   await page.locator('#back').fill('the dog');
   await page.getByRole('button', { name: /add question/i }).click();
-  await expect(flash(page)).toHaveText('Question added.');
-  // Ready for the next one: same deck, empty sides.
+  await expect(flash(page)).toHaveText('Question added to the new namespace Languages › Spanish.');
+  // Ready for the next one: same namespace, empty sides.
   await expect(page.locator('#front')).toHaveValue('');
-  await expect(page.locator('select[name=deck] option:checked')).toHaveText('Languages › Spanish');
+  await expect(page.locator('input[name=namespace]')).toHaveValue('Languages::Spanish');
+  await page.locator('#front').fill('el gato');
+  await page.locator('#back').fill('the cat');
+  await page.getByRole('button', { name: /add question/i }).click();
+  await expect(flash(page)).toHaveText('Question added.');
   expect(
-    sql('SELECT d.name, c.front, c.back FROM cards c JOIN decks d ON d.id = c.deck_id WHERE c.user_id = ?', account.id),
-  ).toEqual([{ name: 'Languages::Spanish', front: 'el perro', back: 'the dog' }]);
+    sql('SELECT d.name, c.front FROM cards c JOIN decks d ON d.id = c.deck_id WHERE c.user_id = ? ORDER BY c.id', account.id),
+  ).toEqual([{ name: 'Languages::Spanish', front: 'el perro' }, { name: 'Languages::Spanish', front: 'el gato' }]);
 });
 
 test('deck page: find a card, edit it, delete it', async ({ page, seed }) => {

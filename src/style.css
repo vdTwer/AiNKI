@@ -287,8 +287,7 @@
     margin-top: 32px;
     & .deck-line { font-size: 14px; color: var(--muted); & label { margin: 0; font-weight: 400; } }
     & .deck-pick { display: flex; align-items: baseline; gap: .35em; }
-    & .deck-pick .select select { display: inline; width: auto; min-height: 0; margin: 0; padding: 0 1.1em 0 0; border: 0; border-bottom: 1px dotted var(--faint); border-radius: 0; color: var(--ink); background: transparent; font-size: 14px; }
-    & .new-deck { margin-top: .75rem; }
+    & .deck-pick input.namespace { width: 28ch; max-width: 100%; min-height: 0; margin: 0; padding: 0; border: 0; border-bottom: 1px dotted var(--faint); border-radius: 0; color: var(--ink); background: transparent; font-size: 14px; &:focus { outline: 0; border-bottom-color: var(--accent); } }
     & .sheet { margin-top: 24px; }
     & .face-label { margin: 0; font: 400 11px/1.5 var(--mono); letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
     & textarea { margin-top: 4px; min-height: 0; padding: 0; border: 0; border-radius: 0; resize: none; font-family: var(--serif); background: transparent; &:focus { outline: 0; } }
@@ -1176,7 +1175,7 @@
   form.ask {
     display: flex; gap: .6rem; align-items: center; margin-top: 1.75rem;
     & input { flex: 1; margin: 0; }
-    & .select { flex: none; max-width: 14rem; & select { margin: 0; } }
+    & .ask-in { flex: none; display: flex; width: 14rem; margin: 0; & input { width: 100%; } }
   }
   details.open-q {
     border-bottom: 1px solid var(--line);
@@ -1278,6 +1277,6 @@
     & > :is(label, section, details) { margin-top: 1.25rem; }
   }
   .doc-deck { display: flex; align-items: baseline; gap: .25rem; width: fit-content; font-size: .875rem; }
-  .doc-deck select { width: auto; padding: .1rem .2rem; border: 0; background: none; color: var(--muted); &:hover { color: var(--ink); } }
+  .doc-deck input.namespace { width: 28ch; min-height: 0; margin: 0; padding: 0; border: 0; border-bottom: 1px dotted var(--faint); border-radius: 0; background: none; color: var(--muted); font-size: inherit; &:hover, &:focus { color: var(--ink); outline: 0; } &:focus { border-bottom-color: var(--accent); } }
   .doc-linked h2.label { margin: 0 0 .5rem; }
 }

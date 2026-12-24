@@ -28,16 +28,15 @@ fn tabs(open: bool) -> Markup {
     }
 }
 
-/// The page title, with the two things a Library can grow by.
-fn head(new_doc: &str, can_add: bool) -> Markup {
+/// The page title, with what a Library grows by. Namespaces come along
+/// on their own, typed where a question or doc is written.
+fn head(new_doc: &str) -> Markup {
     html! {
         div.lib-head {
             h1 { "Library" }
-            @if can_add {
-                p.lib-new {
-                    a href=(new_doc) { "New doc" }
-                    a href="/decks/new" { "New namespace" }
-                }
+            p.lib-new {
+                a href="/cards/new" { "New question" }
+                a href=(new_doc) { "New doc" }
             }
         }
     }
@@ -120,7 +119,7 @@ pub(crate) async fn library_page(
         Some(&user.0),
         html! {
             (flash(msg.as_deref()))
-            (head(&new_href, !decks.is_empty()))
+            (head(&new_href))
             (tabs(false))
             @if !tags.is_empty() {
                 nav.doc-tags aria-label="Tags" {
@@ -132,9 +131,7 @@ pub(crate) async fn library_page(
             @if let Some(t) = &tag {
                 p.lede { "Docs tagged " span.tag-name { (t) } ". " a href="/library" { "Everything" } }
             }
-            @if decks.is_empty() {
-                p.muted { "Everything lives in a namespace. " a href="/decks/new" { "Make a namespace" } " first." }
-            } @else if shown.is_empty() {
+            @if shown.is_empty() {
                 p.muted { @if tag.is_some() { "No doc has this tag." } @else { "Nothing here yet. Add a question, or write a doc." } }
             }
             @for (deck, list, loose) in &shown {
@@ -278,28 +275,24 @@ pub(crate) async fn library_open_page(
             (!list.is_empty()).then_some((d, list))
         })
         .collect();
-    let into = last.or_else(|| decks.first().map(|d| d.id));
+    let into = decks
+        .iter()
+        .find(|d| Some(d.id) == last)
+        .or_else(|| decks.first())
+        .map_or("", |d| d.name.as_str());
     Ok(layout_in(
         Nav::Library,
         "Open questions",
         Some(&user.0),
         html! {
             (flash(msg.as_deref()))
-            (head("/docs/new", !decks.is_empty()))
+            (head("/docs/new"))
             (tabs(true))
-            @if decks.is_empty() {
-                p.muted { "Open questions live in namespaces. " a href="/decks/new" { "Make a namespace" } " first." }
-            } @else {
-                form.ask method="post" action="/library/open" {
-                    label.sr-only for="ask" { "Ask a question" }
-                    input #ask type="text" name="front" required autofocus placeholder="Ask something you want to be able to answer";
-                    span.select {
-                        select name="deck_id" aria-label="In" {
-                            @for d in &decks { option value=(d.id) selected[Some(d.id) == into] { (deck_plain(&d.name)) } }
-                        }
-                    }
-                    button.btn.primary type="submit" { "Ask" }
-                }
+            form.ask method="post" action="/library/open" {
+                label.sr-only for="ask" { "Ask a question" }
+                input #ask type="text" name="front" required autofocus placeholder="Ask something you want to be able to answer";
+                label.ask-in { span.sr-only { "In" } (namespace_field(&decks, into, None)) }
+                button.btn.primary type="submit" { "Ask" }
             }
             @if offers.is_empty() && !decks.is_empty() {
                 p.muted { "No open questions. Ask one above, or leave the answer empty when you add a question." }
@@ -326,7 +319,7 @@ pub(crate) async fn library_open_page(
 
 #[derive(Deserialize)]
 pub(crate) struct AskForm {
-    deck_id: i64,
+    namespace: String,
     front: String,
 }
 
@@ -336,7 +329,15 @@ pub(crate) async fn library_ask(
     Form(f): Form<AskForm>,
 ) -> WebResult {
     let access = user.access();
-    match app.add_open_question(&access, f.deck_id, &f.front).await {
+    let asked = async {
+        if f.front.trim().is_empty() {
+            return Err(AppError::bad("write the question"));
+        }
+        let (ns, _) = app.namespace(&access, &f.namespace).await?;
+        app.add_open_question(&access, ns.id, &f.front).await
+    }
+    .await;
+    match asked {
         Ok(_) => Ok(redirect_msg(
             "/library/open",
             "Asked. It waits here until it has an answer.",

@@ -1,4 +1,5 @@
-//! Decks: creating, editing, merging, pausing, archiving and exporting them.
+//! Namespaces (decks): editing, merging, pausing, archiving and exporting
+//! them. Nobody creates one on its own: see `App::namespace`.
 
 #[allow(
     clippy::wildcard_imports,
@@ -33,8 +34,8 @@ pub(crate) fn goal_words(template: Option<&str>) -> Option<&'static str> {
     })
 }
 
-/// A new deck picks a preset by what it is for. Presets made by hand are
-/// offered by name after the goals.
+/// A merged namespace picks a preset by what it is for. Presets made by
+/// hand are offered by name after the goals.
 pub(crate) fn goal_picker(
     presets: &[crate::service::Preset],
     selected: Option<i64>,
@@ -71,38 +72,30 @@ pub(crate) fn goal_picker(
     }
 }
 
-/// A deck's fields as sections: its name and description, then its
-/// schedule. The same sections create and edit; a new deck picks its
-/// preset by goal.
+/// A namespace's fields as sections: its path and description, then its
+/// schedule.
 pub(crate) fn deck_sheet(
-    deck: Option<&crate::service::Deck>,
+    deck: &crate::service::Deck,
     presets: &[crate::service::Preset],
     selected: Option<i64>,
 ) -> Markup {
-    let exam = deck
-        .and_then(|d| d.exam_date)
-        .map_or_else(String::new, |d| d.to_string());
+    let exam = deck.exam_date.map_or_else(String::new, |d| d.to_string());
     html! {
         section.set {
-            div.set-about { h2 { "Namespace" } p { "Its name, and what it is for if you like." } }
+            div.set-about { h2 { "Namespace" } p { "Its path, and what it is for if you like. A new path renames or moves it, with its questions and docs." } }
             div.set-rows {
-                label.set-field { "Name"
-                    input type="text" name="name" required autofocus[deck.is_none()] placeholder="e.g. Spanish verbs" value=[deck.map(|d| &d.name)];
+                label.set-field { "Path"
+                    input type="text" name="name" required spellcheck="false" placeholder="e.g. Languages::Spanish" value=(deck.name);
                 }
                 label.set-field { "Description " span.muted { "(optional)" }
-                    textarea.one-line name="description" rows="1" placeholder="What it's for" { @if let Some(d) = deck { (d.description) } }
+                    textarea.one-line name="description" rows="1" placeholder="What it's for" { (deck.description) }
                 }
             }
-        }
-        @if deck.is_none() {
-            (goal_picker(presets, selected))
         }
         section.set {
             div.set-about { h2 { "Schedule" } p { "With an exam date, reviews bunch up so you peak on the day." } }
             div.set-rows.set-pair {
-                @if deck.is_some() {
-                    label.set-field { "Preset" (preset_select(presets, selected)) }
-                }
+                label.set-field { "Preset" (preset_select(presets, selected)) }
                 label.set-field { "Exam date"
                     input type="date" name="exam_date" value=(exam);
                 }
@@ -111,51 +104,8 @@ pub(crate) fn deck_sheet(
     }
 }
 
-/// The new-deck page; `draft` and `error` when a sent form comes back.
-pub(crate) fn deck_new_view(
-    user: &User,
-    presets: &[crate::service::Preset],
-    draft: Option<&Deck>,
-    error: Option<&str>,
-) -> Markup {
-    let selected = draft
-        .map(|d| d.preset_id)
-        .filter(|id| *id > 0)
-        .or_else(|| {
-            presets
-                .iter()
-                .find(|p| p.template.as_deref() == Some("standard"))
-                .map(|p| p.id)
-        })
-        .or_else(|| presets.first().map(|p| p.id));
-    layout_in(
-        Nav::Add,
-        "New namespace",
-        Some(user),
-        html! {
-            (add_head("deck", "New namespace", html! {}))
-            (form_error(error))
-            form method="post" action="/decks/new" {
-                (deck_sheet(draft, presets, selected))
-                div.form-foot.set-foot {
-                    button.btn.primary type="submit" { "Create namespace" }
-                    span.muted.small.merge-link { "Or " a href="/decks/merge" { "merge namespaces you have" } " into a new one." }
-                }
-            }
-        },
-    )
-}
-
-pub(crate) async fn deck_new_page(
-    State(app): State<AppState>,
-    user: WebUser,
-) -> WebResult {
-    let presets = app.list_presets(&user.access()).await?;
-    Ok(deck_new_view(&user.0, &presets, None, None).into_response())
-}
-
 #[derive(Deserialize)]
-pub(crate) struct DeckCreateForm {
+pub(crate) struct DeckEditForm {
     pub(crate) name: String,
     #[serde(default)]
     pub(crate) description: String,
@@ -163,7 +113,7 @@ pub(crate) struct DeckCreateForm {
     pub(crate) exam_date: Option<String>,
 }
 
-impl DeckCreateForm {
+impl DeckEditForm {
     /// What was typed, to show the form again.
     pub(crate) fn draft(&self, id: i64, user_id: i64) -> Deck {
         Deck {
@@ -177,44 +127,6 @@ impl DeckCreateForm {
             }),
             created_at: 0,
             status: crate::service::DeckStatus::Active,
-        }
-    }
-}
-
-pub(crate) async fn deck_create(
-    State(app): State<AppState>,
-    user: WebUser,
-    Form(f): Form<DeckCreateForm>,
-) -> WebResult {
-    let access = user.access();
-    let result = async {
-        let deck = app
-            .create_deck(&access, &f.name, &f.description, f.preset_id)
-            .await?;
-        if let Some(exam) =
-            f.exam_date.as_deref().filter(|e| !e.trim().is_empty())
-        {
-            app.update_deck(&access, deck.id, None, None, None, Some(exam))
-                .await?;
-        }
-        Ok::<_, AppError>(deck)
-    }
-    .await;
-    match result {
-        // Straight on to filling it.
-        Ok(deck) => Ok(redirect_msg(
-            format!("/cards/new?deck={}", deck.id),
-            "Namespace created. Add its first question.",
-        )),
-        Err(e) => {
-            let msg = fixable(&e).ok_or(e)?;
-            let presets = app.list_presets(&access).await?;
-            Ok(form_again(deck_new_view(
-                &user.0,
-                &presets,
-                Some(&f.draft(0, user.0.id)),
-                Some(&msg),
-            )))
         }
     }
 }
@@ -245,14 +157,15 @@ pub(crate) fn deck_merge_view(
         })
         .or_else(|| presets.first().map(|p| p.id));
     layout_in(
-        Nav::Add,
+        Nav::Library,
         "Merge namespaces",
         Some(user),
         html! {
-            (add_head("merge", "Merge namespaces", html! {}))
+            (parent("/library", "Library"))
+            h1 { "Merge namespaces" }
             (form_error(error))
             @if decks.len() < 2 {
-                p.empty.muted { "Merging needs at least two namespaces. " a href="/decks/new" { "Create a namespace." } }
+                p.empty.muted { "Merging needs at least two namespaces." }
             } @else {
                 form method="post" action="/decks/merge" {
                     section.set {
@@ -629,7 +542,7 @@ pub(crate) async fn deck_edit_view(
             h1.page-title { "Edit namespace" }
             (form_error(error))
             form.deck-form method="post" action=(format!("/decks/{id}/edit")) {
-                (deck_sheet(Some(shown), &presets, Some(shown.preset_id)))
+                (deck_sheet(shown, &presets, Some(shown.preset_id)))
                 div.form-foot.set-foot { button.btn.primary type="submit" { "Save" } a href=(format!("/decks/{id}")) { "Cancel" } }
             }
             (deck_more(&deck, &shares))
@@ -715,7 +628,7 @@ pub(crate) async fn deck_update(
     State(app): State<AppState>,
     user: WebUser,
     Path(id): Path<i64>,
-    Form(f): Form<DeckCreateForm>,
+    Form(f): Form<DeckEditForm>,
 ) -> WebResult {
     let result = app
         .update_deck(

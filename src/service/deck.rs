@@ -413,6 +413,31 @@ impl App {
         self.deck(access, id).await
     }
 
+    /// The namespace at a path such as `Science::Biology`, made if it
+    /// doesn't exist yet: nobody creates a namespace on its own, it comes
+    /// into being where something is written into it. The `bool` says
+    /// whether it is new.
+    ///
+    /// # Errors
+    ///
+    /// - `BadRequest` if the path is empty or too long.
+    /// - `Forbidden` if a new one is needed and the token may not make decks.
+    /// - `Internal` if the database fails.
+    pub async fn namespace(
+        &self,
+        access: &Access,
+        path: &str,
+    ) -> Result<(Deck, bool)> {
+        let path = namespace_path(path);
+        if path.is_empty() {
+            return Err(AppError::bad("write a namespace"));
+        }
+        if let Some(d) = self.deck_by_name(access, &path).await? {
+            return Ok((d, false));
+        }
+        Ok((self.create_deck(access, &path, "", None).await?, true))
+    }
+
     /// `exam_date`: `Some("")` clears it.
     ///
     /// # Errors
@@ -566,4 +591,15 @@ impl App {
         tx.commit().await?;
         self.deck(access, id).await
     }
+}
+
+/// A namespace path as stored: its parts trimmed, empty parts dropped,
+/// joined by `::` (`Science :: Biology::` is `Science::Biology`).
+#[must_use]
+pub fn namespace_path(path: &str) -> String {
+    path.split("::")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("::")
 }

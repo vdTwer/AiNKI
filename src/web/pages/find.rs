@@ -21,7 +21,6 @@ pub(crate) const FIND_PLACES: &[(&str, &str, &str)] = &[
     ("Library", "/library", "docs notes knowledge links tags wiki"),
     ("Open questions", "/library/open", "ask unanswered library"),
     ("New doc", "/docs/new", "write note"),
-    ("New namespace", "/decks/new", "create namespace deck"),
     ("Import", "/import", "anki apkg csv upload"),
     ("Stats", "/stats", "statistics progress charts week retention"),
     (
