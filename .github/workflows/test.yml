@@ -3,7 +3,8 @@
 # pass"), so a pull request merges only once all of them pass; main itself is
 # not tested again, and deploy.yml ships a version tag on main as it is.
 #
-#   lint     rustfmt and clippy; any warning fails
+#   lint     rustfmt and clippy (any warning fails), tsc on the page
+#            scripts, and the built scripts match a fresh build
 #   rust     cargo test (unit, HTTP, MCP, Anki import, migration checks)
 #   perf     page speed budgets for a heavy user, in release mode, measured
 #            against a fixed SQLite scan so runner speed does not matter
@@ -40,6 +41,26 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Type check the page scripts
+        working-directory: web
+        run: |
+          bun install --frozen-lockfile
+          bun run check
+      # The server embeds src/static/*.js, which are committed so cargo and
+      # Docker need no Bun. They must be exactly what web/src builds into.
+      - name: Built page scripts are up to date
+        working-directory: web
+        run: |
+          bun run build
+          if [ -n "$(git status --porcelain -- ../src/static)" ]; then
+            git status --short -- ../src/static
+            git diff -- ../src/static
+            echo "src/static is out of date: run 'bun run build' in web/ and commit the result."
+            exit 1
+          fi
 
   rust:
     runs-on: ubuntu-latest
