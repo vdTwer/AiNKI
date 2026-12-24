@@ -51,7 +51,7 @@ pub(crate) fn goal_picker(
         section.set.goals {
             div.set-about {
                 h2 { "What is this deck for?" }
-                p { "Sets how much you keep and how many new cards come a day. You can change it later. " a href="/presets" { "About presets" } }
+                p { "Sets how much you keep and how many new questions come a day. You can change it later. " a href="/presets" { "About presets" } }
             }
             fieldset.set-rows {
                 legend.sr-only { "What is this deck for?" }
@@ -543,7 +543,7 @@ fn deck_cards(
         } @else if total == 0 {
             p.empty.muted {
                 @if !query.trim().is_empty() { "No questions match “" (query) "”. " } @else { "No questions match this filter. " }
-                a href=(format!("/decks/{id}")) { "Show all cards." }
+                a href=(format!("/decks/{id}")) { "Show all questions." }
             }
         }
         ul.list.cards hidden[cards.is_empty()] {

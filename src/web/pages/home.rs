@@ -164,7 +164,7 @@ fn home_done(h: &Home, o: &Outlook) -> Markup {
         @if s.reviews_today > 0 { div.go-row { (day_bar(s.reviews_today, 0)) } }
         dl.facts3 {
             div { dt data-tip="Today's questions you knew the first time they came up." { "Right today" } dd { (format::percent(s.right_today)) } }
-            div.recall { dt data-tip="What you'd remember of every learned card right now." { "Recall now" } dd { a href="/stats" { (format::percent(s.average_retrievability)) } } }
+            div.recall { dt data-tip="What you'd remember of every learned question right now." { "Recall now" } dd { a href="/stats" { (format::percent(s.average_retrievability)) } } }
             div { dt { "Streak" } dd { (count(s.streak_days, "day")) } }
         }
     }

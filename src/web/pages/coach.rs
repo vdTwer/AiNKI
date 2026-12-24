@@ -33,10 +33,10 @@ pub(crate) fn coach_box(card: &Card, flags: &[coach::Flag]) -> Markup {
                                 button.btn type="submit" formaction=(format!("/cards/{id}/learn-items")) { "Make it a cloze" }
                             }
                             @if f.kind != coach::Kind::Duplicate && splittable(card) {
-                                a.btn href=(format!("/cards/{id}/split")) { "Split into cards…" }
+                                a.btn href=(format!("/cards/{id}/split")) { "Split into questions…" }
                             }
                             @if let Some(other) = f.other_card {
-                                a.btn href=(format!("/cards/{other}")) { "Open the other card" }
+                                a.btn href=(format!("/cards/{other}")) { "Open the other question" }
                             }
                             @if f.kind == coach::Kind::Leech && !card.suspended {
                                 button.btn type="submit" formaction=(format!("/cards/{id}/suspend")) { "Suspend" }
@@ -181,7 +181,7 @@ pub(crate) fn split_view(
         "Split question",
         Some(user),
         html! {
-            (parent(&format!("/cards/{id}"), "Back to the card"))
+            (parent(&format!("/cards/{id}"), "Back to the question"))
             h1 { "Split into questions" }
             p.muted.lede { "One thing per question is easier to remember. Each new question starts fresh. Reword each so it asks for exactly its answer." }
             (form_error(error))
@@ -203,7 +203,7 @@ pub(crate) fn split_view(
                     div.set-about { h2 { "The original" } }
                     div.set-rows {
                         label.set-row { span { "Keep the original, suspended" } input.switch type="checkbox" role="switch" name="keep" value="1" checked[keep]; }
-                        p.set-links { a.go href=(format!("/cards/{id}/split?n={}", drafts.len() + 1)) { "One more card" } }
+                        p.set-links { a.go href=(format!("/cards/{id}/split?n={}", drafts.len() + 1)) { "One more question" } }
                     }
                 }
                 div.form-foot.set-foot { button.btn.primary type="submit" { "Make " (drafts.len()) " questions" } }

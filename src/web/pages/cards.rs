@@ -488,7 +488,7 @@ pub(crate) async fn card_view(
             @if let Some(url) = from.study_url() {
                 (parent(&url, "Back to studying"))
             } @else {
-                (parent(&format!("/cards/{id}"), "Back to the card"))
+                (parent(&format!("/cards/{id}"), "Back to the question"))
             }
             h1 { "Edit question" }
             (form_error(error))

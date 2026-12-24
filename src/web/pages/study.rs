@@ -85,7 +85,7 @@ pub(crate) fn study_foot(
                     @if let Some(d) = q_deck { input type="hidden" name="deck" value=(d); }
                     button.link type="submit" title="Undo the last answer" { span { "Undo" } }
                 }
-                @if let Some(id) = card_id { a href=(format!("/cards/{id}{}", CardFrom::study(q_deck).query())) title="Edit this card" { "Card" } }
+                @if let Some(id) = card_id { a href=(format!("/cards/{id}{}", CardFrom::study(q_deck).query())) title="Edit this question" { "Question" } }
                 // Desktop only: a break of your own. The card is covered and
                 // its clock stops (app.js).
                 @if card_id.is_some() {
@@ -108,7 +108,7 @@ pub(crate) fn study_foot(
                 }
             }
             @if let (true, Some(id)) = (leech, card_id) {
-                p.leech-note.small { "This card keeps slipping. " a href=(format!("/cards/{id}{}", CardFrom::study(q_deck).query())) { "Have a look after this answer" } }
+                p.leech-note.small { "This question keeps slipping. " a href=(format!("/cards/{id}{}", CardFrom::study(q_deck).query())) { "Have a look after this answer" } }
             }
         }
     }
