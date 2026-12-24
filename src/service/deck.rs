@@ -436,12 +436,13 @@ impl App {
 
     /// The namespace at a path such as `Science::Biology`, made if it
     /// doesn't exist yet: nobody creates a namespace on its own, it comes
-    /// into being where something is written into it. The `bool` says
-    /// whether it is new.
+    /// into being where something is written into it. An empty path is the
+    /// top level, a namespace with no name. The `bool` says whether it is
+    /// new.
     ///
     /// # Errors
     ///
-    /// - `BadRequest` if the path is empty or too long.
+    /// - `BadRequest` if the path is too long.
     /// - `Forbidden` if a new one is needed and the token may not make decks.
     /// - `Internal` if the database fails.
     pub async fn namespace(
@@ -450,13 +451,30 @@ impl App {
         path: &str,
     ) -> Result<(Deck, bool)> {
         let path = namespace_path(path);
-        if path.is_empty() {
-            return Err(AppError::bad("write a namespace"));
-        }
         if let Some(d) = self.deck_by_name(access, &path).await? {
             return Ok((d, false));
         }
-        Ok((self.create_deck(access, &path, "", None).await?, true))
+        if !path.is_empty() {
+            return Ok((
+                self.create_deck(access, &path, "", None).await?,
+                true,
+            ));
+        }
+        // The top level: a namespace with no name, made the first time
+        // something is written there.
+        access.require_write()?;
+        access.require_all_decks()?;
+        let preset = self.default_preset_id(access.user_id()).await?;
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO decks (user_id, name, description, preset_id, created_at)
+             VALUES (?, '', '', ?, ?) RETURNING id",
+        )
+        .bind(access.user_id())
+        .bind(preset)
+        .bind(now())
+        .fetch_one(&self.db)
+        .await?;
+        Ok((self.deck(access, id).await?, true))
     }
 
     /// `exam_date`: `Some("")` clears it.

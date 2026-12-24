@@ -29,9 +29,14 @@ async fn a_path_makes_its_namespace_once() {
     let (again, new) = app.namespace(&a, "science::biology").await.unwrap();
     assert!(!new);
     assert_eq!(again.id, made.id);
-    let err = app.namespace(&a, " :: ").await.unwrap_err();
-    assert!(matches!(err, AppError::BadRequest(_)), "{err:?}");
-    assert_eq!(app.decks(&a).await.unwrap().len(), 1);
+    // No path is the top level: a namespace with no name, made once.
+    let (top, new) = app.namespace(&a, " :: ").await.unwrap();
+    assert!(new);
+    assert_eq!(top.name, "");
+    let (again, new) = app.namespace(&a, "").await.unwrap();
+    assert!(!new);
+    assert_eq!(again.id, top.id);
+    assert_eq!(app.decks(&a).await.unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -69,7 +74,7 @@ async fn questions_docs_and_imports_go_where_their_path_says() {
     // The next question starts in it.
     let add = text(send(&app, get(location(&res), &cookie)).await).await;
     assert!(add.contains(r#"value="Languages::Spanish""#), "{add}");
-    // An empty path is refused, and makes nothing.
+    // No path is the top level, which needs no name.
     let res = submit_multipart(
         &app,
         &cookie,
@@ -77,13 +82,17 @@ async fn questions_docs_and_imports_go_where_their_path_says() {
         &[("namespace", " "), ("front", "el gato"), ("back", "the cat")],
     )
     .await;
-    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
-    assert!(text(res).await.contains("Write a namespace"));
-    assert_eq!(app.decks(&a).await.unwrap().len(), 1);
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(flash(&res), "Question added.");
+    let top = app.deck_by_name(&a, "").await.unwrap().unwrap();
+    let home = text(send(&app, get("/", &cookie)).await).await;
+    assert!(home.contains("No namespace"), "{home}");
+    app.delete_deck(&a, top.id).await.unwrap();
 
     // Editing the path moves the question; the emptied namespace drops out
     // of the lists.
     let (cards, _) = app.list_cards(&a, &CardFilter::default()).await.unwrap();
+    assert_eq!(cards.len(), 1);
     let id = cards[0].id;
     let res = submit_multipart(
         &app,
