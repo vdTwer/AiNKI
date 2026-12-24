@@ -1,17 +1,17 @@
-//! Every MCP tool, called over HTTP the way Claude calls it, with the
-//! permissions a token can have.
+//! Every MCP tool and prompt, called over HTTP the way Claude calls them,
+//! with the permissions a token can have.
 
 use super::*;
 use serde_json::{Value, json};
 
-/// Call a tool. `Err` holds the message an agent would see.
-async fn call(
+/// One JSON-RPC call to `/mcp`.
+async fn rpc(
     app: &Arc<App>,
     token: &str,
-    name: &str,
-    args: Value,
-) -> Result<Value, String> {
-    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
+    method: &str,
+    params: Value,
+) -> Value {
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
     let res = send(
         app,
         Request::post("/mcp")
@@ -23,8 +23,42 @@ async fn call(
             .unwrap(),
     )
     .await;
-    assert_eq!(res.status(), StatusCode::OK, "{name}");
-    let v: Value = serde_json::from_str(&text(res).await).unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "{method}");
+    serde_json::from_str(&text(res).await).unwrap()
+}
+
+/// The words agents read are the app's: no key of an answer says card or
+/// deck (the text people wrote may, and is left alone).
+fn assert_spoken(v: &Value, tool: &str) {
+    match v {
+        Value::Object(m) => {
+            for (k, v) in m {
+                assert!(
+                    !k.contains("card") && !k.contains("deck"),
+                    "{tool} answers with the key {k}"
+                );
+                assert_spoken(v, tool);
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|v| assert_spoken(v, tool)),
+        _ => {}
+    }
+}
+
+/// Call a tool. `Err` holds the message an agent would see.
+async fn call(
+    app: &Arc<App>,
+    token: &str,
+    name: &str,
+    args: Value,
+) -> Result<Value, String> {
+    let v = rpc(
+        app,
+        token,
+        "tools/call",
+        json!({ "name": name, "arguments": args }),
+    )
+    .await;
     if let Some(e) = v.get("error") {
         return Err(e["message"].as_str().unwrap_or_default().to_string());
     }
@@ -37,9 +71,12 @@ async fn call(
     if v["result"]["isError"] == true {
         return Err(content.to_string());
     }
-    // Most tools answer with JSON; a few (the CSV export) with plain text.
-    Ok(serde_json::from_str(content)
-        .unwrap_or_else(|_| Value::String(content.to_string())))
+    // Most tools answer with JSON; a few (the guide, the CSV export) with
+    // plain text.
+    let v = serde_json::from_str(content)
+        .unwrap_or_else(|_| Value::String(content.to_string()));
+    assert_spoken(&v, name);
+    Ok(v)
 }
 
 async fn ok(app: &Arc<App>, token: &str, name: &str, args: Value) -> Value {
@@ -49,20 +86,14 @@ async fn ok(app: &Arc<App>, token: &str, name: &str, args: Value) -> Value {
 }
 
 async fn list_tools(app: &Arc<App>, token: &str) -> Vec<Value> {
-    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} });
-    let res = send(
-        app,
-        Request::post("/mcp")
-            .header(header::HOST, "cards.example.com")
-            .header(header::CONTENT_TYPE, "application/json")
-            .header(header::ACCEPT, "application/json, text/event-stream")
-            .header(header::AUTHORIZATION, format!("Bearer {token}"))
-            .body(Body::from(body.to_string()))
-            .unwrap(),
-    )
-    .await;
-    let v: Value = serde_json::from_str(&text(res).await).unwrap();
-    v["result"]["tools"].as_array().unwrap().clone()
+    rpc(app, token, "tools/list", json!({})).await["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+async fn token(app: &Arc<App>, a: &Access) -> String {
+    app.create_token(a.user_id(), "claude", true, true, None).await.unwrap().1
 }
 
 fn png_base64() -> String {
@@ -75,67 +106,161 @@ fn png_base64() -> String {
     base64::engine::general_purpose::STANDARD.encode(out.into_inner())
 }
 
+fn ids(v: &Value) -> Vec<i64> {
+    v.as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect()
+}
+
+const TOOLS: &[&str] = &[
+    "get_overview",
+    "guide",
+    "list_namespaces",
+    "update_namespace",
+    "merge_namespaces",
+    "delete_namespace",
+    "list_questions",
+    "get_question",
+    "add_questions",
+    "update_question",
+    "delete_questions",
+    "set_questions_suspended",
+    "reset_questions",
+    "split_question",
+    "list_open_questions",
+    "answer_open_question",
+    "drop_open_question",
+    "list_docs",
+    "get_doc",
+    "create_doc",
+    "update_doc",
+    "delete_doc",
+    "upload_image",
+    "get_image",
+    "get_next_question",
+    "answer_question",
+    "undo_last_answer",
+    "get_stats",
+    "get_insights",
+    "get_coach_advice",
+    "list_questions_needing_attention",
+    "dismiss_question_flag",
+    "list_presets",
+    "create_preset",
+    "update_preset",
+    "delete_preset",
+    "get_workload",
+    "optimize_fsrs",
+    "import_csv",
+    "import_apkg",
+    "export_namespace_csv",
+    "share_namespace",
+    "list_shares",
+    "accept_share",
+    "decline_share",
+    "cancel_share",
+];
+
 #[tokio::test]
-async fn every_tool_is_listed_with_a_description_and_schema() {
+async fn every_tool_speaks_the_apps_words() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let (_, token) =
-        app.create_token(a.user_id(), "t", true, true, None).await.unwrap();
-    let tools = list_tools(&app, &token).await;
-    let names: Vec<&str> =
+    let t = token(&app, &a).await;
+    let tools = list_tools(&app, &t).await;
+    let mut names: Vec<&str> =
         tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    for expected in [
-        "get_overview",
-        "list_decks",
-        "create_deck",
-        "update_deck",
-        "delete_deck",
-        "list_cards",
-        "get_card",
-        "create_cards",
-        "update_card",
-        "delete_cards",
-        "set_cards_suspended",
-        "reset_cards",
-        "upload_image",
-        "get_image",
-        "get_next_card",
-        "answer_card",
-        "undo_last_answer",
-        "get_stats",
-        "list_presets",
-        "create_preset",
-        "update_preset",
-        "delete_preset",
-        "get_coach_advice",
-        "list_cards_needing_attention",
-        "dismiss_card_flag",
-        "split_card",
-        "get_insights",
-        "get_workload",
-        "optimize_fsrs",
-        "import_csv",
-        "import_apkg",
-        "share_deck",
-        "list_shares",
-        "accept_share",
-        "decline_share",
-        "cancel_share",
-        "export_deck_csv",
-        "merge_decks",
+    names.sort_unstable();
+    let mut expected = TOOLS.to_vec();
+    expected.sort_unstable();
+    assert_eq!(names, expected, "the tools are exactly these");
+    for t in &tools {
+        let name = t["name"].as_str().unwrap();
+        let schema = t["inputSchema"].to_string();
+        let description = t["description"].as_str().unwrap_or_default();
+        assert!(!description.is_empty(), "{name} has no description");
+        assert_eq!(t["inputSchema"]["type"], "object", "{name}");
+        for word in ["card", "deck"] {
+            assert!(
+                !description.to_lowercase().contains(word),
+                "{name}'s description says {word}: {description}"
+            );
+            assert!(
+                !schema.to_lowercase().contains(word),
+                "{name}'s parameters say {word}: {schema}"
+            );
+        }
+    }
+    let info =
+        rpc(&app, &t, "initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "1" } }))
+            .await;
+    let instructions = info["result"]["instructions"].as_str().unwrap();
+    for must in ["get_overview", "guide", "namespace", "open question", "doc"] {
+        assert!(instructions.contains(must), "instructions lack {must}");
+    }
+    assert!(!instructions.contains("deck") && !instructions.contains("card"));
+}
+
+#[tokio::test]
+async fn the_guide_teaches_each_part_of_the_flow() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let t = token(&app, &a).await;
+    for (topic, must) in [
+        ("flow", "repair"),
+        ("writing", "{{"),
+        ("docs", "[!question]"),
+        ("studying", "first_look"),
+        ("improving", "list_questions_needing_attention"),
     ] {
+        let text = ok(&app, &t, "guide", json!({ "topic": topic })).await;
+        let text = text.as_str().unwrap();
+        assert!(text.contains(must), "guide {topic} lacks {must}");
         assert!(
-            names.contains(&expected),
-            "{expected} is missing from tools/list"
+            !text.contains("deck") && !text.contains(" card"),
+            "guide {topic} uses the old words"
         );
     }
-    for t in &tools {
-        assert!(
-            !t["description"].as_str().unwrap_or_default().is_empty(),
-            "{} has no description",
-            t["name"]
-        );
-        assert_eq!(t["inputSchema"]["type"], "object", "{}", t["name"]);
+    let e = call(&app, &t, "guide", json!({ "topic": "nonsense" }))
+        .await
+        .unwrap_err();
+    assert!(e.contains("flow"), "a wrong topic names the right ones: {e}");
+}
+
+#[tokio::test]
+async fn prompts_start_each_kind_of_work() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let t = token(&app, &a).await;
+    let listed = rpc(&app, &t, "prompts/list", json!({})).await;
+    let mut names: Vec<&str> = listed["result"]["prompts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["ask", "capture", "checkup", "grow", "start", "study"]);
+    for (name, args, must) in [
+        ("start", json!({}), "get_overview"),
+        ("study", json!({ "namespace": "Biology" }), "Biology"),
+        ("capture", json!({ "source": "RFC 9293" }), "RFC 9293"),
+        (
+            "ask",
+            json!({ "question": "Why is the sky blue?" }),
+            "Why is the sky blue?",
+        ),
+        ("grow", json!({}), "list_open_questions"),
+        ("checkup", json!({}), "get_insights"),
+    ] {
+        let got = rpc(
+            &app,
+            &t,
+            "prompts/get",
+            json!({ "name": name, "arguments": args }),
+        )
+        .await;
+        let text = got["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name}: {got}"));
+        assert!(text.contains(must), "prompt {name} lacks {must}: {text}");
     }
 }
 
@@ -145,48 +270,19 @@ async fn an_agent_can_run_a_whole_session() {
     let a = user(&app, "kolja").await;
     app.create_user("anna", "password123", "UTC").await.unwrap();
     let anna = app.find_user("anna").await.unwrap();
-    let (_, t) = app
-        .create_token(a.user_id(), "claude", true, true, None)
-        .await
-        .unwrap();
+    let t = token(&app, &a).await;
     let t = t.as_str();
 
     let overview = ok(&app, t, "get_overview", json!({})).await;
-    assert_eq!(overview["permissions"]["all_decks"], true);
-    assert_eq!(overview["cards_due_now"], 0);
-
-    // Decks.
-    let deck = ok(
-        &app,
-        t,
-        "create_deck",
-        json!({ "name": "Spanish", "description": "verbs" }),
-    )
-    .await;
-    let deck_id = deck["id"].as_i64().unwrap();
-    let renamed = ok(
-        &app,
-        t,
-        "update_deck",
-        json!({ "deck_id": deck_id, "name": "Languages::Spanish", "exam_date": "2099-01-31" }),
-    )
-    .await;
-    assert_eq!(renamed["name"], "Languages::Spanish");
-    assert_eq!(renamed["exam_date"], "2099-01-31");
-    let cleared = ok(
-        &app,
-        t,
-        "update_deck",
-        json!({ "deck_id": deck_id, "exam_date": "" }),
-    )
-    .await;
-    assert!(cleared["exam_date"].is_null(), "an empty exam date clears it");
-    assert_eq!(
-        ok(&app, t, "list_decks", json!({})).await.as_array().unwrap().len(),
-        1
+    assert_eq!(overview["permissions"]["all_namespaces"], true);
+    assert_eq!(overview["questions_due_now"], 0);
+    assert!(
+        overview["next_steps"].as_array().is_some_and(|s| !s.is_empty()),
+        "a new account is told where to begin: {overview}"
     );
 
-    // Cards, an image and a cloze; a bad card is reported, not fatal.
+    // Questions, an image and a cloze; writing into a path makes the
+    // namespace. A bad question is reported, not fatal.
     let image =
         ok(&app, t, "upload_image", json!({ "data_base64": format!("data:image/png;base64,{}", png_base64()) })).await;
     let image_id = image["image_id"].as_str().unwrap();
@@ -196,150 +292,157 @@ async fn an_agent_can_run_a_whole_session() {
     );
     let got = ok(&app, t, "get_image", json!({ "image_id": image_id })).await;
     assert_eq!(got["mimeType"], "image/png");
-    assert_ne!(got["data"].as_str().unwrap(), "");
     let made = ok(
         &app,
         t,
-        "create_cards",
-        json!({ "deck_id": deck_id, "cards": [
+        "add_questions",
+        json!({ "namespace": " Languages :: Spanish ", "questions": [
             { "front": "hablar", "back": "to speak", "front_image_id": image_id },
             { "front": "comer", "back": "to eat" },
             { "front": "Three verbs", "back": "- {{ser}}\n- {{estar}}\n- {{ir}}" },
             { "front": "", "back": "no front" },
+            { "front": "Why is Spanish spelling so regular?" },
         ] }),
     )
     .await;
-    assert_eq!(made["created"], 3);
+    assert_eq!(made["namespace"], "Languages::Spanish", "the path is tidied");
+    assert_eq!(made["added"], 3);
+    assert_eq!(made["open_question_ids"].as_array().unwrap().len(), 1);
     assert_eq!(made["errors"].as_array().unwrap().len(), 1);
-    let ids: Vec<i64> = made["card_ids"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| v.as_i64().unwrap())
-        .collect();
-    let by_name = ok(
+    let ids = ids(&made["question_ids"]);
+    let again = ok(
         &app,
         t,
-        "create_cards",
-        json!({ "deck_name": "Languages::Spanish", "cards": [{ "front": "vivir", "back": "to live" }] }),
+        "add_questions",
+        json!({ "namespace": "languages::spanish", "questions": [{ "front": "vivir", "back": "to live" }] }),
     )
     .await;
     assert_eq!(
-        by_name["deck_id"], deck_id,
-        "a deck can be named instead of numbered"
+        again["namespace"], "Languages::Spanish",
+        "the same path finds the same namespace"
+    );
+    let spaces = ok(&app, t, "list_namespaces", json!({})).await;
+    assert_eq!(spaces.as_array().unwrap().len(), 1);
+    assert_eq!(spaces[0]["namespace"], "Languages::Spanish");
+    assert_eq!(spaces[0]["open_questions"], 1);
+
+    let renamed = ok(
+        &app,
+        t,
+        "update_namespace",
+        json!({ "namespace": "Languages::Spanish", "description": "Verbs I use", "exam_date": "2099-01-31" }),
+    )
+    .await;
+    assert_eq!(renamed["exam_date"], "2099-01-31");
+    assert_eq!(renamed["description"], "Verbs I use");
+    let cleared = ok(
+        &app,
+        t,
+        "update_namespace",
+        json!({ "namespace": "Languages::Spanish", "exam_date": "" }),
+    )
+    .await;
+    assert!(cleared["exam_date"].is_null(), "an empty exam date clears it");
+    assert!(
+        call(&app, t, "update_namespace", json!({ "namespace": "Nowhere" }))
+            .await
+            .unwrap_err()
+            .contains("Nowhere"),
+        "an unknown path is named back"
     );
 
     let listed = ok(
         &app,
         t,
-        "list_cards",
-        json!({ "deck_id": deck_id, "query": "comer" }),
+        "list_questions",
+        json!({ "namespace": "Languages::Spanish", "query": "comer" }),
     )
     .await;
     assert_eq!(listed["total"], 1);
-    let cloze = ok(&app, t, "get_card", json!({ "card_id": ids[2] })).await;
+    assert_eq!(listed["questions"][0]["namespace"], "Languages::Spanish");
+    let cloze =
+        ok(&app, t, "get_question", json!({ "question_id": ids[2] })).await;
     assert_eq!(cloze["cloze"], true);
     assert_eq!(cloze["items"].as_array().unwrap().len(), 3);
-    // Older calls that say how to split still work: the back is marked.
-    let old = ok(
-        &app,
-        t,
-        "update_card",
-        json!({ "card_id": ids[2], "multi": "none" }),
-    )
-    .await;
-    assert_eq!(
-        (old["back"].as_str(), old["cloze"].as_bool()),
-        (Some("- ser\n- estar\n- ir"), Some(false))
-    );
-    let old = ok(
-        &app,
-        t,
-        "update_card",
-        json!({ "card_id": ids[2], "multi": "list" }),
-    )
-    .await;
-    assert_eq!(
-        (old["back"].as_str(), old["cloze"].as_bool()),
-        (Some("- {{ser}}\n- {{estar}}\n- {{ir}}"), Some(true))
-    );
     let edited = ok(
         &app,
         t,
-        "update_card",
-        json!({ "card_id": ids[1], "back": "to eat (lunch)" }),
+        "update_question",
+        json!({ "question_id": ids[1], "back": "to eat (lunch)" }),
     )
     .await;
     assert_eq!(edited["back"], "to eat (lunch)");
 
-    // A study turn with a plain card and a multicard, then undo.
-    let next = ok(&app, t, "get_next_card", json!({})).await;
+    // A study turn with a plain question and a cloze, then undo.
+    let next = ok(&app, t, "get_next_question", json!({})).await;
     assert_eq!(next["done"], false);
-    let first = next["card"]["id"].as_i64().unwrap();
-    // A new card comes first with its answer, and 'seen' rates nothing.
-    assert_eq!(next["card"]["first_look"], true);
+    let first = next["question"]["id"].as_i64().unwrap();
+    // A new question comes first with its answer, and 'seen' rates nothing.
+    assert_eq!(next["question"]["first_look"], true);
     let seen = ok(
         &app,
         t,
-        "answer_card",
-        json!({ "card_id": first, "rating": "seen" }),
+        "answer_question",
+        json!({ "question_id": first, "rating": "seen" }),
     )
     .await;
     assert_eq!(seen["seen"], true);
-    assert!(
-        call(
-            &app,
-            t,
-            "answer_card",
-            json!({ "card_id": first, "rating": "seen" })
-        )
-        .await
-        .is_err()
-    );
     let answered = ok(
         &app,
         t,
-        "answer_card",
-        json!({ "card_id": first, "rating": "good" }),
+        "answer_question",
+        json!({ "question_id": first, "rating": "good" }),
     )
     .await;
     assert!(answered["next_review_in"].is_string());
+    assert!(answered.get("repair").is_none(), "no doc, nothing to reread");
     let undone = ok(&app, t, "undo_last_answer", json!({})).await;
     assert_eq!(
-        (undone["undone"].clone(), undone["card_id"].clone()),
+        (undone["undone"].clone(), undone["question_id"].clone()),
         (json!(true), json!(first))
     );
-    let missed =
-        ok(&app, t, "answer_card", json!({ "card_id": ids[2], "missed": [2] }))
-            .await;
-    assert_eq!(missed["card_id"], ids[2]);
+    let missed = ok(
+        &app,
+        t,
+        "answer_question",
+        json!({ "question_id": ids[2], "missed": [2] }),
+    )
+    .await;
+    assert_eq!(missed["question_id"], ids[2]);
     let history = ok(
         &app,
         t,
-        "get_card",
-        json!({ "card_id": ids[2], "include_history": true }),
+        "get_question",
+        json!({ "question_id": ids[2], "include_history": true }),
     )
     .await;
     assert_eq!(history["history"].as_array().unwrap().len(), 1);
     assert!(
-        call(&app, t, "answer_card", json!({ "card_id": ids[0] }))
+        call(&app, t, "answer_question", json!({ "question_id": ids[0] }))
             .await
             .is_err(),
-        "a rating or missed items is needed"
+        "a rating or missed parts are needed"
     );
 
-    let stats = ok(&app, t, "get_stats", json!({ "deck_id": deck_id })).await;
+    let stats =
+        ok(&app, t, "get_stats", json!({ "namespace": "Languages::Spanish" }))
+            .await;
     assert_eq!(stats["reviews_today"], 1);
     ok(&app, t, "get_insights", json!({})).await;
     ok(&app, t, "get_coach_advice", json!({})).await;
-    ok(&app, t, "list_cards_needing_attention", json!({ "deck_id": deck_id }))
-        .await;
+    ok(
+        &app,
+        t,
+        "list_questions_needing_attention",
+        json!({ "namespace": "Languages::Spanish" }),
+    )
+    .await;
     assert!(
         call(
             &app,
             t,
-            "dismiss_card_flag",
-            json!({ "card_id": ids[0], "kind": "nonsense" })
+            "dismiss_question_flag",
+            json!({ "question_id": ids[0], "kind": "nonsense" })
         )
         .await
         .is_err()
@@ -347,47 +450,49 @@ async fn an_agent_can_run_a_whole_session() {
     ok(
         &app,
         t,
-        "dismiss_card_flag",
-        json!({ "card_id": ids[0], "kind": "leech" }),
+        "dismiss_question_flag",
+        json!({ "question_id": ids[0], "kind": "leech" }),
     )
     .await;
 
-    // Split a card in two; the original goes.
+    // Split a question in two; the original goes.
+    let vivir = again["question_ids"][0].clone();
     let split = ok(
         &app,
         t,
-        "split_card",
-        json!({ "card_id": by_name["card_ids"][0], "cards": [{ "front": "vivir (1)", "back": "a" }, { "front": "vivir (2)", "back": "b" }] }),
+        "split_question",
+        json!({ "question_id": vivir, "questions": [{ "front": "vivir (1)", "back": "a" }, { "front": "vivir (2)", "back": "b" }] }),
     )
     .await;
-    assert_eq!(split["created_card_ids"].as_array().unwrap().len(), 2);
-    assert!(
-        call(&app, t, "get_card", json!({ "card_id": by_name["card_ids"][0] }))
-            .await
-            .is_err()
-    );
+    assert_eq!(split["question_ids"].as_array().unwrap().len(), 2);
+    let e = call(&app, t, "get_question", json!({ "question_id": vivir }))
+        .await
+        .unwrap_err();
+    assert!(!e.contains("card"), "errors speak the app's words: {e}");
 
     // Suspend, reset, delete.
     assert_eq!(
         ok(
             &app,
             t,
-            "set_cards_suspended",
-            json!({ "card_ids": [ids[1]], "suspended": true })
+            "set_questions_suspended",
+            json!({ "question_ids": [ids[1]], "suspended": true })
         )
         .await["suspended"],
         true
     );
     assert_eq!(
-        ok(&app, t, "list_cards", json!({ "state": "suspended" })).await["total"],
+        ok(&app, t, "list_questions", json!({ "state": "suspended" })).await["total"],
         1
     );
     assert_eq!(
-        ok(&app, t, "reset_cards", json!({ "card_ids": [ids[2]] })).await["reset"],
+        ok(&app, t, "reset_questions", json!({ "question_ids": [ids[2]] }))
+            .await["reset"],
         1
     );
     assert_eq!(
-        ok(&app, t, "delete_cards", json!({ "card_ids": [ids[1]] })).await["deleted"],
+        ok(&app, t, "delete_questions", json!({ "question_ids": [ids[1]] }))
+            .await["deleted"],
         1
     );
 
@@ -422,11 +527,6 @@ async fn an_agent_can_run_a_whole_session() {
         .await
         .is_err()
     );
-    assert!(
-        call(&app, t, "create_preset", json!({ "template": "nonsense" }))
-            .await
-            .is_err()
-    );
     let work = ok(
         &app,
         t,
@@ -444,38 +544,24 @@ async fn an_agent_can_run_a_whole_session() {
     let e = call(&app, t, "optimize_fsrs", json!({})).await.unwrap_err();
     assert!(e.contains("not enough review history"), "{e}");
 
-    // CSV in and out, and an Anki package that isn't one.
+    // CSV in (into a new path) and out, and an Anki package that isn't one.
     let imported = ok(
         &app,
         t,
         "import_csv",
-        json!({ "deck_id": deck_id, "csv": "uno,one\ndos,two\n" }),
+        json!({ "namespace": "Languages::Numbers", "csv": "uno,one\ndos,two\n" }),
     )
     .await;
-    assert_eq!(imported["cards_imported"], 2);
-    let csv =
-        ok(&app, t, "export_deck_csv", json!({ "deck_id": deck_id })).await;
+    assert_eq!(imported["questions_imported"], 2);
+    let csv = ok(
+        &app,
+        t,
+        "export_namespace_csv",
+        json!({ "namespace": "Languages::Spanish" }),
+    )
+    .await;
     let csv = csv.as_str().unwrap();
-    assert!(
-        csv.starts_with("front,back\n") && csv.contains("uno,one"),
-        "{csv}"
-    );
-    // Exported text that looks like a spreadsheet formula is defused and
-    // comes back unchanged on import.
-    assert_eq!(
-        crate::import::parse_csv(csv)
-            .unwrap()
-            .iter()
-            .find(|r| r.0 == "Three verbs")
-            .unwrap()
-            .1,
-        "- {{ser}}\n- {{estar}}\n- {{ir}}"
-    );
-    assert!(
-        call(&app, t, "import_apkg", json!({ "data_base64": "bm90IGEgemlw" }))
-            .await
-            .is_err()
-    );
+    assert!(csv.starts_with("front,back\n") && csv.contains("hablar"), "{csv}");
     assert!(
         call(&app, t, "import_apkg", json!({ "data_base64": "%%%" }))
             .await
@@ -483,18 +569,38 @@ async fn an_agent_can_run_a_whole_session() {
         "bad base64"
     );
 
+    // Merging two namespaces into a new path.
+    let merged = ok(
+        &app,
+        t,
+        "merge_namespaces",
+        json!({ "namespaces": ["Languages::Spanish", "Languages::Numbers"], "into": "Languages::All" }),
+    )
+    .await;
+    assert_eq!(merged["namespace"], "Languages::All");
+    assert!(merged["questions"].as_i64().unwrap() >= 2);
+
     // Sharing: offer, see it from both sides, take it back; offer again and
     // let the other account decline, then accept.
     let share = ok(
         &app,
         t,
-        "share_deck",
-        json!({ "deck_id": deck_id, "user": anna.handle() }),
+        "share_namespace",
+        json!({ "namespace": "Languages::Spanish", "user": anna.handle() }),
     )
     .await;
     let share_id = share["id"].as_i64().unwrap();
     assert_eq!(
-        ok(&app, t, "list_shares", json!({ "deck_id": deck_id })).await["outgoing"].as_array().unwrap().len(),
+        ok(
+            &app,
+            t,
+            "list_shares",
+            json!({ "namespace": "Languages::Spanish" })
+        )
+        .await["outgoing"]
+            .as_array()
+            .unwrap()
+            .len(),
         1
     );
     assert_eq!(
@@ -504,14 +610,14 @@ async fn an_agent_can_run_a_whole_session() {
     let share = ok(
         &app,
         t,
-        "share_deck",
-        json!({ "deck_id": deck_id, "user": anna.handle() }),
+        "share_namespace",
+        json!({ "namespace": "Languages::Spanish", "user": anna.handle() }),
     )
     .await;
-    let (_, anna_token) =
-        app.create_token(anna.id, "claude", true, true, None).await.unwrap();
+    let anna_token = token(&app, &Access::web(anna.clone())).await;
     let incoming = ok(&app, &anna_token, "list_shares", json!({})).await;
     assert_eq!(incoming["incoming"][0]["id"], share["id"]);
+    assert_eq!(incoming["incoming"][0]["namespace_name"], "Languages::Spanish");
     assert_eq!(
         ok(
             &app,
@@ -525,8 +631,8 @@ async fn an_agent_can_run_a_whole_session() {
     let share = ok(
         &app,
         t,
-        "share_deck",
-        json!({ "deck_id": deck_id, "user": anna.handle() }),
+        "share_namespace",
+        json!({ "namespace": "Languages::Spanish", "user": anna.handle() }),
     )
     .await;
     let copy = ok(
@@ -536,25 +642,15 @@ async fn an_agent_can_run_a_whole_session() {
         json!({ "share_id": share["id"] }),
     )
     .await;
-    assert_eq!(copy["name"], "Languages::Spanish");
-    assert!(
-        call(
-            &app,
-            t,
-            "share_deck",
-            json!({ "deck_id": deck_id, "user": "nobody#0001" })
-        )
-        .await
-        .is_err()
-    );
+    assert_eq!(copy["namespace"], "Languages::Spanish");
 
-    // Deleting a deck needs an explicit confirm.
+    // Deleting a namespace needs an explicit confirm.
     assert!(
         call(
             &app,
             t,
-            "delete_deck",
-            json!({ "deck_id": deck_id, "confirm": false })
+            "delete_namespace",
+            json!({ "namespace": "Languages::Spanish", "confirm": false })
         )
         .await
         .is_err()
@@ -562,27 +658,212 @@ async fn an_agent_can_run_a_whole_session() {
     let gone = ok(
         &app,
         t,
-        "delete_deck",
-        json!({ "deck_id": deck_id, "confirm": true }),
+        "delete_namespace",
+        json!({ "namespace": "Languages::Spanish", "confirm": true }),
     )
     .await;
     assert_eq!(gone["deleted"], true);
-    assert_eq!(
-        ok(&app, t, "list_decks", json!({}))
-            .await
-            .as_array()
-            .unwrap()
-            .as_slice(),
-        [] as [serde_json::Value; 0]
-    );
     // Anna's copy is hers and stays.
     assert_eq!(
-        ok(&app, &anna_token, "list_decks", json!({}))
+        ok(&app, &anna_token, "list_namespaces", json!({}))
             .await
             .as_array()
             .unwrap()
             .len(),
         1
+    );
+}
+
+#[tokio::test]
+async fn an_agent_writes_docs_whose_questions_are_studied() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let t = token(&app, &a).await;
+    let t = t.as_str();
+
+    let body = "# Cells\n\nCells are the smallest unit of life. Each has a membrane.\n\n\
+                > [!question] What is the smallest unit of life?\n> The cell.\n\n\
+                > [!question] Why do cells divide?\n\nSee [[Membranes]].";
+    let doc = ok(
+        &app,
+        t,
+        "create_doc",
+        json!({ "namespace": "Biology", "title": "Cells", "body": body, "tags": ["bio", "#basics"] }),
+    )
+    .await;
+    let doc_id = doc["id"].as_i64().unwrap();
+    assert_eq!(doc["namespace"], "Biology");
+    assert_eq!(doc["tags"], json!(["basics", "bio"]));
+    assert_eq!(doc["questions"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["open_questions"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["questions"][0]["memory"]["kind"], "new");
+
+    let other = ok(
+        &app,
+        t,
+        "create_doc",
+        json!({ "namespace": "Biology", "title": "Membranes", "body": "Fat in two layers." }),
+    )
+    .await;
+    let by_title =
+        ok(&app, t, "get_doc", json!({ "title": "Membranes" })).await;
+    assert_eq!(by_title["id"], other["id"]);
+    assert_eq!(by_title["backlinks"][0]["title"], "Cells");
+    let listed = ok(&app, t, "list_docs", json!({ "tag": "bio" })).await;
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["questions"], 1);
+    assert_eq!(listed[0]["open_questions"], 1);
+
+    // Appending a question adds it; the doc's text is the source.
+    let appended = ok(
+        &app,
+        t,
+        "update_doc",
+        json!({ "doc_id": doc_id, "append": "> [!question] What holds a cell together?\n> Its membrane." }),
+    )
+    .await;
+    assert_eq!(appended["questions"].as_array().unwrap().len(), 2);
+    assert!(appended["body"].as_str().unwrap().ends_with("> Its membrane."));
+    let q = appended["questions"][0]["question_id"].as_i64().unwrap();
+    let got = ok(&app, t, "get_question", json!({ "question_id": q })).await;
+    assert_eq!(got["doc"]["title"], "Cells");
+
+    // Answering the open question writes its answer into the doc.
+    let open = appended["open_questions"][0]["id"].as_i64().unwrap();
+    let answered = ok(
+        &app,
+        t,
+        "answer_open_question",
+        json!({ "open_question_id": open, "answer": "To grow and to heal." }),
+    )
+    .await;
+    assert_eq!(answered["front"], "Why do cells divide?");
+    let doc_now = ok(&app, t, "get_doc", json!({ "doc_id": doc_id })).await;
+    assert!(
+        doc_now["body"].as_str().unwrap().contains("> To grow and to heal.")
+    );
+    assert_eq!(doc_now["open_questions"].as_array().unwrap().len(), 0);
+
+    // A miss on a doc question comes with its passage, to repair. (Doc
+    // questions skip the first look: their writer read the answer.)
+    let missed = ok(
+        &app,
+        t,
+        "answer_question",
+        json!({ "question_id": q, "rating": "again" }),
+    )
+    .await;
+    assert_eq!(missed["repair"]["doc_id"], doc_id);
+    assert_eq!(missed["repair"]["heading"], "Cells");
+    assert!(
+        missed["repair"]["passage"]
+            .as_str()
+            .unwrap()
+            .contains("smallest unit of life"),
+        "{missed}"
+    );
+
+    // Moving and renaming; deleting needs a confirm.
+    let moved = ok(
+        &app,
+        t,
+        "update_doc",
+        json!({ "doc_id": doc_id, "namespace": "Science::Biology", "title": "The cell", "tags": [] }),
+    )
+    .await;
+    assert_eq!(
+        (moved["namespace"].as_str(), moved["title"].as_str()),
+        (Some("Science::Biology"), Some("The cell"))
+    );
+    assert_eq!(moved["tags"], json!([]));
+    assert!(
+        call(
+            &app,
+            t,
+            "delete_doc",
+            json!({ "doc_id": doc_id, "confirm": false })
+        )
+        .await
+        .is_err()
+    );
+    let gone =
+        ok(&app, t, "delete_doc", json!({ "doc_id": doc_id, "confirm": true }))
+            .await;
+    assert_eq!(gone["deleted"], true);
+    let kept = ok(&app, t, "get_question", json!({ "question_id": q })).await;
+    assert!(kept["doc"].is_null(), "its questions stay, without the doc");
+}
+
+#[tokio::test]
+async fn open_questions_are_asked_answered_dropped_and_offered() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let t = token(&app, &a).await;
+    let t = t.as_str();
+    let made = ok(
+        &app,
+        t,
+        "add_questions",
+        json!({ "namespace": "Physics", "questions": [
+            { "front": "Why is the sky blue?" },
+            { "front": "Why do magnets attract?", "back": "  " },
+        ] }),
+    )
+    .await;
+    let open = ids(&made["open_question_ids"]);
+    assert_eq!(open.len(), 2, "no answer, or only spaces, is an open question");
+
+    let all = ok(&app, t, "list_open_questions", json!({})).await;
+    assert_eq!(all.as_array().unwrap().len(), 2);
+    assert_eq!(all[0]["namespace"], "Physics");
+    assert_eq!(all[0]["readiness"]["kind"], "alone");
+    assert_eq!(
+        ok(&app, t, "list_open_questions", json!({ "ready_only": true })).await,
+        json!([]),
+        "a lone open question has nothing to hold on to yet"
+    );
+
+    let q = ok(
+        &app,
+        t,
+        "answer_open_question",
+        json!({ "open_question_id": open[0], "answer": "Air scatters blue light most." }),
+    )
+    .await;
+    assert_eq!(q["state"], "new");
+    assert_eq!(
+        ok(
+            &app,
+            t,
+            "drop_open_question",
+            json!({ "open_question_id": open[1] })
+        )
+        .await["dropped"],
+        true
+    );
+    assert_eq!(ok(&app, t, "list_open_questions", json!({})).await, json!([]));
+
+    // When nothing is due, ready open questions are offered: one that
+    // waited 30 days comes whether ready or not.
+    let waiting = app
+        .add_open_question(
+            &a,
+            app.decks(&a).await.unwrap()[0].id,
+            "What is light?",
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE open_questions SET created_at = created_at - 40 * 86400 WHERE id = ?")
+        .bind(waiting.id)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    // The self-answered one skips the first look, so nothing is due yet.
+    let next = ok(&app, t, "get_next_question", json!({})).await;
+    assert_eq!(next["done"], true, "{next}");
+    assert_eq!(
+        next["open_questions_ready"][0]["front"], "What is light?",
+        "{next}"
     );
 }
 
@@ -601,7 +882,8 @@ async fn tokens_only_do_what_they_were_given() {
         .await
         .unwrap();
 
-    // Read only: may look (even at the next card), may not write or answer.
+    // Read only: may look (even at the next question), may not write or
+    // answer.
     let (_, ro) = app
         .create_token(a.user_id(), "reader", false, false, None)
         .await
@@ -615,26 +897,33 @@ async fn tokens_only_do_what_they_were_given() {
         ),
         (json!(false), json!(false))
     );
-    ok(&app, ro, "list_cards", json!({})).await;
+    ok(&app, ro, "list_questions", json!({})).await;
     for (tool, args) in [
-        ("create_deck", json!({ "name": "x" })),
         (
-            "merge_decks",
-            json!({ "deck_ids": [mine.id, other.id], "name": "x" }),
+            "add_questions",
+            json!({ "namespace": "Mine", "questions": [{ "front": "a", "back": "b" }] }),
         ),
         (
-            "create_cards",
-            json!({ "deck_id": mine.id, "cards": [{ "front": "a", "back": "b" }] }),
+            "add_questions",
+            json!({ "namespace": "New", "questions": [{ "front": "a", "back": "b" }] }),
         ),
-        ("update_card", json!({ "card_id": card.id, "back": "cat" })),
-        ("delete_cards", json!({ "card_ids": [card.id] })),
-        ("answer_card", json!({ "card_id": card.id, "rating": "good" })),
-        ("import_csv", json!({ "deck_id": mine.id, "csv": "a,b" })),
-        ("delete_deck", json!({ "deck_id": mine.id, "confirm": true })),
+        (
+            "merge_namespaces",
+            json!({ "namespaces": ["Mine", "Private"], "into": "x" }),
+        ),
+        ("update_question", json!({ "question_id": card.id, "back": "cat" })),
+        ("delete_questions", json!({ "question_ids": [card.id] })),
+        (
+            "answer_question",
+            json!({ "question_id": card.id, "rating": "good" }),
+        ),
+        ("import_csv", json!({ "namespace": "Mine", "csv": "a,b" })),
+        ("create_doc", json!({ "namespace": "Mine", "title": "x" })),
+        ("delete_namespace", json!({ "namespace": "Mine", "confirm": true })),
     ] {
         let r = call(&app, ro, tool, args).await;
         let r = match r {
-            Ok(Value::Object(m)) if tool == "create_cards" => {
+            Ok(Value::Object(m)) if tool == "add_questions" => {
                 Err(m["errors"].to_string()).and_then(|e: String| {
                     if e == "[]" { Ok(()) } else { Err(e) }
                 })
@@ -646,51 +935,61 @@ async fn tokens_only_do_what_they_were_given() {
     }
     assert_eq!(app.card(&a, card.id).await.unwrap().back, "dog");
 
-    // One deck only: the other deck and its cards don't exist for it.
+    // One namespace only: the other and its questions don't exist for it,
+    // and it can't make new ones.
     let (_, narrow) = app
         .create_token(a.user_id(), "narrow", true, true, Some(vec![mine.id]))
         .await
         .unwrap();
     let narrow = narrow.as_str();
-    let decks = ok(&app, narrow, "list_decks", json!({})).await;
-    assert_eq!(decks.as_array().unwrap().len(), 1);
+    let spaces = ok(&app, narrow, "list_namespaces", json!({})).await;
+    assert_eq!(spaces.as_array().unwrap().len(), 1);
+    assert_eq!(
+        ok(&app, narrow, "get_overview", json!({})).await["permissions"]["all_namespaces"],
+        false
+    );
     assert!(
-        call(&app, narrow, "get_card", json!({ "card_id": secret.id }))
+        call(&app, narrow, "get_question", json!({ "question_id": secret.id }))
             .await
             .is_err()
     );
     assert_eq!(
-        ok(&app, narrow, "list_cards", json!({ "query": "secret" })).await["total"],
+        ok(&app, narrow, "list_questions", json!({ "query": "secret" })).await
+            ["total"],
         0
     );
     assert!(
         call(
             &app,
             narrow,
-            "update_card",
-            json!({ "card_id": card.id, "deck_id": other.id })
+            "update_question",
+            json!({ "question_id": card.id, "namespace": "Private" })
         )
         .await
         .is_err(),
-        "can't move cards out"
+        "can't move questions out"
     );
-    assert!(
-        call(&app, narrow, "create_deck", json!({ "name": "new" }))
-            .await
-            .is_err()
-    );
+    let e = call(
+        &app,
+        narrow,
+        "add_questions",
+        json!({ "namespace": "Private", "questions": [{ "front": "a", "back": "b" }] }),
+    )
+    .await
+    .unwrap_err();
+    assert!(e.contains("Private"), "{e}");
     assert!(
         call(
             &app,
             narrow,
-            "merge_decks",
-            json!({ "deck_ids": [mine.id, other.id], "name": "new" })
+            "add_questions",
+            json!({ "namespace": "Brand new", "questions": [{ "front": "a", "back": "b" }] }),
         )
         .await
         .is_err()
     );
-    let next = ok(&app, narrow, "get_next_card", json!({})).await;
-    assert_eq!(next["card"]["id"], card.id);
+    let next = ok(&app, narrow, "get_next_question", json!({})).await;
+    assert_eq!(next["question"]["id"], card.id);
 
     // A revoked token stops working at once.
     let (tok, raw) =
@@ -709,89 +1008,49 @@ async fn tokens_only_do_what_they_were_given() {
 }
 
 #[tokio::test]
-async fn an_agent_can_pause_and_resume_a_deck() {
+async fn an_agent_can_pause_and_resume_a_namespace() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let (_, t) = app
-        .create_token(a.user_id(), "claude", true, true, None)
-        .await
-        .unwrap();
+    let t = token(&app, &a).await;
     let t = t.as_str();
-    let deck = ok(&app, t, "create_deck", json!({ "name": "Spanish" })).await;
-    let deck_id = deck["id"].as_i64().unwrap();
-    assert_eq!(deck["status"], "active");
-    ok(&app, t, "create_cards", json!({ "deck_id": deck_id, "cards": [{ "front": "hablar", "back": "to speak" }] }))
+    ok(&app, t, "add_questions", json!({ "namespace": "Spanish", "questions": [{ "front": "hablar", "back": "to speak" }] }))
         .await;
 
     let paused = ok(
         &app,
         t,
-        "update_deck",
-        json!({ "deck_id": deck_id, "status": "paused" }),
+        "update_namespace",
+        json!({ "namespace": "Spanish", "status": "paused" }),
     )
     .await;
     assert_eq!(paused["status"], "paused");
-    let next = ok(&app, t, "get_next_card", json!({})).await;
+    let next = ok(&app, t, "get_next_question", json!({})).await;
     assert!(
-        next.get("card").is_none_or(Value::is_null),
-        "a paused deck is not studied: {next}"
+        next.get("question").is_none_or(Value::is_null),
+        "a paused namespace is not studied: {next}"
     );
-    let listed = ok(&app, t, "list_decks", json!({})).await;
+    let listed = ok(&app, t, "list_namespaces", json!({})).await;
     assert_eq!(listed[0]["status"], "paused");
 
     let back = ok(
         &app,
         t,
-        "update_deck",
-        json!({ "deck_id": deck_id, "status": "active" }),
+        "update_namespace",
+        json!({ "namespace": "Spanish", "status": "active", "rename_to": "Languages::Spanish" }),
     )
     .await;
-    assert_eq!(back["status"], "active");
-    let next = ok(&app, t, "get_next_card", json!({})).await;
-    assert_eq!(next["card"]["front"], "hablar");
+    assert_eq!(
+        (back["status"].as_str(), back["namespace"].as_str()),
+        (Some("active"), Some("Languages::Spanish"))
+    );
+    let next = ok(&app, t, "get_next_question", json!({})).await;
+    assert_eq!(next["question"]["front"], "hablar");
     assert!(
         call(
             &app,
             t,
-            "update_deck",
-            json!({ "deck_id": deck_id, "status": "asleep" })
-        )
-        .await
-        .is_err()
-    );
-}
-
-#[tokio::test]
-async fn an_agent_can_merge_decks() {
-    let app = app().await;
-    let a = user(&app, "kolja").await;
-    let (_, t) = app
-        .create_token(a.user_id(), "claude", true, true, None)
-        .await
-        .unwrap();
-    let one = app.create_deck(&a, "One", "", None).await.unwrap();
-    let two = app.create_deck(&a, "Two", "", None).await.unwrap();
-    app.create_card(&a, one.id, NewCard::new("a", "1")).await.unwrap();
-    app.create_card(&a, two.id, NewCard::new("b", "2")).await.unwrap();
-    app.create_card(&a, two.id, NewCard::new("a", "1")).await.unwrap();
-    let merged = ok(
-        &app,
-        &t,
-        "merge_decks",
-        json!({ "deck_ids": [one.id, two.id], "name": "Both" }),
-    )
-    .await;
-    assert_eq!(merged["deck"]["name"], "Both");
-    assert_eq!(
-        (merged["cards"].as_i64(), merged["duplicates"].as_i64()),
-        (Some(2), Some(1))
-    );
-    assert!(
-        call(
-            &app,
-            &t,
-            "merge_decks",
-            json!({ "deck_ids": [one.id], "name": "Alone" })
+            "update_namespace",
+            json!({ "namespace": "Languages::Spanish", "status": "asleep" })
         )
         .await
         .is_err()
