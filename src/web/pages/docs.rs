@@ -271,6 +271,11 @@ fn doc_sheet(
         (form_error(error))
         form.doc #doc-form method="post" action=(format!("/docs/{}", doc.id)) data-doc=(doc.id) data-deck=(doc.deck_id) {
             input.doc-title type="text" name="title" value=(doc.title) required maxlength=(core_doc::TITLE_MAX) aria-label="Title";
+            // The doc's tags, under its title; the editor makes them chips.
+            div.doc-tagset {
+                input.doc-tags type="text" name="tags" value=(doc.tags.join(" ")) placeholder="Tags, split by spaces" list="doc-tag-list" aria-label="Tags" autocomplete="off" autocapitalize="none" spellcheck="false";
+                datalist #doc-tag-list { @for t in &tag_names { option value=(t) {} } }
+            }
             div.doc-view.doc-text { (PreEscaped(doc_html(&doc.body, cx))) }
             details.doc-source open[doc.body.is_empty()] {
                 summary { "Edit the text" }
@@ -281,7 +286,6 @@ fn doc_sheet(
                 button.btn.doc-save type="submit" { "Save" }
             }
             script #doc-index type="application/json" { (PreEscaped(index_json(index))) }
-            script #doc-tags type="application/json" { (PreEscaped(serde_json::to_string(&tag_names).unwrap_or_default().replace("</", "<\\/"))) }
         }
         // Everything but the text waits behind one quiet "More".
         details.doc-more {
@@ -321,6 +325,8 @@ pub(crate) struct DocForm {
     title: String,
     deck_id: i64,
     body: String,
+    /// Left out, the tags stay as they are.
+    tags: Option<String>,
 }
 
 /// A deck's path for a crumb: "Languages / Spanish".
@@ -342,13 +348,21 @@ pub(crate) async fn doc_save(
 ) -> WebResult {
     let access = user.access();
     let autosave = headers.contains_key("x-ainki-autosave");
-    let edit = DocEdit {
-        title: Patch::Set(f.title.clone()),
-        deck_id: Patch::Set(f.deck_id),
-        // Text areas send Windows line breaks.
-        body: Patch::Set(f.body.replace("\r\n", "\n")),
+    let tags = f.tags.as_deref().map(core_doc::tag_set).transpose();
+    let saved = match tags {
+        Ok(tags) => {
+            let edit = DocEdit {
+                title: Patch::Set(f.title.clone()),
+                deck_id: Patch::Set(f.deck_id),
+                // Text areas send Windows line breaks.
+                body: Patch::Set(f.body.replace("\r\n", "\n")),
+                tags: tags.map_or(Patch::Keep, Patch::Set),
+            };
+            app.update_doc(&access, id, edit).await
+        }
+        Err(msg) => Err(AppError::bad(msg)),
     };
-    match app.update_doc(&access, id, edit).await {
+    match saved {
         Ok(_) if autosave => Ok(StatusCode::NO_CONTENT.into_response()),
         Ok(_) => Ok(redirect_msg(format!("/docs/{id}"), "Saved.")),
         Err(e) => match fixable(&e) {
@@ -357,6 +371,10 @@ pub(crate) async fn doc_save(
                 let mut doc = app.doc(&access, id).await?;
                 doc.title = f.title;
                 doc.body = f.body;
+                if let Some(tags) = &f.tags {
+                    doc.tags =
+                        tags.split_whitespace().map(str::to_string).collect();
+                }
                 let (index, decks, linked, tags) = tokio::try_join!(
                     app.doc_index(&access),
                     app.decks(&access),

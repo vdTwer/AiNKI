@@ -1,14 +1,14 @@
 //! Docs: Markdown notes in the card dialect (see [`crate::markdown`]) that
-//! link to each other with `[[Title]]` and carry `#tags`.
+//! link to each other with `[[Title]]` and carry a set of tags.
 //!
 //! - A link names a doc by its title: `[[Title]]`, `[[Title|shown text]]`,
 //!   `[[Title#Heading]]`, or `[[#Heading]]` within the same doc. Titles are
 //!   looked up in the doc's own deck first; `[[Deck/Title]]` names another
 //!   deck (nested decks as `[[Languages/Spanish/Title]]`); a title that only
 //!   one doc in any deck has is found from everywhere.
-//! - A tag is `#word` in the text, or a `tags:` line in front matter (a
-//!   `---` block at the very top). Tags are compared in lower case and may
-//!   hold letters, digits, `_`, `-` and `/`, but not only digits.
+//! - Tags belong to the doc as a whole, kept beside its text, never in it
+//!   (a place in a doc is a heading). A tag is compared in lower case and
+//!   may hold letters, digits, `_`, `-` and `/`, but not only digits.
 //! - A doc is a run of top-level blocks (paragraphs, lists, headings, ...).
 //!   It is rendered block by block, so the editor can render the blocks the
 //!   cursor is not in with the same code and get the same HTML.
@@ -29,12 +29,11 @@ pub const TITLE_FORBIDDEN: &[char] = &['[', ']', '|', '#', '^', '/', '\\'];
 /// The longest title, in characters.
 pub const TITLE_MAX: usize = 120;
 
-/// The card dialect plus `[[links]]` and front matter.
+/// The card dialect plus `[[links]]`.
 #[must_use]
 pub fn options() -> Options {
     let mut opts = markdown::options();
     opts.insert(Options::ENABLE_WIKILINKS);
-    opts.insert(Options::ENABLE_YAML_STYLE_METADATA_BLOCKS);
     opts
 }
 
@@ -128,9 +127,13 @@ pub fn rewrite_links(
     out
 }
 
+/// The most tags a doc can carry.
+pub const TAGS_MAX: usize = 32;
+
 /// A tag as stored and compared: lower case, without `#`, or `None` when
 /// the word isn't a tag.
-fn tag_of(word: &str) -> Option<String> {
+#[must_use]
+pub fn tag(word: &str) -> Option<String> {
     let t = word.trim().trim_start_matches('#').trim_end_matches('/');
     let ok = !t.is_empty()
         && t.chars().all(|c| c.is_alphanumeric() || "_-/".contains(c))
@@ -138,94 +141,32 @@ fn tag_of(word: &str) -> Option<String> {
     ok.then(|| t.to_lowercase())
 }
 
-/// The `#tags` in a run of text, with where each is (the `#` included).
-fn scan_tags(text: &str) -> Vec<(Range<usize>, String)> {
-    let mut found = Vec::new();
-    let mut prev: Option<char> = None;
-    for (i, c) in text.char_indices() {
-        let starts =
-            prev.is_none_or(|p| p.is_whitespace() || "([{,;".contains(p));
-        if c == '#' && starts {
-            let rest = &text[i + 1..];
-            let len = rest
-                .find(|c: char| !(c.is_alphanumeric() || "_-/".contains(c)))
-                .unwrap_or(rest.len());
-            let word = rest[..len].trim_end_matches('/');
-            if let Some(tag) = tag_of(word) {
-                found.push((i..i + 1 + word.len(), tag));
-            }
-        }
-        prev = Some(c);
-    }
-    found
-}
-
-/// The tags of a `tags:` line in front matter: `tags: [a, b]`,
-/// `tags: a, b` or a list of `- a` lines under `tags:`.
-fn front_matter_tags(yaml: &str) -> Vec<String> {
-    let mut tags = Vec::new();
-    let mut lines = yaml.lines().peekable();
-    while let Some(line) = lines.next() {
-        let Some(value) = line.strip_prefix("tags:") else { continue };
-        let value = value.trim();
-        let words: Vec<String> = if value.is_empty() {
-            let mut words = Vec::new();
-            while let Some(item) =
-                lines.peek().and_then(|l| l.trim().strip_prefix('-'))
-            {
-                words.push(item.to_string());
-                lines.next();
-            }
-            words
-        } else {
-            value
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .split([',', ' '])
-                .map(str::to_string)
-                .collect()
-        };
-        tags.extend(
-            words
-                .iter()
-                .filter_map(|w| tag_of(w.trim().trim_matches(['"', '\'']))),
-        );
-    }
-    tags
-}
-
-/// Every tag of a doc, sorted and without repeats.
-#[must_use]
-pub fn tags(src: &str) -> Vec<String> {
-    let mut tags = Vec::new();
-    let mut code = false;
-    let mut link = 0_usize;
-    let mut meta: Option<String> = None;
-    for e in TextMergeStream::new(Parser::new_ext(src, options())) {
-        match e {
-            Event::Start(Tag::CodeBlock(_)) => code = true,
-            Event::End(TagEnd::CodeBlock) => code = false,
-            Event::Start(Tag::Link { .. }) => link += 1,
-            Event::End(TagEnd::Link) => link = link.saturating_sub(1),
-            Event::Start(Tag::MetadataBlock(_)) => meta = Some(String::new()),
-            Event::End(TagEnd::MetadataBlock(_)) => {
-                tags.extend(front_matter_tags(
-                    &meta.take().unwrap_or_default(),
-                ));
-            }
-            Event::Text(t) => match meta.as_mut() {
-                Some(m) => m.push_str(&t),
-                None if !code && link == 0 => {
-                    tags.extend(scan_tags(&t).into_iter().map(|(_, t)| t));
-                }
-                None => {}
-            },
-            _ => {}
-        }
-    }
+/// A doc's tags from what was typed (words split by spaces or commas, a
+/// leading `#` allowed), sorted and without repeats; or the first word
+/// that isn't a tag.
+///
+/// # Errors
+///
+/// The word that isn't a tag, or a note that there are too many.
+pub fn tag_set(input: &str) -> Result<Vec<String>, String> {
+    let mut tags = input
+        .split([' ', ',', '\n', '\t', '\r'])
+        .filter(|w| !w.trim().is_empty())
+        .map(|w| {
+            tag(w).ok_or_else(|| {
+                format!(
+                    "“{}” isn't a tag: use letters, digits, _, - and /",
+                    w.trim()
+                )
+            })
+        })
+        .collect::<Result<Vec<String>, String>>()?;
     tags.sort();
     tags.dedup();
-    tags
+    if tags.len() > TAGS_MAX {
+        return Err(format!("a doc can have at most {TAGS_MAX} tags"));
+    }
+    Ok(tags)
 }
 
 /// Where each top-level block of a doc is, from the start of its first line
@@ -407,14 +348,6 @@ fn link_href(
     }
 }
 
-fn tag_link(tag: &str, shown: &str) -> String {
-    format!(
-        r#"<a class="tag" href="/docs?tag={}">{}</a>"#,
-        urlenc(tag),
-        esc(shown)
-    )
-}
-
 /// Gives each heading its id, from its text.
 fn heading_ids(events: &mut [Event<'_>]) {
     let mut at = None;
@@ -460,17 +393,6 @@ fn safe_url(url: &str) -> bool {
     }
 }
 
-/// The front matter's tags as one line of tag links, if it has any.
-fn tag_line(yaml: &str) -> Option<String> {
-    let tags = front_matter_tags(yaml);
-    if tags.is_empty() {
-        return None;
-    }
-    let links: Vec<String> =
-        tags.iter().map(|t| tag_link(t, &format!("#{t}"))).collect();
-    Some(format!("<p class=\"doc-tags\">{}</p>\n", links.join(" ")))
-}
-
 /// The opening `<a>` of a link: a `[[link]]` to the doc it names (or to
 /// making it), any other to where it points if that is safe.
 fn link_start(
@@ -499,26 +421,6 @@ fn link_start(
     format!(r#"<a href="{}"{title} rel="{REL}">"#, esc(&href))
 }
 
-/// Text with its `#tags` made into tag links.
-fn with_tags<'a>(t: CowStr<'a>, out: &mut Vec<Event<'a>>) {
-    let found = scan_tags(&t);
-    if found.is_empty() {
-        out.push(Event::Text(t));
-        return;
-    }
-    let mut done = 0;
-    for (r, tag) in found {
-        if r.start > done {
-            out.push(Event::Text(t[done..r.start].to_string().into()));
-        }
-        out.push(Event::Html(tag_link(&tag, &t[r.clone()]).into()));
-        done = r.end;
-    }
-    if done < t.len() {
-        out.push(Event::Text(t[done..].to_string().into()));
-    }
-}
-
 /// One block of a doc (or any run of blocks) as HTML.
 ///
 /// Safe as it is: raw HTML in the text is shown as text, links go only
@@ -531,49 +433,21 @@ pub fn render_block(src: &str, cx: Context<'_>) -> String {
         TextMergeStream::new(Parser::new_ext(&src, options())).collect();
     heading_ids(&mut events);
     let mut out: Vec<Event<'_>> = Vec::with_capacity(events.len());
-    // Links open around the current text: tags in them stay text.
-    let mut links = 0_usize;
-    let mut code = false;
     let mut image = 0_usize;
-    let mut meta: Option<String> = None;
     for e in events {
         match e {
             Event::Html(s) | Event::InlineHtml(s) => out.push(Event::Text(s)),
             // Single newlines become line breaks, as on cards.
             Event::SoftBreak => out.push(Event::HardBreak),
-            Event::Start(Tag::MetadataBlock(_)) => meta = Some(String::new()),
-            Event::End(TagEnd::MetadataBlock(_)) => {
-                if let Some(line) = tag_line(&meta.take().unwrap_or_default()) {
-                    out.push(Event::Html(line.into()));
-                }
-            }
-            Event::Text(t) if meta.is_some() => {
-                if let Some(m) = meta.as_mut() {
-                    m.push_str(&t);
-                }
-            }
             Event::Start(Tag::Link { link_type, dest_url, title, .. }) => {
-                links += 1;
                 let a = link_start(cx, link_type, &dest_url, &title);
                 out.push(Event::Html(a.into()));
             }
-            Event::End(TagEnd::Link) => {
-                links = links.saturating_sub(1);
-                out.push(Event::Html("</a>".into()));
-            }
+            Event::End(TagEnd::Link) => out.push(Event::Html("</a>".into())),
             // Pictures come with cards, not as links to elsewhere.
             Event::Start(Tag::Image { .. }) => image += 1,
             Event::End(TagEnd::Image) => image = image.saturating_sub(1),
             _ if image > 0 => {}
-            e @ Event::Start(Tag::CodeBlock(_)) => {
-                code = true;
-                out.push(e);
-            }
-            e @ Event::End(TagEnd::CodeBlock) => {
-                code = false;
-                out.push(e);
-            }
-            Event::Text(t) if !code && links == 0 => with_tags(t, &mut out),
             e => out.push(e),
         }
     }

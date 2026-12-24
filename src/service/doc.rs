@@ -1,7 +1,8 @@
 //! Docs: Markdown notes that live in a deck, link to each other and carry
-//! tags (the rules are in `ainki_core::doc`). Their links and tags are kept
-//! in tables beside them, rebuilt whenever a doc's text changes, so lists
-//! and backlinks need no parsing.
+//! a set of tags (the rules are in `ainki_core::doc`). Their links are kept
+//! in a table beside them, rebuilt whenever a doc's text changes, so lists
+//! and backlinks need no parsing; their tags are kept in another, and are
+//! the doc's own, never part of its text.
 
 use ainki_core::doc::{self as core_doc, Entry};
 
@@ -26,6 +27,9 @@ pub struct Doc {
     pub body: String,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Sorted, filled in by [`App::doc`].
+    #[sqlx(skip)]
+    pub tags: Vec<String>,
 }
 
 /// A doc in a list: no text, but its deck's name and its tags.
@@ -52,6 +56,8 @@ pub struct DocEdit {
     pub title: Patch<String>,
     pub deck_id: Patch<i64>,
     pub body: Patch<String>,
+    /// The whole new set, as `ainki_core::doc::tag_set` makes it.
+    pub tags: Patch<Vec<String>>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -68,17 +74,13 @@ fn title_of(title: &str) -> Result<String> {
     Ok(title.trim().to_string())
 }
 
-/// Rebuilds a doc's rows in `doc_links` and `doc_tags` from its text.
+/// Rebuilds a doc's rows in `doc_links` from its text.
 async fn reindex(
     tx: &mut sqlx::SqliteConnection,
     id: i64,
     body: &str,
 ) -> Result<()> {
     sqlx::query("DELETE FROM doc_links WHERE doc_id = ?")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("DELETE FROM doc_tags WHERE doc_id = ?")
         .bind(id)
         .execute(&mut *tx)
         .await?;
@@ -89,7 +91,6 @@ async fn reindex(
         .collect();
     targets.sort();
     targets.dedup();
-    let tags = core_doc::tags(body);
     sqlx::query(
         "INSERT OR IGNORE INTO doc_links (doc_id, target)
          SELECT ?, value FROM json_each(?)",
@@ -98,12 +99,30 @@ async fn reindex(
     .bind(Json(&targets))
     .execute(&mut *tx)
     .await?;
+    Ok(())
+}
+
+/// A tag set as given, checked once more (it may come from anywhere).
+fn checked_tags(tags: &[String]) -> Result<Vec<String>> {
+    core_doc::tag_set(&tags.join(" ")).map_err(AppError::bad)
+}
+
+/// Replaces a doc's tags.
+async fn set_tags(
+    tx: &mut sqlx::SqliteConnection,
+    id: i64,
+    tags: &[String],
+) -> Result<()> {
+    sqlx::query("DELETE FROM doc_tags WHERE doc_id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
         "INSERT OR IGNORE INTO doc_tags (doc_id, tag)
          SELECT ?, value FROM json_each(?)",
     )
     .bind(id)
-    .bind(Json(&tags))
+    .bind(Json(tags))
     .execute(&mut *tx)
     .await?;
     Ok(())
@@ -194,7 +213,7 @@ impl App {
     ///   the token's decks.
     /// - `Internal` if the database fails.
     pub async fn doc(&self, access: &Access, id: i64) -> Result<Doc> {
-        let doc: Doc =
+        let mut doc: Doc =
             sqlx::query_as("SELECT * FROM docs WHERE id = ? AND user_id = ?")
                 .bind(id)
                 .bind(access.user_id())
@@ -202,6 +221,12 @@ impl App {
                 .await?
                 .ok_or(AppError::NotFound)?;
         access.require_deck(doc.deck_id)?;
+        doc.tags = sqlx::query_scalar(
+            "SELECT tag FROM doc_tags WHERE doc_id = ? ORDER BY tag",
+        )
+        .bind(id)
+        .fetch_all(&self.db)
+        .await?;
         Ok(doc)
     }
 
@@ -407,7 +432,8 @@ impl App {
     ///
     /// - `Forbidden` if the token is read-only.
     /// - `NotFound` if the doc or the new deck isn't the user's.
-    /// - `BadRequest` if the title isn't one or the text is too long.
+    /// - `BadRequest` if the title isn't one, the text is too long or a
+    ///   tag isn't one.
     /// - `Conflict` if a doc in the deck already has the title.
     /// - `Internal` if the database fails.
     pub async fn update_doc(
@@ -428,6 +454,10 @@ impl App {
         }
         let body = edit.body.or(old.body.clone());
         check_len("a doc", &body, MAX_DOC_TEXT)?;
+        let tags = match edit.tags {
+            Patch::Set(t) => Some(checked_tags(&t)?),
+            Patch::Keep => None,
+        };
         let renamed = title != old.title || deck_id != old.deck_id;
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
         if renamed {
@@ -453,6 +483,9 @@ impl App {
         .await?;
         if body != old.body {
             reindex(&mut tx, id, &body).await?;
+        }
+        if let Some(tags) = tags.filter(|t| *t != old.tags) {
+            set_tags(&mut tx, id, &tags).await?;
         }
         if renamed {
             follow(&mut tx, access.user_id(), &before, id).await?;

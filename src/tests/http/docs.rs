@@ -100,8 +100,14 @@ async fn a_doc_is_made_written_and_saved() {
     assert_eq!(app.doc(&a, id).await.unwrap().body, "a\nb");
 
     // Lists by tag and the deck page show it.
-    let tagged = format!("title=Cells&deck_id={}&body=%23bio", deck.id);
+    let tagged =
+        format!("title=Cells&deck_id={}&body=b&tags=Bio+%23cells", deck.id);
     autosave(&app, &cookie, id, &tagged).await;
+    assert_eq!(app.doc(&a, id).await.unwrap().tags, ["bio", "cells"]);
+    let bad = format!("title=Cells&deck_id={}&body=b&tags=a%23b", deck.id);
+    let res = autosave(&app, &cookie, id, &bad).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert!(text(res).await.contains("“a#b” isn't a tag"));
     let list = text(send(&app, get("/docs?tag=bio", &cookie)).await).await;
     assert!(list.contains(&format!("href=\"/docs/{id}\"")), "{list}");
     assert!(!list.contains(&format!("href=\"/docs/{}\"", made.id)), "{list}");

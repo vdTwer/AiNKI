@@ -27,14 +27,21 @@ async fn titles_are_unique_per_deck_only() {
     assert!(matches!(app.doc(&b, atp.id).await, Err(AppError::NotFound)));
 }
 
+fn tags(t: &[&str]) -> DocEdit {
+    DocEdit {
+        tags: Patch::Set(t.iter().map(|t| (*t).to_string()).collect()),
+        ..DocEdit::default()
+    }
+}
+
 #[tokio::test]
-async fn tags_and_backlinks_follow_the_text() {
+async fn backlinks_follow_the_text_and_tags_are_the_docs_own() {
     let app = app().await;
     let a = user(&app, "kolja").await;
     let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
-    let cells = app.create_doc(&a, bio.id, "Cells", "#bio").await.unwrap();
+    let cells = app.create_doc(&a, bio.id, "Cells", "").await.unwrap();
     let atp = app
-        .create_doc(&a, bio.id, "ATP", "Made in [[Cells]]. #bio #energy")
+        .create_doc(&a, bio.id, "ATP", "Made in [[Cells]]. #notatag")
         .await
         .unwrap();
     let linked = app.backlinks(&a, cells.id).await.unwrap();
@@ -43,6 +50,12 @@ async fn tags_and_backlinks_follow_the_text() {
         app.backlinks(&a, atp.id).await.unwrap(),
         [] as [ainki_core::doc::Entry; 0]
     );
+    // A #word in the text is no tag: tags are set on their own.
+    assert_eq!(app.doc_tags(&a).await.unwrap(), []);
+    app.update_doc(&a, cells.id, tags(&["bio"])).await.unwrap();
+    let atp_now =
+        app.update_doc(&a, atp.id, tags(&["Energy", "bio"])).await.unwrap();
+    assert_eq!(atp_now.tags, ["bio", "energy"]);
     assert_eq!(
         app.doc_tags(&a).await.unwrap(),
         [("bio".to_string(), 2), ("energy".to_string(), 1)]
@@ -56,17 +69,21 @@ async fn tags_and_backlinks_follow_the_text() {
         .unwrap();
     assert_eq!(tagged.iter().map(|d| d.id).collect::<Vec<_>>(), [atp.id]);
     assert_eq!(tagged[0].tags, ["bio", "energy"]);
+    let bad = app.update_doc(&a, atp.id, tags(&["a#b"])).await;
+    assert!(matches!(bad, Err(AppError::BadRequest(_))), "{bad:?}");
 
-    // New text, new links and tags.
+    // New text, new links; the tags stay.
     let edit = DocEdit {
         body: Patch::Set("Nothing now.".into()),
         ..DocEdit::default()
     };
-    app.update_doc(&a, atp.id, edit).await.unwrap();
+    let atp_now = app.update_doc(&a, atp.id, edit).await.unwrap();
     assert_eq!(
         app.backlinks(&a, cells.id).await.unwrap(),
         [] as [ainki_core::doc::Entry; 0]
     );
+    assert_eq!(atp_now.tags, ["bio", "energy"]);
+    app.update_doc(&a, atp.id, tags(&[])).await.unwrap();
     assert_eq!(app.doc_tags(&a).await.unwrap(), [("bio".to_string(), 1)]);
 }
 

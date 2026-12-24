@@ -80,15 +80,17 @@ fn links_resolve_in_the_same_deck_first() {
 }
 
 #[test]
-fn tags_come_from_text_and_front_matter() {
-    let src = "---\ntags: [Biology, \"cell/parts\"]\n---\n\n# Cells #heading-tag\n\nMade of #Proteins and #lipids, not #1 or a#b.\n\n```\n#code\n```\n\n`#inline` [#link](x)";
+fn a_tag_set_is_typed_words_sorted_once() {
     assert_eq!(
-        tags(src),
-        ["biology", "cell/parts", "heading-tag", "lipids", "proteins"]
+        tag_set("Biology, #cell/parts  biology\nproteins/").unwrap(),
+        ["biology", "cell/parts", "proteins"]
     );
-    assert_eq!(tags("---\ntags:\n  - a\n  - b\n---\n"), ["a", "b"]);
-    assert_eq!(tags("---\ntags: a, b c\n---\n"), ["a", "b", "c"]);
-    assert_eq!(tags("No tags here. #"), [] as [std::string::String; 0]);
+    assert_eq!(tag_set(" , ").unwrap(), [] as [String; 0]);
+    assert!(tag_set("bio a#b").unwrap_err().contains("“a#b”"));
+    assert!(tag_set("1066").is_err());
+    let many: Vec<String> = (0..=TAGS_MAX).map(|i| format!("t{i}")).collect();
+    assert!(tag_set(&many.join(" ")).unwrap_err().contains("at most"));
+    assert_eq!(tag("#Zellen"), Some("zellen".into()));
 }
 
 #[test]
@@ -107,11 +109,6 @@ fn blocks_cover_whole_lines() {
         ]
     );
     assert_eq!(blocks(""), [] as [std::ops::Range<usize>; 0]);
-    let front = "---\ntags: a\n---\nText";
-    assert_eq!(
-        blocks(front).into_iter().map(|r| &front[r]).collect::<Vec<_>>(),
-        ["---\ntags: a\n---", "Text"]
-    );
 }
 
 #[test]
@@ -122,7 +119,7 @@ fn indented_code_and_tables_start_at_their_line() {
 }
 
 #[test]
-fn renders_links_tags_and_heading_ids() {
+fn renders_links_and_heading_ids() {
     let ix = index();
     let html = render(
         "# Making ATP\n\nSee [[Cells|the cell]] and [[Nope]] or [[#Making ATP]]. #bio",
@@ -138,10 +135,8 @@ fn renders_links_tags_and_heading_ids() {
     );
     assert!(html.contains(r#"<a class="doc-link new" href="/docs/new?deck=10&amp;title=Nope">Nope</a>"#), "{html}");
     assert!(html.contains(r#"href="/docs/1#h-making-atp""#), "{html}");
-    assert!(
-        html.contains(r#"<a class="tag" href="/docs?tag=bio">#bio</a>"#),
-        "{html}"
-    );
+    // Tags belong to the doc, not its text: a #word is a word.
+    assert!(html.contains("</a>. #bio</p>"), "{html}");
 }
 
 #[test]
@@ -157,17 +152,11 @@ fn rendering_escapes_html_and_drops_scripts() {
 }
 
 #[test]
-fn front_matter_renders_as_a_line_of_tags() {
+fn front_matter_is_plain_markdown() {
     let ix = index();
-    let html = render("---\ntags: [a, b]\n---\nText", cx(&ix));
-    assert!(
-        html.starts_with(
-            r#"<p class="doc-tags"><a class="tag" href="/docs?tag=a""#
-        ),
-        "{html}"
-    );
-    assert!(!html.contains("tags:"), "{html}");
-    assert!(html.contains("<p>Text</p>"), "{html}");
+    let html = render("---\ntags: a\n---\nText", cx(&ix));
+    assert!(html.starts_with("<hr />"), "{html}");
+    assert!(html.contains("tags: a"), "{html}");
 }
 
 #[test]
