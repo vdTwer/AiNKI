@@ -76,13 +76,14 @@ pub(crate) async fn read_card_form(
     reason = "maud renders by reference; callers build the markup inline"
 )]
 pub(crate) fn add_head(current: &str, title: &str, notice: Markup) -> Markup {
-    const PLACES: [(&str, &str, &str); 3] = [
+    const PLACES: [(&str, &str, &str); 4] = [
         ("card", "/cards/new", "Question"),
-        ("deck", "/decks/new", "Deck"),
+        ("deck", "/decks/new", "Namespace"),
+        ("doc", "/docs/new", "Doc"),
         ("import", "/import", "Import"),
     ];
-    // Merging is a kind of new deck: no tab of its own (it is linked from
-    // the new-deck page).
+    // Merging is a kind of new namespace: no tab of its own (it is linked
+    // from the new-namespace page).
     let tab = if current == "merge" { "deck" } else { current };
     html! {
         nav.tabs aria-label="Add" {
@@ -208,14 +209,14 @@ pub(crate) fn card_form(
                         select name="deck" required data-new-deck-select=(NEW_DECK) {
                             @for d in decks { option value=(d.id) selected[!new_selected && Some(d.id) == c.deck] { (deck_plain(&d.name)) } }
                             @if allow_new_deck {
-                                option value=(NEW_DECK) selected[new_selected] { "New deck…" }
+                                option value=(NEW_DECK) selected[new_selected] { "New namespace…" }
                             }
                         }
                     }
                 }
                 @if allow_new_deck {
                     label.new-deck id="new-deck-field" {
-                        span.deck-label { "New deck name" }
+                        span.deck-label { "New namespace name" }
                         input type="text" name="new_deck" maxlength="200" placeholder="e.g. Spanish verbs" value=(c.new_deck);
                     }
                 }
@@ -320,21 +321,21 @@ pub(crate) async fn card_create(
         let deck = match (&f.new_deck, f.deck) {
             (Some(name), _) => {
                 if name.trim().is_empty() {
-                    return Err(AppError::bad("give the new deck a name"));
+                    return Err(AppError::bad("give the new namespace a name"));
                 }
                 if let Some(existing) = app.deck_by_name(&access, name).await? {
                     msg = format!(
-                        "Question added to your existing deck {}.",
+                        "Question added to your existing namespace {}.",
                         deck_plain(&existing.name)
                     );
                     existing.id
                 } else {
-                    msg = "Deck created and question added.".into();
+                    msg = "Namespace created and question added.".into();
                     app.create_deck(&access, name, "", None).await?.id
                 }
             }
             (None, Some(id)) => id,
-            (None, None) => return Err(AppError::bad("pick a deck")),
+            (None, None) => return Err(AppError::bad("pick a namespace")),
         };
         // No answer: an open question, never scheduled until it has one.
         if f.back.trim().is_empty() && f.back_upload.is_none() {
@@ -488,7 +489,7 @@ pub(crate) async fn card_view(
             @if let Some(url) = from.study_url() {
                 (parent(&url, "Back to studying"))
             } @else {
-                (parent(&format!("/cards/{id}"), "Back to the card"))
+                (parent(&format!("/cards/{id}"), "Back to the question"))
             }
             h1 { "Edit question" }
             (form_error(error))

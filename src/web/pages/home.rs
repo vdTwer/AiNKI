@@ -105,11 +105,11 @@ pub(crate) async fn home(
             } @else if let Some(o) = &ahead {
                 (home_done(&h, o))
             } @else if h.archived > 0 {
-                h1 { "Every deck is archived." }
+                h1 { "Every namespace is archived." }
                 p.facts { "Restore one to study it again." }
             } @else {
                 h1 { "Welcome, " (capitalize(&u.username)) "." }
-                p.facts { "Make a deck and write your first questions, or bring your Anki decks." }
+                p.facts { "Make a namespace and write your first questions, or bring your Anki decks." }
             }
             (catch_up_note(u, h.overdue))
         }
@@ -164,7 +164,7 @@ fn home_done(h: &Home, o: &Outlook) -> Markup {
         @if s.reviews_today > 0 { div.go-row { (day_bar(s.reviews_today, 0)) } }
         dl.facts3 {
             div { dt data-tip="Today's questions you knew the first time they came up." { "Right today" } dd { (format::percent(s.right_today)) } }
-            div.recall { dt data-tip="What you'd remember of every learned card right now." { "Recall now" } dd { a href="/stats" { (format::percent(s.average_retrievability)) } } }
+            div.recall { dt data-tip="What you'd remember of every learned question right now." { "Recall now" } dd { a href="/stats" { (format::percent(s.average_retrievability)) } } }
             div { dt { "Streak" } dd { (count(s.streak_days, "day")) } }
         }
     }
@@ -222,7 +222,7 @@ fn home_decks(h: &Home) -> Markup {
     html! {
     @if !decks.is_empty() {
         section.deck-list {
-            p.label { span { "Decks" } span { "Due · new" } }
+            p.label { span { "Namespaces" } span { "Due · new" } }
             ul.decks {
                 @for d in decks {
                     @let due = d.learning_due + d.review_due;
@@ -246,7 +246,7 @@ fn home_decks(h: &Home) -> Markup {
         }
     }
     p.home-links {
-        a.go href="/decks/new" { "New deck" }
+        a.go href="/decks/new" { "New namespace" }
         a.quiet href="/import" { "Import" }
         @if archived > 0 {
             a.quiet href="/decks/archived" { "Archived (" (archived) ")" }

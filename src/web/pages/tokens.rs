@@ -8,10 +8,10 @@ use crate::web::*;
 
 // What an agent may do, worded once for the token form and the OAuth
 // consent page.
-const PERM_WRITE: &str = "Add, edit and delete questions and decks";
+const PERM_WRITE: &str = "Add, edit and delete questions and namespaces";
 const PERM_REVIEW: &str = "Quiz you and record your answers";
 const PERM_ALL_DECKS: &str =
-    "All decks (also lets it create decks, change presets and share)";
+    "All namespaces (also lets it create namespaces, change presets and share)";
 const PERM_SOME_DECKS: &str = "Only these:";
 
 pub(crate) fn mcp_url(app: &AppState, headers: &HeaderMap) -> String {
@@ -36,7 +36,7 @@ pub(crate) async fn access_page(
             (flash(msg.as_deref()))
             (parent("/settings", "Settings"))
             h1.page-title { "Connected apps" }
-            p.lede { "Apps and AI assistants that can add questions, quiz you or read your stats. You choose which decks each one sees." }
+            p.lede { "Apps and AI assistants that can add questions, quiz you or read your stats. You choose which namespaces each one sees." }
             // Each way in opens below the row when its link is followed
             // (CSS :target), so nothing jumps and no script is needed.
             p.connect-row {
@@ -89,7 +89,7 @@ fn connected_tokens(tokens: &[(crate::auth::ApiToken, Vec<String>)]) -> Markup {
                             @if t.oauth_client_id.is_none() { " " code.faint { (t.prefix) "…" } }
                             br;
                             span.sub {
-                                @if t.all_decks { "All decks" } @else { (deck_names.iter().map(|n| deck_plain(n)).collect::<Vec<_>>().join(", ")) }
+                                @if t.all_decks { "All namespaces" } @else { (deck_names.iter().map(|n| deck_plain(n)).collect::<Vec<_>>().join(", ")) }
                                 " · "
                                 (match (t.can_write, t.can_review) {
                                     (true, true) => "add, quiz, stats",
@@ -119,7 +119,7 @@ pub(crate) fn permission_fields(decks: &[Deck]) -> Markup {
         label.check { input type="checkbox" name="can_write" value="1" checked; " " (PERM_WRITE) }
         label.check { input type="checkbox" name="can_review" value="1" checked; " " (PERM_REVIEW) }
         fieldset {
-            legend { "Decks" }
+            legend { "Namespaces" }
             label.check { input type="radio" name="deck_scope" value="all" checked; " " (PERM_ALL_DECKS) }
             @if !decks.is_empty() {
                 label.check { input type="radio" name="deck_scope" value="some"; " " (PERM_SOME_DECKS) }

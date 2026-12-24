@@ -15,13 +15,13 @@ pub(crate) struct FindQuery {
 /// Places the quick find knows besides decks and cards. The words
 /// after the name are what people may type for it.
 pub(crate) const FIND_PLACES: &[(&str, &str, &str)] = &[
-    ("Today", "/", "home decks start"),
+    ("Today", "/", "home decks namespaces start"),
     ("Study", "/study", "review learn cards questions now"),
     ("Add a question", "/cards/new", "new card question write"),
     ("Library", "/library", "docs notes knowledge links tags wiki"),
     ("Open questions", "/library/open", "ask unanswered library"),
     ("New doc", "/docs/new", "write note"),
-    ("New deck", "/decks/new", "create deck"),
+    ("New namespace", "/decks/new", "create namespace deck"),
     ("Import", "/import", "anki apkg csv upload"),
     ("Stats", "/stats", "statistics progress charts week retention"),
     (
@@ -88,9 +88,9 @@ pub(crate) fn find_line(text: &str, max: usize) -> String {
 /// A deck's label in quick find.
 pub(crate) const fn deck_kind(status: DeckStatus) -> &'static str {
     match status {
-        DeckStatus::Active => "Deck",
-        DeckStatus::Paused => "Paused deck",
-        DeckStatus::Archived => "Archived deck",
+        DeckStatus::Active => "Namespace",
+        DeckStatus::Paused => "Paused namespace",
+        DeckStatus::Archived => "Archived namespace",
     }
 }
 
@@ -133,7 +133,7 @@ pub(crate) fn find_form(q: &str) -> Markup {
                 circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.5" {}
                 path d="M11 11 L14.5 14.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" {}
             }
-            input type="search" name="q" value=(q) placeholder="Decks, questions, docs, places" aria-label="Find"
+            input type="search" name="q" value=(q) placeholder="Namespaces, questions, docs, places" aria-label="Find"
                 autocomplete="off" spellcheck="false";
             kbd.esc { "esc" }
         }
@@ -155,7 +155,7 @@ fn find_results(q: &str, found: &[Found]) -> Markup {
                 p.muted.nothing { "Nothing found." }
             }
             @for g in groups {
-                p.label { (match g { "card" => "Questions", "doc" => "Docs", "deck" => "Decks", _ => "Go to" }) }
+                p.label { (match g { "card" => "Questions", "doc" => "Docs", "deck" => "Namespaces", _ => "Go to" }) }
                 ul.find-list {
                     @for f in found.iter().filter(|f| f.kind == g) {
                         li {
@@ -168,7 +168,7 @@ fn find_results(q: &str, found: &[Found]) -> Markup {
                                     span.where { (f.sub.rsplit(" › ").next().unwrap_or_default()) }
                                 } @else {
                                     span.grow { (marked(&f.title, q)) }
-                                    @if f.kind == "deck" && f.sub != "Deck" { span.where { (f.sub) } }
+                                    @if f.kind == "deck" && f.sub != "Namespace" { span.where { (f.sub) } }
                                 }
                             }
                         }

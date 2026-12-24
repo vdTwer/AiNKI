@@ -28,6 +28,21 @@ fn tabs(open: bool) -> Markup {
     }
 }
 
+/// The page title, with the two things a Library can grow by.
+fn head(new_doc: &str, can_add: bool) -> Markup {
+    html! {
+        div.lib-head {
+            h1 { "Library" }
+            @if can_add {
+                p.lib-new {
+                    a href=(new_doc) { "New doc" }
+                    a href="/decks/new" { "New namespace" }
+                }
+            }
+        }
+    }
+}
+
 /// A doc's or a deck's counts, as Library shows them: "14 · 1".
 fn counts(c: Counts) -> Markup {
     html! {
@@ -105,7 +120,7 @@ pub(crate) async fn library_page(
         Some(&user.0),
         html! {
             (flash(msg.as_deref()))
-            h1 { "Library" }
+            (head(&new_href, !decks.is_empty()))
             (tabs(false))
             @if !tags.is_empty() {
                 nav.doc-tags aria-label="Tags" {
@@ -118,7 +133,7 @@ pub(crate) async fn library_page(
                 p.lede { "Docs tagged " span.tag-name { (t) } ". " a href="/library" { "Everything" } }
             }
             @if decks.is_empty() {
-                p.muted { "Everything lives in a deck. " a href="/decks/new" { "Make a deck" } " first." }
+                p.muted { "Everything lives in a namespace. " a href="/decks/new" { "Make a namespace" } " first." }
             } @else if shown.is_empty() {
                 p.muted { @if tag.is_some() { "No doc has this tag." } @else { "Nothing here yet. Add a question, or write a doc." } }
             }
@@ -144,12 +159,6 @@ pub(crate) async fn library_page(
                             } }
                         }
                     }
-                }
-            }
-            @if !decks.is_empty() {
-                p.shelf-foot {
-                    a href=(new_href) { "New doc" }
-                    a.muted href="/decks/new" { "New deck" }
                 }
             }
         },
@@ -276,10 +285,10 @@ pub(crate) async fn library_open_page(
         Some(&user.0),
         html! {
             (flash(msg.as_deref()))
-            h1 { "Library" }
+            (head("/docs/new", !decks.is_empty()))
             (tabs(true))
             @if decks.is_empty() {
-                p.muted { "Open questions live in decks. " a href="/decks/new" { "Make a deck" } " first." }
+                p.muted { "Open questions live in namespaces. " a href="/decks/new" { "Make a namespace" } " first." }
             } @else {
                 form.ask method="post" action="/library/open" {
                     label.sr-only for="ask" { "Ask a question" }

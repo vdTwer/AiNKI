@@ -47,7 +47,7 @@ pub(crate) async fn share_action(
                     let deck = app.accept_share(&access, id).await?;
                     Ok(redirect_msg(
                         format!("/decks/{}", deck.id),
-                        "Shared deck added to your decks.",
+                        "Shared namespace added to your namespaces.",
                     ))
                 }
                 "decline" => {

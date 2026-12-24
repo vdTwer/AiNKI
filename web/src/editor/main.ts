@@ -2,7 +2,7 @@
  * The doc editor. On a doc's page (form#doc-form) it replaces the rendered
  * text and the plain text box with one CodeMirror editor: blocks show
  * rendered until the cursor enters them (preview.ts), `[[` completes
- * titles (complete.ts), Ctrl+Q makes a line a question, the tags become
+ * titles (complete.ts), Alt+Q makes a line a question, the tags become
  * chips (tagset.ts), and every
  * change is saved on its own
  * a moment later. The text box stays in the form, kept in step, so the
@@ -79,7 +79,8 @@ function data<T>(id: string, fallback: T): T {
 /**
  * The line the cursor is on as a question: `> [!question] the line`, then
  * a quoted line under it for the answer, the cursor there. An empty line
- * waits for the question. Ctrl+Q everywhere: Cmd+Q would quit the browser.
+ * waits for the question. Alt+Q (Option+Q on a Mac): Ctrl+Q and Ctrl+Shift+Q
+ * quit Firefox, Cmd+Q quits any browser on a Mac.
  */
 function makeQuestion(view: EditorView): boolean {
   const { state } = view;
@@ -191,12 +192,12 @@ async function start(form: HTMLFormElement): Promise<void> {
       theme,
       EditorView.lineWrapping,
       EditorView.contentAttributes.of({ "aria-label": "Text", spellcheck: "true", autocapitalize: "sentences" }),
-      placeholder("Write here. [[ links a doc, Ctrl+Q makes a line a question."),
+      placeholder("Write here. [[ links a doc, Alt+Q makes a line a question."),
       autocompletion({ override: [linkSource(index, deck, self)], icons: false }),
       keymap.of([
         { key: "Mod-s", preventDefault: true, run: () => { void save(); return true; } },
         { key: "Mod-k", run: wrapLink },
-        { key: "Ctrl-q", preventDefault: true, run: makeQuestion },
+        { key: "Alt-q", preventDefault: true, run: makeQuestion },
         ...markdownKeymap,
         ...closeBracketsKeymap,
         ...completionKeymap,

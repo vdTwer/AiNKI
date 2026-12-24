@@ -64,17 +64,23 @@ fn new_doc_form(
     error: Option<&str>,
 ) -> Markup {
     html! {
-        (parent("/library", "Library"))
-        h1 { "New doc" }
+        (add_head("doc", "New doc", html! {}))
         (form_error(error))
-        form.set-rows method="post" action="/docs/new" {
-            label.set-row { span { "Title" } input.wide type="text" name="title" required autofocus value=(title) maxlength=(core_doc::TITLE_MAX); }
-            label.set-row { span { "Deck" }
-                select name="deck_id" {
-                    @for d in decks { option value=(d.id) selected[Some(d.id) == deck] { (deck_plain(&d.name)) } }
+        form method="post" action="/docs/new" {
+            section.set {
+                div.set-about { h2 { "Doc" } p { "Notes that explain a topic, with questions written right into the text." } }
+                div.set-rows {
+                    label.set-field { "Title"
+                        input type="text" name="title" required autofocus placeholder="e.g. Irregular verbs" value=(title) maxlength=(core_doc::TITLE_MAX);
+                    }
+                    label.set-field { "Namespace"
+                        select name="deck_id" {
+                            @for d in decks { option value=(d.id) selected[Some(d.id) == deck] { (deck_plain(&d.name)) } }
+                        }
+                    }
                 }
             }
-            div.form-foot { button.btn.primary type="submit" { "Make the doc" } }
+            div.form-foot.set-foot { button.btn.primary type="submit" { "Make the doc" } }
         }
     }
 }
@@ -89,7 +95,7 @@ pub(crate) async fn doc_new_page(
     if decks.is_empty() {
         return Ok(redirect_msg(
             "/decks/new",
-            "Docs live in decks: make one first.",
+            "Docs live in namespaces: make one first.",
         ));
     }
     let title = q.title.unwrap_or_default();
@@ -105,7 +111,7 @@ pub(crate) async fn doc_new_page(
     // From a link like [[Spanish/Verbs]]: the title without its deck.
     let shown = title.rsplit('/').next().unwrap_or_default().trim().to_string();
     Ok(layout_in(
-        Nav::Library,
+        Nav::Add,
         "New doc",
         Some(&user.0),
         new_doc_form(&decks, q.deck, &shown, None),
@@ -125,7 +131,7 @@ pub(crate) async fn doc_create(
             Some(msg) => {
                 let decks = app.decks(&access).await?;
                 Ok(form_again(layout_in(
-                    Nav::Library,
+                    Nav::Add,
                     "New doc",
                     Some(&user.0),
                     new_doc_form(&decks, Some(f.deck_id), &f.title, Some(&msg)),
@@ -255,7 +261,7 @@ fn doc_sheet(
                 (remembered(&opened.memory, &opened.open))
             }
             label.doc-deck { span.muted { "In " }
-                select name="deck_id" form="doc-form" aria-label="Deck" {
+                select name="deck_id" form="doc-form" aria-label="Namespace" {
                     @for d in decks { option value=(d.id) selected[d.id == doc.deck_id] { (deck_plain(&d.name)) } }
                 }
             }

@@ -1586,7 +1586,7 @@ mod http {
         .await;
         assert_eq!(res.status(), StatusCode::SEE_OTHER);
         assert_eq!(location(&res), path);
-        assert_eq!(flash(&res), "Deck saved.");
+        assert_eq!(flash(&res), "Namespace saved.");
         assert_eq!(app.deck(&a, deck.id).await.unwrap().name, "Spanish A1");
 
         let res =
