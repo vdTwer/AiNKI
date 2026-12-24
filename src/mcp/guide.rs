@@ -77,7 +77,7 @@ shows them all with why each is or isn't ready. One left for 30 days comes first
 
 Namespaces are only paths that keep things apart (Languages::Spanish, Work::Kubernetes). Pick a path that \
 fits what is there already (list_namespaces); a new path comes into being when something is written into \
-it. A namespace's description is a good place for its purpose: what should its questions teach in the end?
+it. An empty path is the top level, for what belongs to no namespace. A namespace's description is a good place for its purpose: what should its questions teach in the end?
 
 Solid means FSRS expects the person to keep a question for 21 days or more.";
 
