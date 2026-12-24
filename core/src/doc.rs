@@ -249,6 +249,74 @@ pub fn question_block(front: &str, back: &str) -> String {
     out
 }
 
+/// The passage a question comes from: the heading of its section, if it
+/// has one, and the text near it there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Passage {
+    pub heading: Option<String>,
+    pub text: String,
+}
+
+/// How many blocks of text a passage holds at most.
+const PASSAGE_BLOCKS: usize = 3;
+
+/// A heading block's level and text.
+fn as_heading(block: &str) -> Option<(usize, &str)> {
+    let level = block.bytes().take_while(|&b| b == b'#').count();
+    let rest = block.get(level..)?;
+    ((1..=6).contains(&level) && (rest.is_empty() || rest.starts_with(' ')))
+        .then(|| (level, rest.trim().trim_end_matches('#').trim_end()))
+}
+
+/// The passage of the question whose block starts at `at`.
+///
+/// It is the text of the question's section (from the heading above it to
+/// the next heading as high) without the questions: the blocks just before
+/// the question, else just after it. `None` when the section holds no text
+/// besides questions.
+#[must_use]
+pub fn passage(src: &str, at: usize) -> Option<Passage> {
+    let all = blocks(src);
+    let text = |r: &Range<usize>| src.get(r.clone()).unwrap_or_default();
+    let me = all.iter().position(|r| r.start == at)?;
+    let (before, after) = all.split_at(me);
+    let head = before
+        .iter()
+        .rposition(|r| as_heading(text(r)).is_some())
+        .and_then(|i| before.get(i).map(|r| (i, r)));
+    let (from, level, heading) = match head {
+        Some((i, r)) => {
+            let (level, t) = as_heading(text(r))?;
+            (i + 1, level, Some(t.to_string()))
+        }
+        None => (0, 0, None),
+    };
+    let prose = |r: &&Range<usize>| {
+        let t = text(r);
+        as_question(t).is_none() && as_heading(t).is_none()
+    };
+    let near: Vec<&Range<usize>> =
+        before.get(from..).unwrap_or_default().iter().filter(prose).collect();
+    let chosen: Vec<&Range<usize>> = if near.is_empty() {
+        after
+            .iter()
+            .skip(1)
+            .take_while(|r| {
+                as_heading(text(r)).is_none_or(|(l, _)| level != 0 && l > level)
+            })
+            .filter(prose)
+            .take(PASSAGE_BLOCKS)
+            .collect()
+    } else {
+        near.into_iter().rev().take(PASSAGE_BLOCKS).rev().collect()
+    };
+    if chosen.is_empty() {
+        return None;
+    }
+    let text = chosen.iter().map(|r| text(r)).collect::<Vec<_>>().join("\n\n");
+    Some(Passage { heading, text })
+}
+
 /// Where each top-level block of a doc is, from the start of its first line
 /// to the end of its last (without the line break). What lies between two
 /// blocks is blank lines.

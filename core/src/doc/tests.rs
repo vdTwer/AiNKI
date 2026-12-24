@@ -241,3 +241,34 @@ fn questions_render_with_their_answer_or_none() {
     assert!(html.contains(r#"<div class="doc-q open">"#), "{html}");
     assert!(html.contains("No answer yet."), "{html}");
 }
+
+#[test]
+fn a_question_comes_from_the_text_of_its_section() {
+    let src = "# Leaves\n\nIntro.\n\n## Color\n\nOne.\n\nTwo.\n\nThree.\n\nFour.\n\n> [!question] Why green?\n> Chlorophyll.\n\nAfter.\n\n## Fall\n\n> [!question] Why red?\n\nAnthocyanins show.\n\n### Deeper\n\nDeep.\n\n## End\n\n> [!question] Alone?";
+    let qs = questions(src);
+    let at = |i: usize| qs[i].range.start;
+    // The three blocks just before it in its section.
+    assert_eq!(
+        passage(src, at(0)),
+        Some(Passage {
+            heading: Some("Color".into()),
+            text: "Two.\n\nThree.\n\nFour.".into()
+        })
+    );
+    // Nothing before it: what follows, down to the next heading as high.
+    assert_eq!(
+        passage(src, at(1)),
+        Some(Passage {
+            heading: Some("Fall".into()),
+            text: "Anthocyanins show.\n\nDeep.".into()
+        })
+    );
+    // A section of questions only has no passage.
+    assert_eq!(passage(src, at(2)), None);
+    assert_eq!(passage(src, 1), None);
+    let plain = "Text.\n\n> [!question] Q?\n> A.";
+    assert_eq!(
+        passage(plain, questions(plain)[0].range.start),
+        Some(Passage { heading: None, text: "Text.".into() })
+    );
+}
