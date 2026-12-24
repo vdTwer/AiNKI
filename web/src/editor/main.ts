@@ -2,7 +2,8 @@
  * The doc editor. On a doc's page (form#doc-form) it replaces the rendered
  * text and the plain text box with one CodeMirror editor: blocks show
  * rendered until the cursor enters them (preview.ts), `[[` completes
- * titles (complete.ts), the tags become chips (tagset.ts), and every
+ * titles (complete.ts), Ctrl+Q makes a line a question, the tags become
+ * chips (tagset.ts), and every
  * change is saved on its own
  * a moment later. The text box stays in the form, kept in step, so the
  * form still says what is saved.
@@ -73,6 +74,26 @@ function data<T>(id: string, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+/**
+ * The line the cursor is on as a question: `> [!question] the line`, then
+ * a quoted line under it for the answer, the cursor there. An empty line
+ * waits for the question. Ctrl+Q everywhere: Cmd+Q would quit the browser.
+ */
+function makeQuestion(view: EditorView): boolean {
+  const { state } = view;
+  const line = state.doc.lineAt(state.selection.main.head);
+  const text = line.text.trim();
+  if (text.startsWith(">")) return true;
+  const head = `> [!question] ${text}`;
+  const insert = text ? `${head}\n> ` : head;
+  view.dispatch({
+    changes: { from: line.from, to: line.to, insert },
+    selection: EditorSelection.cursor(line.from + insert.length),
+    scrollIntoView: true,
+  });
+  return true;
 }
 
 /** `[[`selection`]]`, or `[[]]` with the cursor inside. */
@@ -158,11 +179,12 @@ async function start(form: HTMLFormElement): Promise<void> {
       theme,
       EditorView.lineWrapping,
       EditorView.contentAttributes.of({ "aria-label": "Text", spellcheck: "true", autocapitalize: "sentences" }),
-      placeholder("Write here. [[ links a doc."),
+      placeholder("Write here. [[ links a doc, Ctrl+Q makes a line a question."),
       autocompletion({ override: [linkSource(index, deck, self)], icons: false }),
       keymap.of([
         { key: "Mod-s", preventDefault: true, run: () => { void save(); return true; } },
         { key: "Mod-k", run: wrapLink },
+        { key: "Ctrl-q", preventDefault: true, run: makeQuestion },
         ...markdownKeymap,
         ...closeBracketsKeymap,
         ...completionKeymap,
