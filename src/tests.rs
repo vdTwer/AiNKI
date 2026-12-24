@@ -1815,7 +1815,7 @@ mod http {
             form("/docs/new", "")
                 .header(header::ORIGIN, origin)
                 .header(header::COOKIE, cookie.clone())
-                .body(Body::from("namespace=Evil&title=Evil"))
+                .body(Body::from("path=Evil"))
                 .unwrap()
         };
         assert_eq!(

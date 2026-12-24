@@ -4,13 +4,21 @@ import { test, expect, sql } from '../support/fixtures.ts';
 
 test('a doc is written, linked and saved as you type', async ({ page, seed, account }) => {
   const deck = await seed.deck('Biology');
+  // A link to a doc not made yet makes it.
   await page.goto(`/docs/new?deck=${deck}&title=ATP`);
-  await page.getByRole('button', { name: 'Make the doc' }).click();
   await expect(page.locator('.cm-editor')).toBeVisible();
+  await expect(page.locator('input[name=title]')).toHaveValue('Biology::ATP');
 
-  await page.goto(`/docs/new?deck=${deck}`);
-  await page.locator('input[name=title]').fill('Cells');
-  await page.getByRole('button', { name: 'Make the doc' }).click();
+  // New doc makes one at once; its title says where it goes.
+  await page.goto('/library');
+  await page.getByRole('link', { name: 'New doc' }).click();
+  const title = page.locator('input[name=title]');
+  await expect(title).toBeFocused();
+  await expect(title).toHaveValue('Untitled');
+  await page.keyboard.type('Biology::Cells');
+  await page.keyboard.press('Enter');
+  await expect.poll(() => sql('SELECT d.name FROM docs JOIN decks d ON d.id = docs.deck_id WHERE docs.user_id = ? AND title = ?', account.id, 'Cells')).toEqual([{ name: 'Biology' }]);
+  await expect(title).toHaveValue('Biology::Cells');
   const editor = page.locator('.cm-content');
   await editor.click();
   await page.keyboard.type('# Cells\n\nEnergy comes from [[at');
@@ -45,7 +53,7 @@ test('a doc is written, linked and saved as you type', async ({ page, seed, acco
   await page.reload();
   await expect(page.locator('.doc-block h1')).toHaveText('Cells');
   await page.locator('.doc-block a.doc-link', { hasText: 'ATP' }).click();
-  await expect(page.locator('input[name=title]')).toHaveValue('ATP');
+  await expect(page.locator('input[name=title]')).toHaveValue('Biology::ATP');
   await page.getByText('More', { exact: true }).click();
   await expect(page.locator('.doc-linked')).toContainText('Cells');
 });

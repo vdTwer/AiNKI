@@ -642,11 +642,15 @@ fn asset_version() -> &'static str {
 
 /// Nested Anki decks arrive as "`Languages::Spanish`". The parents are shown
 /// as a quiet path, the deck's own name last: "Languages › Spanish".
+/// The top level, a namespace with no name, is "No namespace".
 fn deck_parts(name: &str) -> Vec<&str> {
     let parts: Vec<&str> =
         name.split("::").map(str::trim).filter(|p| !p.is_empty()).collect();
-    if parts.is_empty() { vec![name] } else { parts }
+    if parts.is_empty() { vec![TOP_LEVEL] } else { parts }
 }
+
+/// What the top level is called where a namespace needs a name.
+pub(crate) const TOP_LEVEL: &str = "No namespace";
 
 fn deck_title(name: &str) -> Markup {
     let parts = deck_parts(name);

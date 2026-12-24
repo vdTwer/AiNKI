@@ -34,15 +34,20 @@ async fn a_doc_is_made_written_and_saved() {
     let cookie = login_cookie(&app, "kolja").await;
 
     let res =
-        submit(&app, &cookie, "/docs/new", "namespace=Biology&title=Cells")
-            .await;
+        submit(&app, &cookie, "/docs/new", "path=Biology%3A%3ACells").await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
-    let at = location(&res).to_string();
-    let id: i64 = at.trim_start_matches("/docs/").parse().unwrap();
+    let made_at = location(&res).to_string();
+    let id: i64 = made_at
+        .trim_start_matches("/docs/")
+        .trim_end_matches("?new=1")
+        .parse()
+        .unwrap();
+    let at = format!("/docs/{id}");
+    assert_eq!(app.doc(&a, id).await.unwrap().deck_id, deck.id);
 
     // The editor saves as you write: 204, nothing else to send.
     let body = format!(
-        "title=Cells&namespace=Biology&body={}",
+        "title=Biology%3A%3ACells&body={}",
         urlencode("# Cells\n\nMade of [[Proteins]]. #bio")
     );
     let res = autosave(&app, &cookie, id, &body).await;
@@ -54,15 +59,45 @@ async fn a_doc_is_made_written_and_saved() {
     assert!(page.contains(r#"src="/editor.js?v="#), "{page}");
     assert!(page.contains(r#"id="doc-index""#), "{page}");
 
-    // A link to a doc not made yet offers to make it; once made, it goes
-    // there.
-    let res = send(
-        &app,
-        get(&format!("/docs/new?deck={}&title=Proteins", deck.id), &cookie),
-    )
-    .await;
+    // A link to a doc not made yet makes it when clicked on this site;
+    // from anywhere else it asks first. Once made, the link goes there.
+    let proteins = format!("/docs/new?deck={}&title=Proteins", deck.id);
+    let res = send(&app, get(&proteins, &cookie)).await;
     assert_eq!(res.status(), StatusCode::OK);
-    let made = app.create_doc(&a, deck.id, "Proteins", "").await.unwrap();
+    let ask = text(res).await;
+    assert!(
+        ask.contains("Make this doc?") && ask.contains("Biology › Proteins"),
+        "{ask}"
+    );
+    assert_eq!(app.doc_index(&a).await.unwrap().len(), 1);
+    let ours = |path: &str| {
+        Request::get(path)
+            .header(header::COOKIE, &cookie)
+            .header("sec-fetch-site", "same-origin")
+            .body(Body::empty())
+            .unwrap()
+    };
+    let res = send(&app, ours(&proteins)).await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let index = app.doc_index(&a).await.unwrap();
+    let made = index.iter().find(|e| e.title == "Proteins").unwrap();
+    assert_eq!(location(&res), format!("/docs/{}?new=1", made.id));
+    assert_eq!(made.deck_id, deck.id);
+    // New doc alone: "Untitled" at the top level, then "Untitled 2".
+    send(&app, ours("/docs/new")).await;
+    send(&app, ours("/docs/new")).await;
+    let index = app.doc_index(&a).await.unwrap();
+    let untitled: Vec<(&str, &str)> = index
+        .iter()
+        .filter(|e| e.title.starts_with("Untitled"))
+        .map(|e| (e.deck.as_str(), e.title.as_str()))
+        .collect();
+    assert_eq!(untitled, [("", "Untitled"), ("", "Untitled 2")]);
+    // Its page holds the path in the title, and the top level is none.
+    let page =
+        text(send(&app, get(&format!("/docs/{}", made.id), &cookie)).await)
+            .await;
+    assert!(page.contains(r#"value="Biology::Proteins""#), "{page}");
     let res = send(
         &app,
         get(&format!("/docs/new?deck={}&title=proteins", deck.id), &cookie),
@@ -72,29 +107,25 @@ async fn a_doc_is_made_written_and_saved() {
 
     // A title the deck already has: the editor gets the reason as text.
     let res =
-        autosave(&app, &cookie, made.id, "title=cells&namespace=Biology&body=")
+        autosave(&app, &cookie, made.id, "title=Biology%3A%3Acells&body=")
             .await;
     assert_eq!(res.status(), StatusCode::CONFLICT);
     assert!(text(res).await.contains("already has a doc"));
 
     // Without JavaScript the form saves and comes back to the doc; Windows
     // line breaks from the text box become plain ones.
-    let res = submit(
-        &app,
-        &cookie,
-        &at,
-        "title=Cells&namespace=Biology&body=a%0D%0Ab",
-    )
-    .await;
+    let res =
+        submit(&app, &cookie, &at, "title=Biology%3A%3ACells&body=a%0D%0Ab")
+            .await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     assert_eq!(flash(&res), "Saved.");
     assert_eq!(app.doc(&a, id).await.unwrap().body, "a\nb");
 
     // Lists by tag and the deck page show it.
-    let tagged = "title=Cells&namespace=Biology&body=b&tags=Bio+%23cells";
+    let tagged = "title=Biology%3A%3ACells&body=b&tags=Bio+%23cells";
     autosave(&app, &cookie, id, tagged).await;
     assert_eq!(app.doc(&a, id).await.unwrap().tags, ["bio", "cells"]);
-    let bad = "title=Cells&namespace=Biology&body=b&tags=a%23b";
+    let bad = "title=Biology%3A%3ACells&body=b&tags=a%23b";
     let res = autosave(&app, &cookie, id, bad).await;
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     assert!(text(res).await.contains("“a#b” isn't a tag"));
@@ -134,13 +165,9 @@ async fn other_peoples_docs_stay_out_of_reach() {
     let theirs = login_cookie(&app, "mallory").await;
     let res = send(&app, get(&format!("/docs/{}", doc.id), &theirs)).await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
-    let res = autosave(
-        &app,
-        &theirs,
-        doc.id,
-        "title=Stolen&namespace=Biology&body=x",
-    )
-    .await;
+    let res =
+        autosave(&app, &theirs, doc.id, "title=Biology%3A%3AStolen&body=x")
+            .await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
     let res =
         submit(&app, &theirs, &format!("/docs/{}/delete", doc.id), "").await;
@@ -149,8 +176,7 @@ async fn other_peoples_docs_stay_out_of_reach() {
     assert!(app.decks(&m).await.unwrap().is_empty());
     // The same path is a namespace of their own, apart from Kolja's.
     let res =
-        submit(&app, &theirs, "/docs/new", "namespace=Biology&title=Mine")
-            .await;
+        submit(&app, &theirs, "/docs/new", "path=Biology%3A%3AMine").await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     let mine = app.decks(&m).await.unwrap();
     assert_eq!(mine.len(), 1);
@@ -223,11 +249,8 @@ async fn an_answerless_card_is_an_open_question_answered_in_library() {
         "{all}"
     );
     assert!(!all.contains("/decks/new"), "{all}");
-    let new_doc = text(send(&app, get("/docs/new", &cookie)).await).await;
-    assert!(
-        new_doc.contains(r#"<a href="/docs/new" aria-current="page">Doc</a>"#),
-        "{new_doc}"
-    );
+    let add = text(send(&app, get("/cards/new", &cookie)).await).await;
+    assert!(add.contains(r#"<a href="/docs/new">Doc</a>"#), "{add}");
 
     // Answered in place: a card; dropped: gone.
     let (stoma, red) = (offers[0].question.id, offers[1].question.id);
