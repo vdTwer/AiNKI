@@ -1126,7 +1126,8 @@
     &:focus { outline: none; }
     &::placeholder { color: var(--faint); }
   }
-  /* The tag set: one row of chips under the title, then a quiet field to
+  /* The tag set: one row of mono labels in hairline boxes under the
+     title (tags read as labels, apart from the prose), then a quiet field to
      add one; a faint × takes a chip off. Without JavaScript it is the
      plain field. */
   .doc-tagset {
@@ -1137,9 +1138,9 @@
     & input.tag-add { width: 7rem; &.bad { color: var(--danger); } }
     & ul.tag-chips { display: contents; }
     & li {
-      display: inline-flex; align-items: center; padding: .1rem .3rem .1rem .6rem; border-radius: 999px;
-      background: color-mix(in srgb, var(--accent) 10%, transparent);
-      font: 500 .8125rem/1.4 var(--sans); color: var(--accent);
+      display: inline-flex; align-items: center; padding: .1rem .3rem .1rem .45rem; border-radius: 4px;
+      background: var(--soft); box-shadow: inset 0 0 0 1px var(--line);
+      font: 400 .78rem/1.4 var(--mono); color: var(--ink);
     }
     & a.tag { color: inherit; &:hover { text-decoration: underline; } }
     & .tag-off { min-height: 0; padding: 0 .25rem; border: 0; background: none; font: inherit; color: inherit; opacity: .45; cursor: pointer; &:hover, &:focus-visible { opacity: 1; } }
