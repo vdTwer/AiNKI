@@ -266,7 +266,8 @@ fn doc_sheet(
     let tag_names: Vec<&str> = tags.iter().map(|(t, _)| t.as_str()).collect();
     html! {
         (flash(msg))
-        p.crumb { a href="/docs" { "Docs" } " / " a href=(format!("/decks/{}", doc.deck_id)) { (deck_plain(deck_name)) } " /" }
+        // The namespace is the crumb: the deck's path, to the deck.
+        p.crumb { a href=(format!("/decks/{}", doc.deck_id)) { (deck_path(deck_name)) } " /" }
         (form_error(error))
         form.doc #doc-form method="post" action=(format!("/docs/{}", doc.id)) data-doc=(doc.id) data-deck=(doc.deck_id) {
             input.doc-title type="text" name="title" value=(doc.title) required maxlength=(core_doc::TITLE_MAX) aria-label="Title";
@@ -276,35 +277,39 @@ fn doc_sheet(
                 textarea name="body" rows="18" spellcheck="true" aria-label="Text" { (doc.body) }
             }
             div.doc-foot {
-                label.doc-deck { span.muted { "In " }
-                    select name="deck_id" aria-label="Deck" {
-                        @for d in decks { option value=(d.id) selected[d.id == doc.deck_id] { (deck_plain(&d.name)) } }
-                    }
-                }
                 span.doc-status.muted.small role="status" {}
                 button.btn.doc-save type="submit" { "Save" }
             }
             script #doc-index type="application/json" { (PreEscaped(index_json(index))) }
             script #doc-tags type="application/json" { (PreEscaped(serde_json::to_string(&tag_names).unwrap_or_default().replace("</", "<\\/"))) }
         }
-        @if !linked.is_empty() {
-            section.doc-linked {
-                h2.label { "Linked from" }
-                ul.list {
-                    @for e in linked {
-                        li { a.row href=(format!("/docs/{}", e.id)) {
-                            span.grow { (e.title) }
-                            @if e.deck_id != doc.deck_id { span.muted.small { (deck_plain(&e.deck)) } }
-                        } }
+        // Everything but the text waits behind one quiet "More".
+        details.doc-more {
+            summary { "More" }
+            label.doc-deck { span.muted { "In " }
+                select name="deck_id" form="doc-form" aria-label="Deck" {
+                    @for d in decks { option value=(d.id) selected[d.id == doc.deck_id] { (deck_plain(&d.name)) } }
+                }
+            }
+            @if !linked.is_empty() {
+                section.doc-linked {
+                    h2.label { "Linked from" }
+                    ul.list {
+                        @for e in linked {
+                            li { a.row href=(format!("/docs/{}", e.id)) {
+                                span.grow { (e.title) }
+                                @if e.deck_id != doc.deck_id { span.muted.small { (deck_plain(&e.deck)) } }
+                            } }
+                        }
                     }
                 }
             }
-        }
-        details.danger {
-            summary { "Delete this doc" }
-            form method="post" action=(format!("/docs/{}/delete", doc.id)) {
-                p { "The doc goes for good. Links to it stay in other docs and offer to make it again." }
-                button.btn.danger type="submit" { "Delete " (doc.title) }
+            details.danger {
+                summary { "Delete this doc" }
+                form method="post" action=(format!("/docs/{}/delete", doc.id)) {
+                    p { "The doc goes for good. Links to it stay in other docs and offer to make it again." }
+                    button.btn.danger type="submit" { "Delete " (doc.title) }
+                }
             }
         }
         script type="module" src=(format!("/editor.js?v={}", asset_version())) {}
@@ -316,6 +321,13 @@ pub(crate) struct DocForm {
     title: String,
     deck_id: i64,
     body: String,
+}
+
+/// A deck's path for a crumb: "Languages / Spanish".
+fn deck_path(name: &str) -> String {
+    let parts: Vec<&str> =
+        name.split("::").map(str::trim).filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() { name.to_string() } else { parts.join(" / ") }
 }
 
 /// Saves a doc. The editor saves as you write (header

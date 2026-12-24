@@ -1105,9 +1105,9 @@
 @layer pages {
   /* Docs, as a page you write on: the title is the heading, the text runs
      in the card serif on the card measure, links are underlined ink (a
-     doc not made yet: dashed and muted), tags are small mono. Deck, saved
-     state and the one Save (only without JavaScript) sit in one quiet line
-     under the text. The editor's own parts are styled in editor.ts. */
+     doc not made yet: dashed and muted), tags are small mono. The saved
+     state (and Save, only without JavaScript) sits under the text; deck,
+     backlinks and delete wait behind one faint "More". The editor's own parts are styled in editor.ts. */
   .page-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
   nav.doc-tags {
     display: flex; flex-wrap: wrap; gap: .25rem .9rem; margin-top: 1.5rem;
@@ -1154,11 +1154,16 @@
     &:has(> :first-child:is(h1, h2, h3, h4, h5, h6)) { padding-top: .6em; }
   }
   details.doc-source { margin-top: 1.5rem; & textarea { display: block; width: 100%; margin-top: .75rem; padding: .75rem; border: 1px solid var(--edge); border-radius: var(--r); background: var(--bg); font: 400 15px/1.55 var(--mono); } }
-  .doc-foot { display: flex; align-items: center; gap: 1rem; margin-top: 2.5rem; padding-top: .75rem; border-top: 1px solid var(--line); font-size: .875rem; }
-  .doc-deck { display: flex; align-items: center; gap: .25rem; margin: 0; }
-  .doc-deck select { padding: .1rem .2rem; border: 0; background: none; color: var(--muted); &:hover { color: var(--ink); } }
+  .doc-foot { display: flex; align-items: center; gap: 1rem; min-height: 1.5rem; margin-top: 1rem; font-size: .875rem; }
   .doc-status { margin-left: auto; &.problem { color: var(--danger); } }
   /* With the editor, it is the view, the text box and Save at once. */
   form.doc.live :is(.doc-view, .doc-source, .doc-save) { display: none; }
-  .doc-linked { margin-top: 3rem; & h2.label { margin: 0 0 .5rem; } }
+  details.doc-more {
+    margin-top: 1.5rem;
+    & > summary { min-height: 2rem; color: var(--faint); font-size: .875rem; &:hover { color: var(--muted); } }
+    & > :is(label, section, details) { margin-top: 1.25rem; }
+  }
+  .doc-deck { display: flex; align-items: baseline; gap: .25rem; width: fit-content; font-size: .875rem; }
+  .doc-deck select { width: auto; padding: .1rem .2rem; border: 0; background: none; color: var(--muted); &:hover { color: var(--ink); } }
+  .doc-linked h2.label { margin: 0 0 .5rem; }
 }

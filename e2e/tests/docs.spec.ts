@@ -27,5 +27,6 @@ test('a doc is written, linked and saved as you type', async ({ page, seed, acco
   await expect(page.locator('.doc-block h1')).toHaveText('Cells');
   await page.locator('.doc-block a.doc-link', { hasText: 'ATP' }).click();
   await expect(page.locator('input[name=title]')).toHaveValue('ATP');
+  await page.getByText('More', { exact: true }).click();
   await expect(page.locator('.doc-linked')).toContainText('Cells');
 });
