@@ -341,3 +341,39 @@ async fn all_done_offers_ready_open_questions() {
     assert!(page.contains("Why red in autumn?"), "{page}");
     assert!(page.contains(r#"name="back_to" value="/study""#), "{page}");
 }
+
+#[tokio::test]
+async fn a_docs_more_shows_what_you_remember() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let deck = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let cookie = login_cookie(&app, "kolja").await;
+    let doc = app
+        .create_doc(
+            &a,
+            deck.id,
+            "Leaves",
+            "> [!question] Green?\n> Chlorophyll.\n\n> [!question] Where?\n> In leaves.\n\n> [!question] Why red?",
+        )
+        .await
+        .unwrap();
+    let ids: Vec<i64> =
+        app.doc_cards(&a, doc.id).await.unwrap().iter().map(|c| c.id).collect();
+    sqlx::query(
+        "UPDATE cards SET state = 2, stability = 40.0, difficulty = 5.0,
+         last_review = ? WHERE id = ?",
+    )
+    .bind(now() - 86_400)
+    .bind(ids[0])
+    .execute(&app.db)
+    .await
+    .unwrap();
+    let page =
+        text(send(&app, get(&format!("/docs/{}", doc.id), &cookie)).await)
+            .await;
+    assert!(page.contains("What you remember"), "{page}");
+    assert!(page.contains("One of two questions is solid."), "{page}");
+    assert!(page.contains("solid, 40 days"), "{page}");
+    assert!(page.contains("not tested yet"), "{page}");
+    assert!(page.contains("Why red?"), "{page}");
+}

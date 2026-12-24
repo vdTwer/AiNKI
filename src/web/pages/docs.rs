@@ -6,7 +6,7 @@
 
 use ainki_core::doc::{self as core_doc, Context, Entry};
 
-use crate::service::{Doc, DocEdit, DocSummary};
+use crate::service::{Doc, DocEdit, DocSummary, Memory, Offer, Readiness};
 #[allow(
     clippy::wildcard_imports,
     reason = "a page sees the shared web plumbing and its sibling pages, as when they were one file"
@@ -151,6 +151,10 @@ pub(crate) struct DocAt {
 struct Opened {
     msg: Option<String>,
     error: Option<String>,
+    /// The doc's questions, with how well each is remembered, and its open
+    /// questions, for "What you remember" under More.
+    memory: Vec<(Card, Memory)>,
+    open: Vec<Offer>,
     /// The end of the question's block, counted as the editor counts
     /// (UTF-16 code units).
     at: Option<usize>,
@@ -172,8 +176,14 @@ pub(crate) async fn doc_page(
         app.backlinks(&access, id),
         app.doc_tags(&access),
     )?;
+    let (memory, offers) =
+        tokio::try_join!(app.doc_memory(&access, id), app.offers(&access),)?;
+    let open =
+        offers.into_iter().filter(|o| o.question.doc_id == Some(id)).collect();
     let mut opened = Opened {
         msg,
+        memory,
+        open,
         back: (q.study == Some(1)).then(|| study_url(q.deck)),
         ..Opened::default()
     };
@@ -241,6 +251,9 @@ fn doc_sheet(
         // Everything but the text waits behind one quiet "More".
         details.doc-more {
             summary { "More" }
+            @if !opened.memory.is_empty() || !opened.open.is_empty() {
+                (remembered(&opened.memory, &opened.open))
+            }
             label.doc-deck { span.muted { "In " }
                 select name="deck_id" form="doc-form" aria-label="Deck" {
                     @for d in decks { option value=(d.id) selected[d.id == doc.deck_id] { (deck_plain(&d.name)) } }
@@ -268,6 +281,111 @@ fn doc_sheet(
             }
         }
         script type="module" src=(format!("/editor.js?v={}", asset_version())) {}
+    }
+}
+
+/// "What you remember": how solid each question of the doc is, and its
+/// open questions, with a line that sums it up.
+fn remembered(memory: &[(Card, Memory)], open: &[Offer]) -> Markup {
+    let solid = memory
+        .iter()
+        .filter(|(_, m)| matches!(m, Memory::Solid { .. }))
+        .count();
+    let fading = memory
+        .iter()
+        .filter(|(_, m)| matches!(m, Memory::Fading { .. }))
+        .count();
+    let n = num::usize_i64(memory.len());
+    let mut sum = String::new();
+    if n == 1 {
+        sum = if solid == 1 {
+            "The question is solid.".into()
+        } else {
+            "The question is not solid yet.".into()
+        };
+    } else if n > 1 && solid == 0 {
+        sum = format!(
+            "None of the {} is solid yet.",
+            format::count_words(n, "question")
+        );
+    } else if n > 1 {
+        let s = num::usize_i64(solid);
+        sum = format!(
+            "{} of {} {} solid.",
+            capitalized(&format::spelled(s)),
+            format::count_words(n, "question"),
+            format::agree(s, "is", "are")
+        );
+    }
+    if fading > 0 && n > 1 {
+        let verb = format::agree(num::usize_i64(fading), "is", "are");
+        sum.push_str(&format!(
+            " {} {verb} fading.",
+            capitalized(&format::spelled(num::usize_i64(fading)))
+        ));
+    }
+    html! {
+        section.doc-memory {
+            h2 { "What you remember" }
+            @if !sum.is_empty() { p { (sum) } }
+            ul.list {
+                @for (c, m) in memory {
+                    li { a.row href=(format!("/cards/{}", c.id)) {
+                        span.mark.q aria-hidden="true" {}
+                        span.grow { (markdown::plain(&c.front)) }
+                        span.muted.small { (memory_words(*m)) }
+                        progress.recall max="1" value=(format!("{:.2}", recall_of(*m))) title=(format!("Recall now: {}", format::percent(Some(recall_of(*m))))) {}
+                    } }
+                }
+                @for o in open {
+                    li { a.row href=(format!("/library/open#q{}", o.question.id)) {
+                        span.mark.open aria-hidden="true" {}
+                        span.grow { (markdown::plain(&o.question.front)) }
+                        span.muted.small { (match o.readiness {
+                            Readiness::Waiting { .. } | Readiness::Ready { .. } => "open, ready",
+                            _ => "open",
+                        }) }
+                        span.recall-none aria-hidden="true" {}
+                    } }
+                }
+            }
+        }
+    }
+}
+
+/// "Two" from "two".
+fn capitalized(word: &str) -> String {
+    let mut chars = word.chars();
+    chars
+        .next()
+        .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
+}
+
+/// How a question is remembered, in a few words.
+fn memory_words(m: Memory) -> String {
+    match m {
+        Memory::New => "not tested yet".into(),
+        Memory::Solid { days, .. } => {
+            format!("solid, {}", format::count(days, "day"))
+        }
+        Memory::Fading { missed_today: true, .. } => {
+            "fading, missed today".into()
+        }
+        Memory::Fading { recall, .. } => {
+            format!("fading, {} recall", format::percent(Some(recall)))
+        }
+        Memory::Growing { days, .. } => {
+            format!("growing, {}", format::count(days, "day"))
+        }
+    }
+}
+
+const fn recall_of(m: Memory) -> f64 {
+    match m {
+        Memory::New => 0.0,
+        Memory::Solid { recall, .. }
+        | Memory::Fading { recall, .. }
+        | Memory::Growing { recall, .. } => recall,
     }
 }
 

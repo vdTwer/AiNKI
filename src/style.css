@@ -1152,6 +1152,21 @@
     & .miss-foot .btn { min-height: 52px; min-width: 15rem; font-size: 15px; font-weight: 500; }
     & .miss-foot .fix { color: var(--accent); }
   }
+  /* A doc's More: what you remember of it, a recall bar per question. */
+  .doc-memory {
+    margin-top: 1.5rem;
+    & h2 { margin: 0 0 .5rem; }
+    & ul.list { margin-top: .75rem; }
+    & a.row { min-height: 2.75rem; gap: .6rem; }
+    & .mark { color: var(--muted); }
+    & progress.recall {
+      flex: none; width: 56px; height: 4px; border: 0; appearance: none; background: var(--line); color: var(--accent);
+      &::-webkit-progress-bar { background: var(--line); }
+      &::-webkit-progress-value { background: var(--accent); }
+      &::-moz-progress-bar { background: var(--accent); }
+    }
+    & .recall-none { flex: none; width: 56px; }
+  }
   .back-study { margin: 0 0 1.5rem; font-size: .875rem; & a { color: var(--muted); &:hover { color: var(--accent); } } }
   .session-end .ready-offers { margin-top: 48px; & .small { margin-top: 1rem; } }
   .open-foot { margin-top: 1.5rem; max-width: 40rem; }

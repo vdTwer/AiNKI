@@ -147,6 +147,47 @@ pub fn rank(
     offers
 }
 
+/// How well a question is remembered, for a doc's "What you remember".
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Memory {
+    /// Not tested yet.
+    New,
+    /// Expected to last `days` days or more: solid.
+    Solid { days: i64, recall: f64 },
+    /// Recall has dropped under 80%, or it was missed today.
+    Fading { recall: f64, missed_today: bool },
+    /// On its way: tested, not solid yet.
+    Growing { days: i64, recall: f64 },
+}
+
+impl Memory {
+    /// How a question is remembered: from its stability, how likely
+    /// recall is now, and whether it was missed since `today_from`.
+    #[must_use]
+    pub fn of(
+        state: CardState,
+        stability: Option<f64>,
+        last_review: Option<i64>,
+        recall: Option<f64>,
+        today_from: i64,
+    ) -> Self {
+        let (Some(stability), Some(recall)) = (stability, recall) else {
+            return Self::New;
+        };
+        let days = num::f64_i64(stability.round());
+        let missed_today = state == CardState::Relearning
+            && last_review.is_some_and(|t| t >= today_from);
+        if missed_today || recall < 0.8 {
+            Self::Fading { recall, missed_today }
+        } else if stability >= SOLID_DAYS {
+            Self::Solid { days, recall }
+        } else {
+            Self::Growing { days, recall }
+        }
+    }
+}
+
 /// How many questions (cards) and open questions a doc or a deck has.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -439,6 +480,41 @@ impl App {
         self.update_doc(access, doc.id, edit).await
     }
 
+    /// A doc's questions with how well each is remembered, in its order.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` if the doc isn't the user's; `Internal` if the database
+    /// or the FSRS parameters fail.
+    pub async fn doc_memory(
+        &self,
+        access: &Access,
+        doc_id: i64,
+    ) -> Result<Vec<(Card, Memory)>> {
+        let cards = self.doc_cards(access, doc_id).await?;
+        let book = self.param_book(access).await?;
+        let clock = access.user.clock();
+        let today_from = clock.day_start(clock.today());
+        cards
+            .into_iter()
+            .map(|c| {
+                let decay = scheduler::decay_for(book.for_deck(c.deck_id))
+                    .map_err(|e| AppError::Internal(e.into()))?;
+                let recall =
+                    scheduler::retrievability(&c.sched(), decay, &clock)
+                        .map(f64::from);
+                let memory = Memory::of(
+                    c.card_state(),
+                    c.stability,
+                    c.last_review,
+                    recall,
+                    today_from,
+                );
+                Ok((c, memory))
+            })
+            .collect()
+    }
+
     /// Questions and open questions per doc, and per deck for those in no
     /// doc, for Library.
     ///
@@ -481,7 +557,8 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{OpenQuestion, Readiness, rank};
+    use super::{Memory, OpenQuestion, Readiness, rank};
+    use crate::scheduler::CardState;
 
     const DAY: i64 = 86_400;
 
@@ -551,5 +628,35 @@ mod tests {
         old.offered_at = Some(now - 10 * DAY);
         let ranked = rank(vec![old], &[], &[], now);
         assert_eq!(ranked.first().map(|o| o.readiness), Some(Readiness::Alone));
+    }
+
+    #[test]
+    fn a_question_is_solid_growing_fading_or_new() {
+        use CardState::{New, Relearning, Review};
+        let at = Some(10 * DAY);
+        let today = 20 * DAY;
+        assert_eq!(
+            Memory::of(Review, Some(30.4), at, Some(0.95), today),
+            Memory::Solid { days: 30, recall: 0.95 }
+        );
+        assert_eq!(
+            Memory::of(Review, Some(30.4), at, Some(0.7), today),
+            Memory::Fading { recall: 0.7, missed_today: false }
+        );
+        assert_eq!(
+            Memory::of(Review, Some(4.0), at, Some(0.9), today),
+            Memory::Growing { days: 4, recall: 0.9 }
+        );
+        assert_eq!(
+            Memory::of(
+                Relearning,
+                Some(4.0),
+                Some(today + 5),
+                Some(0.9),
+                today
+            ),
+            Memory::Fading { recall: 0.9, missed_today: true }
+        );
+        assert_eq!(Memory::of(New, None, None, None, 0), Memory::New);
     }
 }
