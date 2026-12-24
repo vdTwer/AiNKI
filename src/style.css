@@ -33,6 +33,14 @@
     --mono: "Geist Mono", ui-monospace, monospace;
     --serif: Newsreader, Georgia, serif;
     --r: 6px;
+    /* The marks: open question, question, doc (one ink stroke on Geist's em,
+       in src/static/marks). As masks, so they take the text color. */
+    --mark-q: url("/marks/question.svg");
+    --mark-q-w: 0.894em;
+    --mark-open: url("/marks/open-question.svg");
+    --mark-open-w: 0.842em;
+    --mark-doc: url("/marks/doc.svg");
+    --mark-doc-w: 0.682em;
     --tap: 2.75rem;
     --col: 880px;
     /* Card text and its buttons: a comfortable line inside the column. */
@@ -103,6 +111,14 @@
 }
 
 @layer parts {
+  /* A mark in running text: as tall as the letters, sitting on their line. */
+  .mark {
+    display: inline-block; flex: none; width: var(--mark-w); height: 1em; vertical-align: -.2em;
+    background: currentColor; mask: var(--mark) center / contain no-repeat;
+    &.q { --mark: var(--mark-q); --mark-w: var(--mark-q-w); }
+    &.open { --mark: var(--mark-open); --mark-w: var(--mark-open-w); }
+    &.doc { --mark: var(--mark-doc); --mark-w: var(--mark-doc-w); }
+  }
   /* The menu: the name, then the pages, on one line that scrolls if it must. */
   nav.top {
     display: flex;
@@ -1161,6 +1177,21 @@
     & hr { margin: 1em 0; }
     & a { text-decoration: underline; text-decoration-color: var(--edge); text-underline-offset: 3px; &:hover { text-decoration-color: currentColor; } }
     & a.doc-link.new { color: var(--muted); text-decoration-style: dashed; }
+  }
+  /* A question in a doc: its mark hangs left of it, the question in the
+     interface face, the answer in the text's. An open one says it has no
+     answer yet. */
+  .doc-text .doc-q {
+    position: relative; margin: 0 0 .75em;
+    &::before {
+      content: ""; position: absolute; left: -1.6em; top: .28em; width: var(--mark-q-w); height: 1em;
+      background: var(--muted); mask: var(--mark-q) center / contain no-repeat;
+    }
+    &.open::before { width: var(--mark-open-w); mask-image: var(--mark-open); }
+    & .doc-q-front { font: 500 1.0625rem/1.5 var(--sans); letter-spacing: -.01em; & > * { margin: 0; } }
+    & .doc-q-back > :last-child { margin-bottom: 0; }
+    & .doc-q-none { margin: 0; font-style: italic; color: var(--muted); }
+    @media (width < 760px) { padding-left: 1.4em; &::before { left: 0; } }
   }
   /* In the editor every block is its own: the gaps are the blank lines. */
   .doc-block.doc-text {

@@ -96,6 +96,9 @@ const FAVICON_SVG: &str = include_str!("../static/favicon.svg");
 const FONT_GEIST: &[u8] = include_bytes!("../static/fonts/geist.woff2");
 const FONT_MONO: &[u8] = include_bytes!("../static/fonts/geist-mono.woff2");
 const FONT_SERIF: &[u8] = include_bytes!("../static/fonts/newsreader.woff2");
+const MARK_QUESTION: &[u8] = include_bytes!("../static/marks/question.svg");
+const MARK_OPEN: &[u8] = include_bytes!("../static/marks/open-question.svg");
+const MARK_DOC: &[u8] = include_bytes!("../static/marks/doc.svg");
 const FAVICON_PNG: &[u8] = include_bytes!("../static/favicon-32.png");
 const TOUCH_ICON_PNG: &[u8] = include_bytes!("../static/apple-touch-icon.png");
 
@@ -309,6 +312,20 @@ pub fn router(app: AppState) -> Router {
         .route(
             "/fonts/newsreader.woff2",
             get(|| async { static_file("font/woff2", FONT_SERIF, false) }),
+        )
+        .route(
+            "/marks/question.svg",
+            get(|| async {
+                static_file("image/svg+xml", MARK_QUESTION, false)
+            }),
+        )
+        .route(
+            "/marks/open-question.svg",
+            get(|| async { static_file("image/svg+xml", MARK_OPEN, false) }),
+        )
+        .route(
+            "/marks/doc.svg",
+            get(|| async { static_file("image/svg+xml", MARK_DOC, false) }),
         )
         .route(
             "/favicon.svg",

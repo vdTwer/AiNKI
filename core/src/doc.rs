@@ -9,6 +9,10 @@
 //! - Tags belong to the doc as a whole, kept beside its text, never in it
 //!   (a place in a doc is a heading). A tag is compared in lower case and
 //!   may hold letters, digits, `_`, `-` and `/`, but not only digits.
+//! - A question is a callout, `> [!question] Why are leaves green?`, with
+//!   its answer on the quoted lines under it. One without an answer is an
+//!   open question. Each is a card (or an open question) of its own, kept
+//!   in step with the doc.
 //! - A doc is a run of top-level blocks (paragraphs, lists, headings, ...).
 //!   It is rendered block by block, so the editor can render the blocks the
 //!   cursor is not in with the same code and get the same HTML.
@@ -167,6 +171,82 @@ pub fn tag_set(input: &str) -> Result<Vec<String>, String> {
         return Err(format!("a doc can have at most {TAGS_MAX} tags"));
     }
     Ok(tags)
+}
+
+/// A question in a doc: what it asks, its answer (empty while it is
+/// open), and where its block is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Question {
+    pub front: String,
+    pub back: String,
+    pub range: Range<usize>,
+}
+
+impl Question {
+    /// No answer yet.
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        self.back.is_empty()
+    }
+}
+
+/// The marker that makes a quote a question, in any case.
+const QUESTION: &str = "[!question]";
+
+/// A block's question and answer, if it is a question: a quote whose
+/// first line starts with `[!question]` (Obsidian's callout, `+` or `-`
+/// after it allowed). The question is the rest of that line, or the first
+/// line under it when that is empty.
+fn as_question(block: &str) -> Option<(String, String)> {
+    let mut lines = block.lines().map(|l| {
+        let l = l.trim_start();
+        let l = l.strip_prefix('>').unwrap_or(l);
+        l.strip_prefix(' ').unwrap_or(l)
+    });
+    let first = lines.next()?.trim_start();
+    let head = first.get(..QUESTION.len())?;
+    if !head.eq_ignore_ascii_case(QUESTION)
+        || !block.trim_start().starts_with('>')
+    {
+        return None;
+    }
+    let mut rest: Vec<&str> = lines.collect();
+    let title = first[QUESTION.len()..].trim_start_matches(['+', '-']).trim();
+    let front = if title.is_empty() {
+        let at = rest.iter().position(|l| !l.trim().is_empty())?;
+        rest.drain(..=at).next_back()?.trim().to_string()
+    } else {
+        title.to_string()
+    };
+    let back = rest.join("\n").trim_matches('\n').trim_end().to_string();
+    Some((front, back))
+}
+
+/// The questions of a doc, in order.
+#[must_use]
+pub fn questions(src: &str) -> Vec<Question> {
+    blocks(src)
+        .into_iter()
+        .filter_map(|r| {
+            let (front, back) = as_question(src.get(r.clone())?)?;
+            Some(Question { front, back, range: r })
+        })
+        .collect()
+}
+
+/// A question written as its block. The question stays on one line.
+#[must_use]
+pub fn question_block(front: &str, back: &str) -> String {
+    let front = front.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = format!("> {QUESTION} {front}");
+    for line in back.trim().lines() {
+        out.push_str("\n>");
+        if !line.is_empty() {
+            out.push(' ');
+            out.push_str(line);
+        }
+    }
+    out
 }
 
 /// Where each top-level block of a doc is, from the start of its first line
@@ -421,13 +501,33 @@ fn link_start(
     format!(r#"<a href="{}"{title} rel="{REL}">"#, esc(&href))
 }
 
-/// One block of a doc (or any run of blocks) as HTML.
+/// One block of a doc (or any run of blocks) as HTML; a question as its
+/// question and its answer (or a note that it has none yet).
 ///
 /// Safe as it is: raw HTML in the text is shown as text, links go only
 /// where [`safe_url`] allows, and pictures are left out. (The server
 /// sanitizes it once more.)
 #[must_use]
 pub fn render_block(src: &str, cx: Context<'_>) -> String {
+    let Some((front, back)) = as_question(src) else {
+        return render_plain(src, cx);
+    };
+    let (class, answer) = if back.is_empty() {
+        (
+            "doc-q open",
+            "<p class=\"doc-q-none\">No answer yet.</p>\n".to_string(),
+        )
+    } else {
+        ("doc-q", render_plain(&back, cx))
+    };
+    format!(
+        "<div class=\"{class}\"><div class=\"doc-q-front\">{}</div><div class=\"doc-q-back\">{answer}</div></div>\n",
+        render_plain(&front, cx)
+    )
+}
+
+/// A block as HTML, as Markdown and nothing more.
+fn render_plain(src: &str, cx: Context<'_>) -> String {
     let src = markdown::rules(src);
     let mut events: Vec<Event<'_>> =
         TextMergeStream::new(Parser::new_ext(&src, options())).collect();
