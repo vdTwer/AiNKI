@@ -747,7 +747,7 @@ fn key_sheet() -> Markup {
         (
             "In a doc",
             &[
-                ("Ctrl Q", "Make the line a question"),
+                ("Alt Q", "Make the line a question"),
                 ("Ctrl K", "Make a link"),
                 ("Esc", "Back to studying, when you came from there"),
             ],
