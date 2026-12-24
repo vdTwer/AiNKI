@@ -1,2 +1,4 @@
 node_modules/
 dist/
+# wasm-bindgen output: built by `bun run wasm`, never committed.
+src/editor/gen/

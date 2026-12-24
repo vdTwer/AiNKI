@@ -54,6 +54,7 @@ mod pages {
     pub mod cards;
     pub mod coach;
     pub mod decks;
+    pub mod docs;
     pub mod find;
     pub mod home;
     pub mod import;
@@ -71,7 +72,7 @@ mod pages {
     reason = "the router and every page reach every handler by name"
 )]
 use pages::{
-    admin::*, auth::*, cards::*, coach::*, decks::*, find::*, home::*,
+    admin::*, auth::*, cards::*, coach::*, decks::*, docs::*, find::*, home::*,
     import::*, invites::*, media::*, presets::*, settings::*, sharing::*,
     stats::*, study::*, tokens::*,
 };
@@ -81,6 +82,10 @@ pub(crate) use pages::tokens::permission_fields;
 const CSS: &str = include_str!("../style.css");
 const APP_JS: &str = include_str!("../static/app.js");
 const PARTS_JS: &str = include_str!("../static/parts.js");
+/// The doc editor (`CodeMirror` and its setup, bundled) and the ainki-core
+/// WebAssembly it renders with; both built in web/.
+const EDITOR_JS: &str = include_str!("../static/editor.js");
+const CORE_WASM: &[u8] = include_bytes!("../static/core.wasm");
 /// Speculation rules (Chromium): a link the pointer rests on is fetched
 /// before the click, so the page is there when it comes. Only pages that
 /// are safe to fetch early: studying starts a card's clock, exports are
@@ -232,6 +237,15 @@ pub fn router(app: AppState) -> Router {
         .layer(small)
         .route("/cards/preview", post(card_preview_json))
         .route("/find", get(find_page))
+        .route("/docs", get(docs_page))
+        .route("/docs/new", get(doc_new_page).post(doc_create))
+        .route("/docs/{id}/delete", post(doc_delete))
+        .route(
+            "/docs/{id}",
+            get(doc_page).post(doc_save).layer(DefaultBodyLimit::max(
+                4 * crate::service::MAX_DOC_TEXT + 64 * 1024,
+            )),
+        )
         .route(
             "/cards/new",
             get(card_new_page).post(card_create).layer(card_upload),
@@ -268,6 +282,20 @@ pub fn router(app: AppState) -> Router {
             "/parts.js",
             get(|q: RawQuery| async move {
                 asset(q, "text/javascript; charset=utf-8", PARTS_JS)
+            }),
+        )
+        .route(
+            "/editor.js",
+            get(|q: RawQuery| async move {
+                asset(q, "text/javascript; charset=utf-8", EDITOR_JS)
+            }),
+        )
+        .route(
+            "/core.wasm",
+            get(|q: RawQuery| async move {
+                let current = q.0.as_deref().and_then(|q| q.strip_prefix("v="))
+                    == Some(asset_version());
+                static_file("application/wasm", CORE_WASM, current)
             }),
         )
         .route(
@@ -543,8 +571,9 @@ pub fn urlenc(s: &str) -> String {
 fn asset_version() -> &'static str {
     static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     VERSION.get_or_init(|| {
-        let all = [CSS, APP_JS, PARTS_JS].concat();
-        crate::auth::sha256_hex(&all)[..10].to_string()
+        let mut all = [CSS, APP_JS, PARTS_JS, EDITOR_JS].concat().into_bytes();
+        all.extend_from_slice(CORE_WASM);
+        crate::auth::sha256_hex_bytes(&all)[..10].to_string()
     })
 }
 
@@ -588,6 +617,7 @@ pub enum Nav {
     Decks,
     Study,
     Add,
+    Docs,
     Stats,
     Settings,
 }
@@ -718,6 +748,7 @@ fn main_nav(nav: Option<Nav>) -> Markup {
             a.brand href="/" data-label="AiNKI" { (logo(16)) "AiNKI" }
             a href="/" data-label="Today" aria-current=[current(Nav::Decks)] { "Today" }
             a href="/cards/new" data-label="Add" aria-current=[current(Nav::Add)] { "Add" }
+            a href="/docs" data-label="Docs" aria-current=[current(Nav::Docs)] { "Docs" }
             a href="/stats" data-label="Stats" aria-current=[current(Nav::Stats)] { "Stats" }
             a href="/settings" data-label="Settings" aria-current=[current(Nav::Settings)] { "Settings" }
             a.find-key href="/find" aria-label="Find" title="Find (/)" { kbd { "/" } }

@@ -1,3 +1,6 @@
+[workspace]
+members = [".", "core", "core-wasm"]
+
 [package]
 name = "ainki"
 version = "0.1.0"
@@ -18,8 +21,9 @@ fsrs = "6"
 http = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 maud = { version = "0.27", features = ["axum"] }
-pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+ainki-core = { path = "core" }
 ammonia = "4"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 rand = "0.10"
 rmcp = { version = "3.6", features = ["server", "macros", "transport-streamable-http-server"] }
 schemars = "1"
@@ -47,10 +51,13 @@ codegen-units = 4
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 
-[lints.rust]
+[lints]
+workspace = true
+
+[workspace.lints.rust]
 unsafe_code = "forbid"
 
-[lints.clippy]
+[workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 unwrap_used = "warn"
@@ -74,3 +81,13 @@ similar_names = "allow"
 missing_errors_doc = "warn"
 # Functions stay under 60 lines (the threshold is in clippy.toml).
 too_many_lines = "warn"
+
+# The doc editor's WebAssembly (core-wasm): small beats fast there, and
+# one codegen unit makes the build reproducible for CI's check.
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"

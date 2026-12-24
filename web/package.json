@@ -1,13 +1,21 @@
 {
   "name": "ainki-web",
   "private": true,
-  "description": "AiNKI's page scripts in TypeScript, built into src/static/.",
+  "description": "AiNKI's page scripts and doc editor in TypeScript, built into src/static/.",
   "type": "module",
   "scripts": {
     "build": "bun build.ts",
-    "check": "bun --bun tsc -p . && bun --bun tsc -p tsconfig.tools.json"
+    "wasm": "bun build.ts wasm",
+    "check": "bun build.ts wasm && bun --bun tsc -p . && bun --bun tsc -p tsconfig.tools.json"
   },
   "devDependencies": {
+    "@codemirror/autocomplete": "6.20.4",
+    "@codemirror/commands": "6.11.2",
+    "@codemirror/lang-markdown": "6.5.3",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.5",
+    "@lezer/highlight": "1.2.5",
     "@types/bun": "1.5.0",
     "typescript": "7.1.2"
   }

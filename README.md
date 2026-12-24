@@ -15,6 +15,7 @@ Ready to try it? Jump to the [installation instructions](#installation).
 - Decks can be paused, which rests all their cards until you resume, or archived, which also takes them off Home, Stats and the coach. Cards you suspended by hand stay suspended when a deck comes back.
 - Two or more decks merge into a new one. You choose whether the cards keep their review progress and whether the old decks go.
 - Decks can be shared by handle (`name#1234`). The other person gets their own copy with fresh progress.
+- Docs are Markdown notes in a deck. They link to each other with `[[Title]]` (`[[Title#Heading]]`, `[[Deck/Title]]` for another deck), carry a set of tags under their title, and show what links to them. Renaming a doc or its deck rewrites the links to it. The editor renders every block except the one you are writing, completes titles after `[[`, and saves as you type.
 - Anki `.apkg` and `.colpkg` files import with their review history, so FSRS starts from your real memory. CSV import and export work too.
 
 ### Scheduling and studying
@@ -55,7 +56,7 @@ Ready to try it? Jump to the [installation instructions](#installation).
 - OAuth uses PKCE (S256 only), exact redirect URIs, 1-hour access tokens and rotating refresh tokens; reusing an old refresh token revokes the connection. The one outgoing request, fetching OAuth client metadata, goes only to public HTTPS addresses, pinned against DNS rebinding.
 - Uploads are size-limited before decoding and re-encoded. Anki packages are read with limits against zip and zstd bombs, and opened read-only with SQLite's `trusted_schema` off.
 - The container runs as an unprivileged user with a read-only root filesystem, all capabilities dropped and `no-new-privileges`. `cargo audit` is clean apart from one advisory for code that is never compiled (see `.cargo/audit.toml`).
-- About 250 Rust tests, and eight Playwright smoke tests of the main journeys (signing in, adding cards, decks, studying with keys, undo, clozes and first looks, Stats) in Chromium and Firefox. A separate job seeds data with the last v1 release and checks that it survives the upgrade.
+- About 250 Rust tests, and nine Playwright smoke tests of the main journeys (signing in, adding cards, decks, studying with keys, undo, clozes and first looks, Stats, writing a doc) in Chromium and Firefox. A separate job seeds data with the last v1 release and checks that it survives the upgrade.
 
 ## Tech stack
 
@@ -91,7 +92,7 @@ flowchart LR
 
 The website and the MCP server are thin layers over the same service, so agents and people get the same capabilities and the same rules. All state lives in one SQLite file and a folder of images, which makes a backup a single copy of a Docker volume.
 
-AiNKI is written in Rust, with plain CSS and a little TypeScript for the desktop look. The main libraries:
+AiNKI is written in Rust, with plain CSS and a little TypeScript for the desktop look. The doc editor is [CodeMirror 6](https://codemirror.net/); it renders Markdown with the server's own Rust code, compiled to WebAssembly. The main libraries:
 
 - [Axum](https://github.com/tokio-rs/axum) for HTTP and [maud](https://maud.lambda.xyz/) for server-rendered HTML
 - [rmcp](https://github.com/modelcontextprotocol/rust-sdk) for the MCP server (Streamable HTTP, stateless)

@@ -416,12 +416,16 @@ pub(crate) async fn deck_page(
         )
         .await?;
     let d = &summary.deck;
-    let (flagged, stats, params, preset) = tokio::try_join!(
+    let docs_filter =
+        crate::service::DocFilter { deck_id: Some(id), tag: None };
+    let (flagged, stats, params, preset, mut docs) = tokio::try_join!(
         app.attention(&access, Some(id)),
         app.stats(&access, Some(id)),
         app.deck_params(&access, id),
         app.preset(&access, d.preset_id),
+        app.docs(&access, &docs_filter),
     )?;
+    docs.sort_by_key(|d| d.title.to_lowercase());
     let attention = num::usize_i64(flagged.len());
     let decay = scheduler::decay_for(&params).map_err(AppError::from)?;
     let recall = stats.average_retrievability;
@@ -440,6 +444,7 @@ pub(crate) async fn deck_page(
             // settings beside it, the rest in a menu.
             (deck_hero(&user.0, &summary, attention, recall, preset.new_per_day))
             (deck_cards(&user.0, id, &q, &cards, decay, preset.desired_retention, total, page, &base))
+            @if !docs.is_empty() { (deck_docs(id, &docs)) }
         },
     )
     .into_response())
@@ -469,6 +474,7 @@ fn deck_hero(
                 div.deck-menu id="deck-menu" {
                     a.quiet href=(format!("/decks/{id}/edit")) { "Edit" }
                     a.quiet href=(format!("/decks/{id}/edit#share")) { "Share" }
+                    a.quiet href=(format!("/docs/new?deck={id}")) { "New doc" }
                     @if d.status.is_active() {
                         form.inline method="post" action=(format!("/decks/{id}/pause")) {
                             button.link type="submit" { "Pause" }

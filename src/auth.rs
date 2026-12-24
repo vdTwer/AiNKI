@@ -230,7 +230,11 @@ fn verify_password(password: &str, hash: &str) -> bool {
 }
 
 pub(crate) fn sha256_hex(s: &str) -> String {
-    hex::encode(Sha256::digest(s.as_bytes()))
+    sha256_hex_bytes(s.as_bytes())
+}
+
+pub(crate) fn sha256_hex_bytes(b: &[u8]) -> String {
+    hex::encode(Sha256::digest(b))
 }
 
 pub(crate) fn random_hex(bytes: usize) -> String {

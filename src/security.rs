@@ -148,7 +148,9 @@ pub fn too_many_requests(retry_after_secs: u64) -> Response {
     res
 }
 
-const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+// 'wasm-unsafe-eval' lets the doc editor compile its WebAssembly (served
+// from here like every script); it allows no eval of JavaScript.
+const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; \
 img-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; \
 frame-ancestors 'none'";
 
