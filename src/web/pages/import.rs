@@ -12,7 +12,7 @@ pub(crate) async fn import_page(
     Flash(msg): Flash,
 ) -> WebResult {
     let access = user.access();
-    let decks = open_decks(app.decks(&access).await?, None);
+    let decks = open_decks(app.namespaces(&access).await?, None);
     let last = app.last_used_deck(&access).await?;
     let namespace = decks
         .iter()

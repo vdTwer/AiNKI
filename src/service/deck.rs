@@ -181,6 +181,27 @@ impl App {
         Ok(all.into_iter().filter(|d| access.can_see_deck(d.id)).collect())
     }
 
+    /// The namespaces with something in them: a question, an open
+    /// question or a doc. Pages list these; an emptied namespace drops out
+    /// until something is written into it again.
+    ///
+    /// # Errors
+    ///
+    /// `Internal` if the database fails.
+    pub async fn namespaces(&self, access: &Access) -> Result<Vec<Deck>> {
+        let all: Vec<Deck> = sqlx::query_as(
+            "SELECT * FROM decks d WHERE user_id = ?
+               AND (EXISTS (SELECT 1 FROM cards WHERE deck_id = d.id)
+                 OR EXISTS (SELECT 1 FROM open_questions WHERE deck_id = d.id)
+                 OR EXISTS (SELECT 1 FROM docs WHERE deck_id = d.id))
+             ORDER BY name COLLATE NOCASE",
+        )
+        .bind(access.user_id())
+        .fetch_all(&self.db)
+        .await?;
+        Ok(all.into_iter().filter(|d| access.can_see_deck(d.id)).collect())
+    }
+
     /// The visible deck a card was most recently added to.
     ///
     /// # Errors

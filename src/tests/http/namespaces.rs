@@ -81,7 +81,8 @@ async fn questions_docs_and_imports_go_where_their_path_says() {
     assert!(text(res).await.contains("Write a namespace"));
     assert_eq!(app.decks(&a).await.unwrap().len(), 1);
 
-    // Editing the path moves the question.
+    // Editing the path moves the question; the emptied namespace drops out
+    // of the lists.
     let (cards, _) = app.list_cards(&a, &CardFilter::default()).await.unwrap();
     let id = cards[0].id;
     let res = submit_multipart(
@@ -98,6 +99,11 @@ async fn questions_docs_and_imports_go_where_their_path_says() {
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     let animals = app.card(&a, id).await.unwrap().deck_id;
     assert_ne!(animals, spanish.id);
+    let names: Vec<String> =
+        app.namespaces(&a).await.unwrap().into_iter().map(|d| d.name).collect();
+    assert_eq!(names, ["Languages::Spanish::Animals"]);
+    let home = text(send(&app, get("/", &cookie)).await).await;
+    assert!(!home.contains(&format!("/decks/{}\"", spanish.id)), "{home}");
 
     // A doc and a CSV import make theirs too.
     let res =

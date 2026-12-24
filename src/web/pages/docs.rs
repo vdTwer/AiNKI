@@ -89,7 +89,7 @@ pub(crate) async fn doc_new_page(
     Query(q): Query<NewDocQuery>,
 ) -> WebResult {
     let access = user.access();
-    let decks = open_decks(app.decks(&access).await?, q.deck);
+    let decks = open_decks(app.namespaces(&access).await?, q.deck);
     let title = q.title.unwrap_or_default();
     // A link to a doc that exists by now goes there.
     if let Some(deck) = q.deck
@@ -136,7 +136,7 @@ pub(crate) async fn doc_create(
         Ok(doc) => Ok(redirect(format!("/docs/{}", doc.id))),
         Err(e) => match fixable(&e) {
             Some(msg) => {
-                let decks = open_decks(app.decks(&access).await?, None);
+                let decks = open_decks(app.namespaces(&access).await?, None);
                 Ok(form_again(layout_in(
                     Nav::Add,
                     "New doc",
@@ -185,7 +185,7 @@ pub(crate) async fn doc_page(
     let doc = app.doc(&access, id).await?;
     let (index, decks, linked, tags) = tokio::try_join!(
         app.doc_index(&access),
-        app.decks(&access),
+        app.namespaces(&access),
         app.backlinks(&access, id),
         app.doc_tags(&access),
     )?;
@@ -460,7 +460,7 @@ pub(crate) async fn doc_save(
                 }
                 let (index, decks, linked, tags) = tokio::try_join!(
                     app.doc_index(&access),
-                    app.decks(&access),
+                    app.namespaces(&access),
                     app.backlinks(&access, id),
                     app.doc_tags(&access),
                 )?;

@@ -104,7 +104,7 @@ pub(crate) async fn find_page(
     let access = user.access();
     let q = f.q.trim();
     let q = &q[..q.char_indices().nth(64).map_or(q.len(), |(i, _)| i)];
-    let decks = app.decks(&access).await?;
+    let decks = app.namespaces(&access).await?;
     let found = if q.is_empty() {
         browse(&decks)
     } else {

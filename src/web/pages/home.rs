@@ -218,7 +218,10 @@ fn home_shares(shares: &[IncomingShare]) -> Markup {
 }
 
 fn home_decks(h: &Home) -> Markup {
-    let (decks, archived) = (&h.decks, h.archived);
+    // Home is for studying: a namespace with no questions has nothing here.
+    let decks: Vec<&DeckSummary> =
+        h.decks.iter().filter(|d| d.total > 0).collect();
+    let archived = h.archived;
     html! {
     @if !decks.is_empty() {
         section.deck-list {

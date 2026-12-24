@@ -291,7 +291,7 @@ pub(crate) async fn card_new_page(
     Query(q): Query<NewCardQuery>,
 ) -> WebResult {
     let access = user.access();
-    let decks = open_decks(app.decks(&access).await?, q.deck);
+    let decks = open_decks(app.namespaces(&access).await?, q.deck);
     // The deck from the link, else the one last added to, else the first.
     let deck = match q.deck {
         Some(id) => Some(id),
@@ -375,7 +375,7 @@ pub(crate) async fn card_create(
         }
         Err(e) => {
             let msg = with_image_hint(fixable(&e).ok_or(e)?, &f);
-            let decks = open_decks(app.decks(&access).await?, None);
+            let decks = open_decks(app.namespaces(&access).await?, None);
             let draft = CardDraft {
                 id: None,
                 namespace: &f.namespace,
@@ -441,7 +441,7 @@ pub(crate) async fn card_view(
 ) -> Result<Markup, AppError> {
     let access = Access::web(user.clone());
     let card = app.card(&access, id).await?;
-    let decks = open_decks(app.decks(&access).await?, Some(card.deck_id));
+    let decks = open_decks(app.namespaces(&access).await?, Some(card.deck_id));
     let history = app.card_history(&access, id).await?;
     let items = app.card_items(&card).await?;
     let flags = app.card_flags(&access, &card).await?;

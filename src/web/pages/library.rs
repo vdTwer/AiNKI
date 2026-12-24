@@ -84,7 +84,7 @@ pub(crate) async fn library_page(
     let (docs, tags, decks, numbers) = tokio::try_join!(
         app.docs(&access, &filter),
         app.doc_tags(&access),
-        app.decks(&access),
+        app.namespaces(&access),
         app.library_counts(&access),
     )?;
     let mut decks = open_decks(decks, q.deck);
@@ -239,7 +239,7 @@ pub(crate) async fn library_open_page(
     let all = DocFilter::default();
     let (offers, decks, docs, last) = tokio::try_join!(
         app.offers(&access),
-        app.decks(&access),
+        app.namespaces(&access),
         app.docs(&access, &all),
         app.last_used_deck(&access),
     )?;
