@@ -10,8 +10,6 @@ RUN mkdir src && echo 'fn main() {}' > src/main.rs \
 
 COPY migrations migrations
 COPY build.rs build.rs
-# Card type packages bundled into the binary (include_bytes! in src/web/pages/types.rs).
-COPY packages packages
 COPY src src
 # Shown on the settings page; the deploy passes the commit it builds.
 ARG AINKI_BUILD=
