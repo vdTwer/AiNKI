@@ -108,7 +108,10 @@ async fn a_doc_is_made_written_and_saved() {
     let res = autosave(&app, &cookie, id, &bad).await;
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     assert!(text(res).await.contains("“a#b” isn't a tag"));
-    let list = text(send(&app, get("/docs?tag=bio", &cookie)).await).await;
+    // The old address of the list leads to Library.
+    let moved = send(&app, get("/docs?tag=bio", &cookie)).await;
+    assert_eq!(location(&moved), "/library?tag=bio");
+    let list = text(send(&app, get("/library?tag=bio", &cookie)).await).await;
     assert!(list.contains(&format!("href=\"/docs/{id}\"")), "{list}");
     assert!(!list.contains(&format!("href=\"/docs/{}\"", made.id)), "{list}");
     let deck_page =
@@ -180,4 +183,197 @@ async fn the_editor_module_loads_under_the_policy() {
     let bytes =
         axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
     assert_eq!(bytes.get(..4), Some(&b"\0asm"[..]));
+}
+
+#[tokio::test]
+async fn an_answerless_card_is_an_open_question_answered_in_library() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let deck = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let cookie = login_cookie(&app, "kolja").await;
+    let id = deck.id.to_string();
+
+    // Add with no answer: an open question, not a card.
+    let res = submit_multipart(
+        &app,
+        &cookie,
+        "/cards/new",
+        &[("deck", &id), ("front", "What is a stoma?"), ("back", " ")],
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        flash(&res),
+        "Open question added. It waits in Library until it has an answer."
+    );
+    assert_eq!(app.list_cards(&a, &CardFilter::default()).await.unwrap().1, 0);
+    // Asked from Library too.
+    let res = submit(
+        &app,
+        &cookie,
+        "/library/open",
+        &format!("deck_id={id}&front=Why+red%3F"),
+    )
+    .await;
+    assert_eq!(location(&res), "/library/open");
+    let offers = app.offers(&a).await.unwrap();
+    assert_eq!(offers.len(), 2);
+
+    let open = text(send(&app, get("/library/open", &cookie)).await).await;
+    assert!(open.contains("What is a stoma?"), "{open}");
+    assert!(open.contains("put it in a doc"), "{open}");
+    let all = text(send(&app, get("/library", &cookie)).await).await;
+    assert!(all.contains("Without a doc"), "{all}");
+
+    // Answered in place: a card; dropped: gone.
+    let (stoma, red) = (offers[0].question.id, offers[1].question.id);
+    let res = submit(
+        &app,
+        &cookie,
+        &format!("/open/{stoma}/answer"),
+        "back=A+pore.&back_to=%2Flibrary%2Fopen",
+    )
+    .await;
+    assert_eq!(location(&res), "/library/open");
+    assert_eq!(app.list_cards(&a, &CardFilter::default()).await.unwrap().1, 1);
+    let res =
+        submit(&app, &cookie, &format!("/open/{red}/answer"), "back=").await;
+    assert_eq!(location(&res), format!("/library/open#q{red}"));
+    assert_eq!(flash(&res), "Write the answer");
+    // Elsewhere than this site, never.
+    let res = submit(
+        &app,
+        &cookie,
+        &format!("/open/{red}/drop"),
+        "back=&back_to=%2F%2Fevil.example",
+    )
+    .await;
+    assert_eq!(location(&res), "/library/open");
+    assert_eq!(app.offers(&a).await.unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn a_miss_shows_its_passage_and_the_way_into_the_doc() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let deck = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let cookie = login_cookie(&app, "kolja").await;
+    let doc = app
+        .create_doc(
+            &a,
+            deck.id,
+            "Leaves",
+            "## Color\n\nChlorophyll reflects green light.\n\n> [!question] Why are leaves green?\n> Chlorophyll.",
+        )
+        .await
+        .unwrap();
+    let card = app.doc_cards(&a, doc.id).await.unwrap().remove(0);
+    // Due now, for its first test.
+    sqlx::query("UPDATE cards SET due = 0 WHERE id = ?")
+        .bind(card.id)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    let body = format!("card={}&reps=0&t={}&rating=1", card.id, now() - 3);
+    let res = submit(&app, &cookie, "/study/answer", &body).await;
+    let at = location(&res).to_string();
+    assert_eq!(at, format!("/study?missed={}", card.id));
+    let page = text(send(&app, get(&at, &cookie)).await).await;
+    assert!(page.contains("From Leaves / Color"), "{page}");
+    assert!(page.contains("Chlorophyll reflects green light."), "{page}");
+    let fix = format!("/docs/{}?card={}&amp;study=1", doc.id, card.id);
+    assert!(page.contains(&fix), "{page}");
+    assert!(page.contains("Back in 10 minutes"), "{page}");
+
+    // The doc opens at the question's block, with the way back.
+    let page = text(
+        send(
+            &app,
+            get(&format!("/docs/{}?card={}&study=1", doc.id, card.id), &cookie),
+        )
+        .await,
+    )
+    .await;
+    let end = app.doc(&a, doc.id).await.unwrap().body.encode_utf16().count();
+    assert!(page.contains(&format!(r#"data-at="{end}""#)), "{page}");
+    assert!(page.contains(r#"data-back="/study""#), "{page}");
+    assert!(page.contains("Back to studying"), "{page}");
+
+    // A good answer goes straight on.
+    sqlx::query("UPDATE cards SET due = 0 WHERE id = ?")
+        .bind(card.id)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    let reps = app.card(&a, card.id).await.unwrap().reps;
+    let body = format!("card={}&reps={reps}&t={}&rating=3", card.id, now() - 3);
+    let res = submit(&app, &cookie, "/study/answer", &body).await;
+    assert_eq!(location(&res), "/study");
+}
+
+#[tokio::test]
+async fn all_done_offers_ready_open_questions() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let deck = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let cookie = login_cookie(&app, "kolja").await;
+    app.create_doc(
+        &a,
+        deck.id,
+        "Leaves",
+        "> [!question] Green?\n> Chlorophyll.\n\n> [!question] Why red in autumn?",
+    )
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE open_questions SET created_at = created_at - 3 * 86400",
+    )
+    .execute(&app.db)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE cards SET stability = 30.0")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    let page = text(send(&app, get("/study", &cookie)).await).await;
+    assert!(page.contains("All done."), "{page}");
+    assert!(page.contains("Ready to answer"), "{page}");
+    assert!(page.contains("Why red in autumn?"), "{page}");
+    assert!(page.contains(r#"name="back_to" value="/study""#), "{page}");
+}
+
+#[tokio::test]
+async fn a_docs_more_shows_what_you_remember() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let deck = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let cookie = login_cookie(&app, "kolja").await;
+    let doc = app
+        .create_doc(
+            &a,
+            deck.id,
+            "Leaves",
+            "> [!question] Green?\n> Chlorophyll.\n\n> [!question] Where?\n> In leaves.\n\n> [!question] Why red?",
+        )
+        .await
+        .unwrap();
+    let ids: Vec<i64> =
+        app.doc_cards(&a, doc.id).await.unwrap().iter().map(|c| c.id).collect();
+    sqlx::query(
+        "UPDATE cards SET state = 2, stability = 40.0, difficulty = 5.0,
+         last_review = ? WHERE id = ?",
+    )
+    .bind(now() - 86_400)
+    .bind(ids[0])
+    .execute(&app.db)
+    .await
+    .unwrap();
+    let page =
+        text(send(&app, get(&format!("/docs/{}", doc.id), &cookie)).await)
+            .await;
+    assert!(page.contains("What you remember"), "{page}");
+    assert!(page.contains("One of two questions is solid."), "{page}");
+    assert!(page.contains("solid, 40 days"), "{page}");
+    assert!(page.contains("not tested yet"), "{page}");
+    assert!(page.contains("Why red?"), "{page}");
 }

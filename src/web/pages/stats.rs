@@ -207,7 +207,7 @@ fn stats_facts(d: &StatsPage, range: &str) -> Markup {
     html! {
         dl.facts4 {
             div.recall {
-                dt data-tip=(format!("Learned cards you remembered when they came due, {span}: {} of {}.", format::number(recall.recalled), format::number(recall.reviews))) { "Recall" }
+                dt data-tip=(format!("Learned questions you remembered when they came due, {span}: {} of {}.", format::number(recall.recalled), format::number(recall.reviews))) { "Recall" }
                 dd { (format::percent(recall.share())) }
                 @match aim {
                     Some(a) => { dd.note { "aim " (format::percent(Some(a))) } },
@@ -227,7 +227,7 @@ fn stats_facts(d: &StatsPage, range: &str) -> Markup {
             div {
                 dt { "Time" }
                 dd { (duration_words(p.ms)) }
-                dd.note data-tip="Time on cards, as measured, divided over the days since it was first measured." { (time_note) }
+                dd.note data-tip="Time on questions, as measured, divided over the days since it was first measured." { (time_note) }
             }
             div {
                 dt data-tip="Days in a row with at least one review." { "Streak" }
@@ -298,9 +298,9 @@ fn week_chart(user: &User, d: &StatsPage) -> Markup {
     html! {
         section.chart {
             div.chart-head { h2 data-tip=(WHY_OUTLOOK) { "Next seven days" } span.num { "about " (format::number(total)) } }
-            div.week role="img" aria-label=(format!("Cards due on each of the next seven days, about {total} in all")) {
+            div.week role="img" aria-label=(format!("Questions due on each of the next seven days, about {total} in all")) {
                 @for (i, (date, n)) in days.iter().enumerate() {
-                    span.day.today[i == 0] data-tip=(format!("{}: {}", format::short_day(&clock, *date), count(*n, "card"))) {
+                    span.day.today[i == 0] data-tip=(format!("{}: {}", format::short_day(&clock, *date), count(*n, "question"))) {
                         span.n { (n) }
                         span.bar style=(format!("height: {}px", (n * 76 / most).max(2))) {}
                     }
@@ -338,7 +338,7 @@ fn recall_by_deck(d: &StatsPage) -> Markup {
     html! {
         @if !rows.is_empty() {
             section.chart {
-                div.chart-head { h2 data-tip="Of the learned cards that came due in each deck, the share you remembered." { "Recall by deck" } }
+                div.chart-head { h2 data-tip="Of the learned questions that came due in each deck, the share you remembered." { "Recall by deck" } }
                 div.rows {
                     @for (deck, r, aim) in &rows {
                         @let share = r.share().unwrap_or(0.0);
@@ -360,7 +360,7 @@ fn recall_by_deck(d: &StatsPage) -> Markup {
                         [one] => { " " (one) " is below it." },
                         _ => { " " (below.len()) " decks are below it." },
                     }
-                    @if rows.iter().any(|(_, r, _)| few(r)) { " Grey decks had fewer than " (insight::MIN_SAMPLE) " cards due." }
+                    @if rows.iter().any(|(_, r, _)| few(r)) { " Grey decks had fewer than " (insight::MIN_SAMPLE) " questions due." }
                 }
             }
         }
@@ -434,10 +434,10 @@ fn time_chart(d: &StatsPage) -> Markup {
     let last = t.edges.last().copied().unwrap_or(0);
     html! {
         section.chart {
-            div.chart-head { h2 data-tip="From the card showing to you turning it over, as your browser measured it. Paused time and time in another tab are left out. Bars grow by the same factor, so your median sits in the middle." { "Thinking time" } span.num { "median " (seconds(t.median_ms)) } }
-            div.bars.short role="img" aria-label=(format!("Cards by thinking time, {total} in all, median {}", seconds(t.median_ms))) {
+            div.chart-head { h2 data-tip="From the question showing to you turning it over, as your browser measured it. Paused time and time in another tab are left out. Bars grow by the same factor, so your median sits in the middle." { "Thinking time" } span.num { "median " (seconds(t.median_ms)) } }
+            div.bars.short role="img" aria-label=(format!("Questions by thinking time, {total} in all, median {}", seconds(t.median_ms))) {
                 @for (i, n) in t.counts.iter().enumerate() {
-                    span.today[i == crate::service::TimeBins::MIDDLE] data-tip=(format!("{}: {}", range(i), count(*n, "card"))) style=(format!("height: {}px", if *n == 0 { 2 } else { (n * 64 / most).max(2) })) {}
+                    span.today[i == crate::service::TimeBins::MIDDLE] data-tip=(format!("{}: {}", range(i), count(*n, "question"))) style=(format!("height: {}px", if *n == 0 { 2 } else { (n * 64 / most).max(2) })) {}
                 }
             }
             div.axis { span { "<" (seconds(first)) } span { (seconds(t.median_ms)) } span { (seconds(last)) "+" } }
@@ -457,7 +457,7 @@ fn cards_chart(d: &StatsPage) -> Markup {
     html! {
         @if s.total > 0 {
             section.chart {
-                div.chart-head { h2 { "Your " (count(s.total, "card")) } }
+                div.chart-head { h2 { "Your " (count(s.total, "question")) } }
                 div.stack role="img" aria-label=(parts.iter().map(|(_, n, l)| format!("{n} {l}")).collect::<Vec<_>>().join(", ")) {
                     @for (k, n, l) in parts { @if n > 0 { span class=(k) data-tip=(format!("{} {l}", format::number(n))) style=(format!("width: {:.2}%", num::i64_f64(n) * 100.0 / num::i64_f64(total))) {} } }
                 }
@@ -474,7 +474,7 @@ fn numbers_today(d: &StatsPage) -> Markup {
     html! {
     h2 { "Today" }
     dl.stats-inline {
-        div { dt { (format::plural(s.cards_today, "Card")) " studied" } dd { (format::number(s.cards_today)) } }
+        div { dt { (format::plural(s.cards_today, "Question")) " studied" } dd { (format::number(s.cards_today)) } }
         div { dt { (format::plural(num::f64_i64(s.minutes_today.round()), "Minute")) } dd { (num::f64_i64(s.minutes_today.round())) } }
         div { dt { (format::plural(s.streak_days, "Day")) " in a row" } dd { (s.streak_days) } }
     }
@@ -506,7 +506,7 @@ fn numbers_retention(d: &StatsPage) -> Markup {
                 }
             }
         }
-        p.muted.small { "Reviews of learned cards in the last 30 days. Fewer than " (insight::MIN_SAMPLE) " say little." }
+        p.muted.small { "Reviews of learned questions in the last 30 days. Fewer than " (insight::MIN_SAMPLE) " say little." }
     }
     }
 }
@@ -514,7 +514,7 @@ fn numbers_retention(d: &StatsPage) -> Markup {
 fn numbers_cards(d: &StatsPage) -> Markup {
     let s = &d.s;
     html! {
-    h2 { "Cards" }
+    h2 { "Questions" }
     dl.kv {
         dt { "New" } dd { (format::number(s.new)) }
         dt { "Learning" } dd { (format::number(s.learning)) }
@@ -530,7 +530,7 @@ fn numbers_model(d: &StatsPage) -> Markup {
     html! {
     h2 id="model" { "How well FSRS knows you" }
     @if cal.reviews < 50 {
-        p.muted { "After a few dozen reviews of learned cards, this shows how well FSRS predicts your memory." }
+        p.muted { "After a few dozen reviews of learned questions, this shows how well FSRS predicts your memory." }
     } @else {
         p {
             "Over the last year, FSRS expected you to remember " (format::percent(Some(cal.predicted)))
@@ -591,7 +591,7 @@ pub(crate) const fn about(n: f64) -> i64 {
     (n + step / 2) / step * step
 }
 
-pub(crate) const WHY_OUTLOOK: &str = "Cards come back after you study them: a miss the next day, a young card a few days later. The forecast counts them too, if you study every day and add no more cards.";
+pub(crate) const WHY_OUTLOOK: &str = "Questions come back after you study them: a miss the next day, a young one a few days later. The forecast counts them too, if you study every day and add no more.";
 
 #[cfg(test)]
 mod tests {

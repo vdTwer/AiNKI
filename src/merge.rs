@@ -181,6 +181,17 @@ impl App {
                             .bind(card.id)
                             .execute(&mut *tx)
                             .await?;
+                        // So does its place in a doc, if the kept one has
+                        // none.
+                        sqlx::query(
+                            "UPDATE cards SET (doc_id, doc_pos) =
+                                (SELECT doc_id, doc_pos FROM cards WHERE id = ?)
+                             WHERE id = ? AND doc_id IS NULL",
+                        )
+                        .bind(card.id)
+                        .bind(into)
+                        .execute(&mut *tx)
+                        .await?;
                     }
                     continue;
                 }
@@ -202,11 +213,19 @@ impl App {
                 cards += 1;
             }
         }
+        let mut followed = Vec::new();
         if how.delete_sources {
             for source in sources {
                 // A deck's docs go where its cards went.
-                Self::move_docs(&mut tx, access.user_id(), *source, deck.id)
-                    .await?;
+                followed.extend(
+                    Self::move_docs(
+                        &mut tx,
+                        access.user_id(),
+                        *source,
+                        deck.id,
+                    )
+                    .await?,
+                );
                 sqlx::query("DELETE FROM decks WHERE id = ? AND user_id = ?")
                     .bind(source)
                     .bind(access.user_id())
@@ -215,6 +234,7 @@ impl App {
             }
         }
         tx.commit().await?;
+        self.sync_docs(access, &followed).await?;
         Ok((cards, duplicates))
     }
 

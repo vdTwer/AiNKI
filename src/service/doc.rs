@@ -154,16 +154,16 @@ pub(super) async fn index_of(
 
 /// The links of other docs that pointed to `moved` before it changed, made
 /// to point to it again: by its new title when that finds it, else by deck
-/// and title. Returns how many docs changed.
+/// and title. Returns the docs that changed.
 async fn follow(
     tx: &mut sqlx::SqliteConnection,
     user_id: i64,
     before: &[Entry],
     moved: i64,
-) -> Result<i64> {
+) -> Result<Vec<i64>> {
     let after = index_of(&mut *tx, user_id).await?;
     let Some(now_entry) = after.iter().find(|e| e.id == moved) else {
-        return Ok(0);
+        return Ok(Vec::new());
     };
     let sources: Vec<(i64, i64, String)> = sqlx::query_as(
         "SELECT id, deck_id, body FROM docs WHERE user_id = ? AND id IN (
@@ -173,7 +173,7 @@ async fn follow(
     .fetch_all(&mut *tx)
     .await?;
     let t = now();
-    let mut changed = 0;
+    let mut changed = Vec::new();
     for (id, deck_id, body) in sources {
         let new_body = core_doc::rewrite_links(&body, |link| {
             let was = core_doc::resolve(before, deck_id, &link.target)?;
@@ -200,7 +200,7 @@ async fn follow(
             .execute(&mut *tx)
             .await?;
             reindex(&mut *tx, id, &new_body).await?;
-            changed += 1;
+            changed.push(id);
         }
     }
     Ok(changed)
@@ -398,6 +398,7 @@ impl App {
         .await?;
         reindex(&mut tx, id, body).await?;
         tx.commit().await?;
+        self.sync_questions(access, id).await?;
         self.doc(access, id).await
     }
 
@@ -487,11 +488,37 @@ impl App {
         if let Some(tags) = tags.filter(|t| *t != old.tags) {
             set_tags(&mut tx, id, &tags).await?;
         }
-        if renamed {
-            follow(&mut tx, access.user_id(), &before, id).await?;
-        }
+        let followed = if renamed {
+            follow(&mut tx, access.user_id(), &before, id).await?
+        } else {
+            Vec::new()
+        };
         tx.commit().await?;
+        if deck_id != old.deck_id {
+            // Its questions go with it.
+            for card in self.doc_cards(access, id).await? {
+                self.move_card_only(access, card.id, deck_id).await?;
+            }
+        }
+        // Questions follow the text; a link rewritten elsewhere may be in
+        // a question there.
+        if body != old.body || deck_id != old.deck_id {
+            self.sync_questions(access, id).await?;
+        }
+        self.sync_docs(access, &followed).await?;
         self.doc(access, id).await
+    }
+
+    /// Brings the questions of these docs in step (see `sync_questions`).
+    pub(crate) async fn sync_docs(
+        &self,
+        access: &Access,
+        ids: &[i64],
+    ) -> Result<()> {
+        for &id in ids {
+            self.sync_questions(access, id).await?;
+        }
+        Ok(())
     }
 
     /// # Errors
@@ -518,26 +545,39 @@ impl App {
         user_id: i64,
         before: &[Entry],
         deck_id: i64,
-    ) -> Result<()> {
+    ) -> Result<Vec<i64>> {
         let moved: Vec<i64> = before
             .iter()
             .filter(|e| e.deck_id == deck_id)
             .map(|e| e.id)
             .collect();
+        let mut changed = Vec::new();
         for id in moved {
-            follow(&mut *tx, user_id, before, id).await?;
+            changed.extend(follow(&mut *tx, user_id, before, id).await?);
         }
-        Ok(())
+        changed.sort_unstable();
+        changed.dedup();
+        Ok(changed)
     }
 
-    /// Moves the docs of deck `from` into deck `to` (merging decks). A
-    /// title the target deck already has gets a number: "Cells (2)".
+    /// Moves the docs of deck `from` into deck `to` (merging decks), with
+    /// its open questions. A title the target deck already has gets a
+    /// number: "Cells (2)". Returns the docs whose text changed, to bring
+    /// their questions in step once committed.
     pub(crate) async fn move_docs(
         tx: &mut sqlx::SqliteConnection,
         user_id: i64,
         from: i64,
         to: i64,
-    ) -> Result<()> {
+    ) -> Result<Vec<i64>> {
+        sqlx::query(
+            "UPDATE open_questions SET deck_id = ? WHERE deck_id = ? AND user_id = ?",
+        )
+        .bind(to)
+        .bind(from)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
         let before = index_of(&mut *tx, user_id).await?;
         let moving: Vec<&Entry> =
             before.iter().filter(|e| e.deck_id == from).collect();
@@ -568,9 +608,12 @@ impl App {
             .execute(&mut *tx)
             .await?;
         }
+        let mut changed = Vec::new();
         for doc in moving {
-            follow(&mut *tx, user_id, &before, doc.id).await?;
+            changed.extend(follow(&mut *tx, user_id, &before, doc.id).await?);
         }
-        Ok(())
+        changed.sort_unstable();
+        changed.dedup();
+        Ok(changed)
     }
 }

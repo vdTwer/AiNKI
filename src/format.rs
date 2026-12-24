@@ -32,7 +32,7 @@ pub fn count_words(n: i64, word: &str) -> String {
 }
 
 /// Zero through one hundred in words, larger numbers in figures.
-fn spelled(n: i64) -> String {
+pub fn spelled(n: i64) -> String {
     const ONES: [&str; 20] = [
         "zero",
         "one",

@@ -116,7 +116,7 @@ pub(crate) fn invite_form(
             }
             p.lede {
                 "AiNKI is a quiet place to learn things by heart. "
-                "Each card comes back just before you would forget it, so a few minutes a day are enough."
+                "Each question comes back just before you would forget it, so a few minutes a day are enough."
             }
             @if let Some(e) = error { p.notice role="alert" { (e) } }
             section.set {

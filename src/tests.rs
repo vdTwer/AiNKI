@@ -23,6 +23,8 @@ mod concurrency;
 mod docs;
 mod first_look;
 mod merge;
+mod open;
+mod questions;
 mod stats;
 mod upgrade;
 
@@ -1262,7 +1264,7 @@ mod http {
         )
         .await;
         assert_eq!(location(&res), format!("/study?deck={d}"));
-        assert_eq!(flash(&res), "Card saved.");
+        assert_eq!(flash(&res), "Question saved.");
         let page = text(
             send(
                 &app,
@@ -1286,7 +1288,7 @@ mod http {
         let res =
             submit(&app, &cookie, &format!("/cards/{id}/delete"), "").await;
         assert_eq!(location(&res), format!("/decks/{d}"));
-        assert_eq!(flash(&res), "Card deleted.");
+        assert_eq!(flash(&res), "Question deleted.");
         assert!(app.card(&a, id).await.is_err());
     }
 

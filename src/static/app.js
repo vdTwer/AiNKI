@@ -241,7 +241,7 @@
             file.addEventListener('change', show);
             preview.querySelector('[data-clear-image]')?.addEventListener('click', () => {
                 file.value = '';
-                show();
+                file.dispatchEvent(new Event('change', { bubbles: true }));
                 file.focus();
             });
             text.addEventListener('paste', (e) => {
@@ -255,6 +255,23 @@
             if (/Mac|iPhone|iPad/.test(navigator.platform || ''))
                 key.textContent = '⌘ + Enter';
             key.hidden = false;
+        }
+        // A new card without an answer is an open question: the button says so.
+        const add = cardForm.querySelector('button[data-open-label]');
+        const back = cardForm.querySelector('#back');
+        const backFile = cardForm.querySelector('input[name=back_image]');
+        const openHint = cardForm.querySelector('.open-hint');
+        if (add && back) {
+            const which = () => {
+                const open = back.value.trim() === '' && !backFile?.files?.length;
+                add.textContent = (open ? add.dataset['openLabel'] : add.dataset['label']) ?? add.textContent;
+                if (openHint)
+                    openHint.hidden = !open;
+            };
+            back.addEventListener('input', which);
+            backFile?.addEventListener('change', which);
+            cardForm.addEventListener('reset', () => setTimeout(which));
+            which();
         }
         cardForm.addEventListener('keydown', (e) => {
             if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -272,6 +289,13 @@
         const out = sel && document.querySelector(sel);
         if (out)
             out.textContent = `${t.value}%`;
+    });
+    // An open question opened in Library: straight to writing its answer.
+    document.querySelectorAll('details.open-q').forEach((d) => {
+        d.addEventListener('toggle', () => {
+            if (d.open)
+                d.querySelector('textarea')?.focus();
+        });
     });
     // A link to a folded part (#share) opens it.
     if (location.hash) {
@@ -702,6 +726,17 @@
             e.preventDefault();
         if (near(e, '.timer .extend'))
             extendTimer();
+        // Continue after a miss: the next card without a page load.
+        const on = near(e, '.study a[data-swap]');
+        if (on instanceof HTMLAnchorElement && !busy) {
+            e.preventDefault();
+            busy = true;
+            fetch(on.href, { credentials: 'same-origin' }).then((r) => {
+                if (!r.ok || new URL(r.url).pathname !== '/study')
+                    throw new Error('unexpected page');
+                return r.text().then((html) => swap(html, r.url));
+            }).catch(() => { location.assign(on.href); }).then(() => { busy = false; });
+        }
     });
     // The reveal as a form (typed answers, the sure check): what was typed
     // goes above the answer, and sure or not goes along with the rating.
@@ -793,7 +828,7 @@
         if ((e.key === ' ' || e.key === 'Enter') && (tag === 'A' || tag === 'BUTTON') && !target?.matches('.reveal a.show'))
             return;
         const k = e.key === 'Enter' ? 'enter' : e.key.toLowerCase();
-        if (!/^([ 1-9suh+]|enter)$/.test(k))
+        if (!/^([ 1-9suh+e]|enter)$/.test(k))
             return;
         const visible = (sel) => {
             for (const el of document.querySelectorAll(`main ${sel}`))

@@ -15,6 +15,8 @@ pub(crate) struct StudyQuery {
     /// From the reveal form: felt sure (1) or not (0), and what was typed.
     pub(crate) sure: Option<u8>,
     pub(crate) typed: Option<String>,
+    /// Just missed: the card whose passage shows under its answer.
+    pub(crate) missed: Option<i64>,
 }
 
 /// How a card is on the page: since when, whether turned over, and what
@@ -74,7 +76,7 @@ pub(crate) fn study_foot(
                     // Click to see what is left instead (app.js remembers it).
                     button.link.count type="button" title=(format!("In {}", deck_plain(deck_name))) data-deck=(deck_id) {
                         span.of { (position) " / " (total) }
-                        span.left { (format::count(total - position + 1, "card")) " left" }
+                        span.left { (format::count(total - position + 1, "question")) " left" }
                     }
                 }
             }
@@ -96,7 +98,7 @@ pub(crate) fn study_foot(
             // closes without JavaScript and Esc closes it.
             @if card_id.is_some() {
                 div #scratchpad.scratch-sheet popover {
-                    textarea aria-label="Scratchpad" placeholder="Notes for this card, never saved" autocomplete="off" autofocus rows="4" {}
+                    textarea aria-label="Scratchpad" placeholder="Notes for this question, never saved" autocomplete="off" autofocus rows="4" {}
                 }
             }
             @if card_id.is_some() {
@@ -310,6 +312,79 @@ async fn first_look(
         }
     };
     Ok(page(Some(Nav::Study), "Study", Some(user), Some("study"), body))
+}
+
+/// Right after a miss on a question from a doc: its answer, and under it
+/// the passage it comes from, the cheapest moment to repair. Space goes
+/// on; E opens the doc at the question. `None` when the doc no longer has
+/// the question, or nothing but questions around it.
+async fn missed_page(
+    app: &App,
+    access: &Access,
+    user: &User,
+    card_id: i64,
+    q_deck: Option<i64>,
+) -> Result<Option<Markup>, AppError> {
+    let card = match app.card(access, card_id).await {
+        Ok(card) => card,
+        Err(AppError::NotFound) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let Some((doc, q)) = app.card_doc(access, &card).await? else {
+        return Ok(None);
+    };
+    let Some(passage) = ainki_core::doc::passage(&doc.body, q.range.start)
+    else {
+        return Ok(None);
+    };
+    let index = app.doc_index(access).await?;
+    let cx = ainki_core::doc::Context {
+        index: &index,
+        deck: doc.deck_id,
+        doc: Some(doc.id),
+    };
+    let deck = app.deck(access, card.deck_id).await?;
+    let (done, total) = app.session_progress(access, q_deck).await?;
+    let foot =
+        study_foot(&deck.name, deck.id, done, total, q_deck, None, false);
+    let back = if card.cloze {
+        let items = app.card_items(&card).await?;
+        let asked = vec![true; items.len()];
+        html! { section.face.back.list id="answer" { (cloze_answer(&card, &items, &asked, false)) } }
+    } else {
+        html! { section.face.back id="answer" { (face(&card.back, card.back_image.as_deref())) } }
+    };
+    let deck_param = q_deck.map_or_else(String::new, |d| format!("&deck={d}"));
+    let fix = format!("/docs/{}?card={}&study=1{deck_param}", doc.id, card.id);
+    let wait = card.due - now();
+    let back_in = if wait < 3600 {
+        format!("Back in {}", count((wait + 59) / 60, "minute"))
+    } else {
+        format!("Back {}", format::when(&access.user.clock(), card.due))
+    };
+    let body = html! {
+        section.study.revealed.missed {
+            div.card-area {
+                section.face.front { (face(&card.front, card.front_image.as_deref())) }
+                hr.divider;
+                (back)
+            }
+            section.passage {
+                p.kicker { span.mark.doc aria-hidden="true" {} "From " (doc.title) @if let Some(h) = &passage.heading { " / " (h) } }
+                div.doc-text { (PreEscaped(doc_html(&passage.text, cx))) }
+            }
+            div.miss-foot {
+                a.btn.primary data-key=" " data-swap href=(study_url(q_deck)) {
+                    span.label { "Continue" " " span.key { "space" } }
+                }
+                a.fix data-key="e" href=(fix) { "Fix it in the doc" " " span.key { "E" } }
+                span.grow {}
+                span.muted.small { (back_in) }
+            }
+            (foot)
+        }
+    };
+    Ok(Some(page(Some(Nav::Study), "Study", Some(user), Some("study"), body)))
 }
 
 /// A plain card's front, and its back once turned over.
@@ -746,6 +821,13 @@ pub(crate) async fn study(
         .into_response());
     }
 
+    if let Some(id) = q.missed
+        && let Some(page) =
+            missed_page(&app, &access, &user.0, id, q.deck).await?
+    {
+        return Ok(page.into_response());
+    }
+
     if let Some(until) = study::quiet_until(&user.0, now()) {
         return Ok(
             rest_page(&user.0, msg.as_deref(), q.deck, until).into_response()
@@ -798,6 +880,21 @@ async fn session_end(
     let clock = access.user.clock();
     let per_card = (stats.cards_today > 0)
         .then(|| stats.minutes_today * 60.0 / num::i64_f64(stats.cards_today));
+    // Grow: three open questions ready to answer now.
+    let offers = if any_cards {
+        app.offer_open_questions(access, deck, 3).await?
+    } else {
+        Vec::new()
+    };
+    let all_docs = crate::service::DocFilter::default();
+    let docs = if offers.iter().any(|o| o.question.doc_id.is_some()) {
+        app.docs(access, &all_docs).await?
+    } else {
+        Vec::new()
+    };
+    let titles: HashMap<i64, &str> =
+        docs.iter().map(|d| (d.id, d.title.as_str())).collect();
+    let here = study_url(deck);
     Ok(html! {
     section.session-end {
         @if any_cards {
@@ -812,13 +909,13 @@ async fn session_end(
             h1 { "All done." }
             p.summary {
                 @if stats.cards_today > 0 {
-                    (count(stats.cards_today, "card"))
+                    (count(stats.cards_today, "question"))
                     @if stats.minutes_today >= 0.5 { " in " (format::minutes(stats.minutes_today).trim_start_matches("about ")) }
                     ", " (stats.cards_right_today) " right the first time"
                     ". "
                 }
                 @if let Some(t) = next {
-                    "Next cards come " (format::when(&clock, t)) "."
+                    "Next questions come " (format::when(&clock, t)) "."
                 } @else {
                     "Nothing else is scheduled yet."
                 }
@@ -826,18 +923,25 @@ async fn session_end(
             @if stats.cards_today > 0 {
                 dl.end-facts {
                     div { dd { (format::percent(stats.right_today)) } dt { "right first time" } }
-                    @if let Some(s) = per_card { div { dd { (format!("{s:.1} s")) } dt { "per card" } } }
+                    @if let Some(s) = per_card { div { dd { (format!("{s:.1} s")) } dt { "per question" } } }
                     @if let Some(r) = stats.average_retrievability { div { dd { (format::percent(Some(r))) } dt { "recall now" } } }
                 }
             }
+            @if !offers.is_empty() {
+                section.shelf.ready-offers {
+                    h2 { "Ready to answer" }
+                    @for o in &offers { (open_row(o, &titles, clock.now, &here)) }
+                    p.small { a.quiet href="/library/open" { "All open questions" } }
+                }
+            }
         } @else {
-            h1 { "No cards yet" }
-            p.summary { "Add a few cards, or import a deck from Anki, and they'll show up here." }
-            p { a.btn.primary href=(match deck { Some(d) => format!("/cards/new?deck={d}"), None => "/cards/new".into() }) { "Add cards" } }
+            h1 { "No questions yet" }
+            p.summary { "Add a few questions, or import a deck from Anki, and they'll show up here." }
+            p { a.btn.primary href=(match deck { Some(d) => format!("/cards/new?deck={d}"), None => "/cards/new".into() }) { "Add questions" } }
         }
         div.end-links {
             a href="/" { "Back home" }
-            a.quiet href=(match deck { Some(d) => format!("/cards/new?deck={d}"), None => "/cards/new".into() }) { "Add cards" }
+            a.quiet href=(match deck { Some(d) => format!("/cards/new?deck={d}"), None => "/cards/new".into() }) { "Add questions" }
             a.quiet href="/stats" { "Stats" }
             // The ← key still undoes the last answer (app.js).
             form hidden method="post" action="/study/undo" {
@@ -921,7 +1025,7 @@ pub(crate) fn break_page(
                     } @else {
                         "You have studied for " (format::count(due.studied, "minute")) ". Stand up, look out of the window, then carry on if you like."
                     }
-                    span.auto { " The next card comes back by itself when the time is up." }
+                    span.auto { " The next question comes by itself when the time is up." }
                 }
                 div.end-links {
                     form id="keep-going" method="post" action="/study/keep-going" {
@@ -1012,6 +1116,13 @@ pub(crate) async fn study_answer(
             Err(e) => Err(e.into()),
         };
     }
+    let missed_parts: Vec<usize> =
+        f.asked.iter().copied().filter(|n| !f.recalled.contains(n)).collect();
+    let miss = timed_out
+        || match f.rating {
+            Some(r) => Rating::from_i64(r) == Some(Rating::Again),
+            None => !missed_parts.is_empty(),
+        };
     let answered = match f.rating {
         // A timeout misses a cloze's asked parts all at once too.
         _ if timed_out => {
@@ -1037,15 +1148,10 @@ pub(crate) async fn study_answer(
             .await
         }
         None => {
-            let missed = f
-                .asked
-                .into_iter()
-                .filter(|n| !f.recalled.contains(n))
-                .collect();
             app.answer_list(
                 &user.access(),
                 f.card,
-                missed,
+                missed_parts,
                 duration,
                 Some(f.reps),
             )
@@ -1057,6 +1163,12 @@ pub(crate) async fn study_answer(
         app.note_rest(&access).await?;
     }
     match answered {
+        // A miss on a question from a doc: its passage next.
+        Ok(done) if miss && done.card.doc_id.is_some() => {
+            let deck =
+                f.deck.map_or_else(String::new, |d| format!("&deck={d}"));
+            Ok(redirect(format!("/study?missed={}{deck}", done.card.id)))
+        }
         Ok(_) | Err(AppError::Conflict(_)) => Ok(redirect(study_url(f.deck))),
         Err(e) => Err(e.into()),
     }
@@ -1093,7 +1205,7 @@ pub(crate) fn catch_up_note(user: &User, overdue: i64) -> Markup {
                         "You have caught up. "
                         button.link type="submit" { "Turn catch-up mode off" }
                     } @else {
-                        "Catch-up mode: no new cards, at most " (user.catch_up_reviews) " reviews a day, the ones you most likely still know first. "
+                        "Catch-up mode: no new questions, at most " (user.catch_up_reviews) " reviews a day, the ones you most likely still know first. "
                         button.link type="submit" { "Turn off catch-up mode" }
                     }
                 }
@@ -1102,7 +1214,7 @@ pub(crate) fn catch_up_note(user: &User, overdue: i64) -> Markup {
             form.catch-up method="post" action="/settings/catch-up" {
                 input type="hidden" name="on" value="1";
                 p.small.muted {
-                    (format::number(overdue)) " cards piled up while you were away. "
+                    (format::number(overdue)) " questions piled up while you were away. "
                     button.link type="submit" { "Catch up over a few days" }
                 }
             }

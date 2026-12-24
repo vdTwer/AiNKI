@@ -59,6 +59,7 @@ mod pages {
     pub mod home;
     pub mod import;
     pub mod invites;
+    pub mod library;
     pub mod media;
     pub mod presets;
     pub mod settings;
@@ -73,8 +74,8 @@ mod pages {
 )]
 use pages::{
     admin::*, auth::*, cards::*, coach::*, decks::*, docs::*, find::*, home::*,
-    import::*, invites::*, media::*, presets::*, settings::*, sharing::*,
-    stats::*, study::*, tokens::*,
+    import::*, invites::*, library::*, media::*, presets::*, settings::*,
+    sharing::*, stats::*, study::*, tokens::*,
 };
 // The consent page for OAuth clients asks for permissions the same way.
 pub(crate) use pages::tokens::permission_fields;
@@ -96,6 +97,9 @@ const FAVICON_SVG: &str = include_str!("../static/favicon.svg");
 const FONT_GEIST: &[u8] = include_bytes!("../static/fonts/geist.woff2");
 const FONT_MONO: &[u8] = include_bytes!("../static/fonts/geist-mono.woff2");
 const FONT_SERIF: &[u8] = include_bytes!("../static/fonts/newsreader.woff2");
+const MARK_QUESTION: &[u8] = include_bytes!("../static/marks/question.svg");
+const MARK_OPEN: &[u8] = include_bytes!("../static/marks/open-question.svg");
+const MARK_DOC: &[u8] = include_bytes!("../static/marks/doc.svg");
 const FAVICON_PNG: &[u8] = include_bytes!("../static/favicon-32.png");
 const TOUCH_ICON_PNG: &[u8] = include_bytes!("../static/apple-touch-icon.png");
 
@@ -237,7 +241,12 @@ pub fn router(app: AppState) -> Router {
         .layer(small)
         .route("/cards/preview", post(card_preview_json))
         .route("/find", get(find_page))
-        .route("/docs", get(docs_page))
+        .route("/docs", get(docs_moved))
+        .route("/library", get(library_page))
+        .route("/library/open", get(library_open_page).post(library_ask))
+        .route("/open/{id}/answer", post(open_answer))
+        .route("/open/{id}/drop", post(open_drop))
+        .route("/open/{id}/doc", post(open_into_doc))
         .route("/docs/new", get(doc_new_page).post(doc_create))
         .route("/docs/{id}/delete", post(doc_delete))
         .route(
@@ -309,6 +318,20 @@ pub fn router(app: AppState) -> Router {
         .route(
             "/fonts/newsreader.woff2",
             get(|| async { static_file("font/woff2", FONT_SERIF, false) }),
+        )
+        .route(
+            "/marks/question.svg",
+            get(|| async {
+                static_file("image/svg+xml", MARK_QUESTION, false)
+            }),
+        )
+        .route(
+            "/marks/open-question.svg",
+            get(|| async { static_file("image/svg+xml", MARK_OPEN, false) }),
+        )
+        .route(
+            "/marks/doc.svg",
+            get(|| async { static_file("image/svg+xml", MARK_DOC, false) }),
         )
         .route(
             "/favicon.svg",
@@ -617,7 +640,7 @@ pub enum Nav {
     Decks,
     Study,
     Add,
-    Docs,
+    Library,
     Stats,
     Settings,
 }
@@ -690,7 +713,7 @@ fn page(
 /// Every key, in one place, instead of key caps on the controls. A popover:
 /// the ? hint opens it without JavaScript, the ? key with it (parts.js).
 fn key_sheet() -> Markup {
-    const KEYS: [(&str, &[(&str, &str)]); 4] = [
+    const KEYS: [(&str, &[(&str, &str)]); 6] = [
         (
             "Studying",
             &[
@@ -700,9 +723,9 @@ fn key_sheet() -> Markup {
                 ("3", "Good"),
                 ("←", "Undo the last answer"),
                 ("2  4", "Hard and Easy, when shown"),
-                ("+", "Ten more seconds on a timed card"),
-                ("P", "Pause: the card waits, and the clock with it"),
-                ("N", "Scratchpad: notes for this card, never saved"),
+                ("+", "Ten more seconds on a timed question"),
+                ("P", "Pause: the question waits, and the clock with it"),
+                ("N", "Scratchpad: notes for this question, never saved"),
             ],
         ),
         (
@@ -718,6 +741,15 @@ fn key_sheet() -> Markup {
             &[
                 ("H", "Show how many parts are asked"),
                 ("1 – 9", "Mark a part as remembered"),
+            ],
+        ),
+        ("After a miss", &[("Space", "Continue"), ("E", "Fix it in the doc")]),
+        (
+            "In a doc",
+            &[
+                ("Ctrl Q", "Make the line a question"),
+                ("Ctrl K", "Make a link"),
+                ("Esc", "Back to studying, when you came from there"),
             ],
         ),
         (
@@ -748,7 +780,7 @@ fn main_nav(nav: Option<Nav>) -> Markup {
             a.brand href="/" data-label="AiNKI" { (logo(16)) "AiNKI" }
             a href="/" data-label="Today" aria-current=[current(Nav::Decks)] { "Today" }
             a href="/cards/new" data-label="Add" aria-current=[current(Nav::Add)] { "Add" }
-            a href="/docs" data-label="Docs" aria-current=[current(Nav::Docs)] { "Docs" }
+            a href="/library" data-label="Library" aria-current=[current(Nav::Library)] { "Library" }
             a href="/stats" data-label="Stats" aria-current=[current(Nav::Stats)] { "Stats" }
             a href="/settings" data-label="Settings" aria-current=[current(Nav::Settings)] { "Settings" }
             a.find-key href="/find" aria-label="Find" title="Find (/)" { kbd { "/" } }
@@ -769,11 +801,11 @@ fn sleep_wall(u: &User) -> Markup {
                 p.why { "Sleep keeps what you studied today. Agents won't quiz you now either." }
                 details.sleep-anyway {
                     summary { "I really need to study now" }
-                    p { "Sleep is when today's cards settle. Studying now costs more than it brings." }
+                    p { "Sleep is when today's questions settle. Studying now costs more than it brings." }
                     details {
                         summary { "I know. Study anyway." }
                         form method="post" action="/study/anyway" {
-                            button type="submit" { "Yes, open my cards until " (clock_time(&u.clock(), until)) }
+                            button type="submit" { "Yes, open my questions until " (clock_time(&u.clock(), until)) }
                         }
                     }
                 }

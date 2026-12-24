@@ -99,7 +99,7 @@ async fn deleting_a_deck_takes_its_cards_and_goes_home() {
     let res =
         submit(&app, &cookie, &format!("/decks/{}/delete", deck.id), "").await;
     assert_eq!(location(&res), "/");
-    assert_eq!(flash(&res), "Deck deleted, with its 3 cards.");
+    assert_eq!(flash(&res), "Deck deleted, with its 3 questions.");
     let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cards")
         .fetch_one(&app.db)
         .await

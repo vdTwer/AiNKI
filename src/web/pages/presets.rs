@@ -22,7 +22,7 @@ pub(crate) async fn presets_page(
             h1 { "Presets" }
             p.lede {
                 "A preset sets how much you want to remember (desired retention) and your daily limits. "
-                "Scheduling uses FSRS-6, which predicts when you would forget each card."
+                "Scheduling uses FSRS-6, which predicts when you would forget each question."
             }
             section.set {
                 div.set-about { h2 { "Yours" } p { "Each deck uses one. Open one to change it." } }
@@ -54,9 +54,9 @@ pub(crate) async fn presets_page(
             section.set {
                 div.set-about { h2 { "How to choose" } }
                 ul.set-rows.prose {
-                    li { strong { "Desired retention" } " is the chance you still remember a card when it comes up. 90% suits most people. Higher costs a lot more time: 95% needs about twice the reviews of 90%. Below 80% you relearn too much." }
-                    li { strong { "Learning steps" } " are short waits for new cards, such as 10m. Keep them under a day; longer gaps are FSRS's job." }
-                    li { strong { "Daily limits" } ": each new card leads to about 10 reviews in its first month, so keep the review limit at least 10 times the new card limit." }
+                    li { strong { "Desired retention" } " is the chance you still remember a question when it comes up. 90% suits most people. Higher costs a lot more time: 95% needs about twice the reviews of 90%. Below 80% you relearn too much." }
+                    li { strong { "Learning steps" } " are short waits for new questions, such as 10m. Keep them under a day; longer gaps are FSRS's job." }
+                    li { strong { "Daily limits" } ": each new question leads to about 10 reviews in its first month, so keep the review limit at least 10 times the new-question limit." }
                     li { "After about 1,000 reviews, run " a href="/settings#fsrs" { "Optimize" } " in settings to fit FSRS to your own memory." }
                 }
             }
@@ -87,12 +87,12 @@ pub(crate) fn preset_sheet(
         section.set {
             div.set-about { h2 { "Daily limits" } }
             div.set-rows {
-                label.set-row { span { "New cards per day" } input.short type="number" name="new_per_day" min="0" required value=(p.new_per_day); }
+                label.set-row { span { "New questions per day" } input.short type="number" name="new_per_day" min="0" required value=(p.new_per_day); }
                 label.set-row { span { "Reviews per day" } input.short type="number" name="reviews_per_day" min="0" required value=(p.reviews_per_day); }
             }
         }
         section.set {
-            div.set-about { h2 { "Learning steps and longest gap" } p { "Short waits for new and missed cards; keep them under a day." } }
+            div.set-about { h2 { "Learning steps and longest gap" } p { "Short waits for new and missed questions; keep them under a day." } }
             div.set-rows {
                 label.set-row { span { "Learning steps" } input.mid type="text" name="learning_steps" value=(p.learning_steps); }
                 label.set-row { span { "Relearning steps" } input.mid type="text" name="relearning_steps" value=(p.relearning_steps); }
@@ -100,9 +100,9 @@ pub(crate) fn preset_sheet(
             }
         }
         section.set {
-            div.set-about { h2 { "Answering" } p { "Only for cards you have seen before." } }
+            div.set-about { h2 { "Answering" } p { "Only for questions you have seen before." } }
             div.set-rows {
-                label.set-row title="When time runs out the card counts as forgotten. You can add 10 seconds once per card." {
+                label.set-row title="When time runs out the question counts as forgotten. You can add 10 seconds once per question." {
                     span { "Time to answer" }
                     select name="time_limit" {
                         @for secs in TIME_LIMITS {
@@ -286,7 +286,7 @@ fn preset_cost(
         "It uses your FSRS parameters.".to_string()
     };
     html! {
-        div.cost role="table" aria-label="What each aim costs" title=(format!("A simulation of the next {days} days with your memory model, your own answer times, and {} a day: the new cards you have, and more at your pace of the last four weeks. {own}", new_cards(workload))) {
+        div.cost role="table" aria-label="What each aim costs" title=(format!("A simulation of the next {days} days with your memory model, your own answer times, and {} a day: the new questions you have, and more at your pace of the last four weeks. {own}", new_cards(workload))) {
             @for w in workload {
                 div.current[w.current] role="row" {
                     span role="cell" { (format!("{:.0}%", w.retention * 100.0)) }
@@ -302,11 +302,11 @@ fn preset_cost(
 fn new_cards(workload: &[crate::tuning::Workload]) -> String {
     let pace = workload.first().map_or(0.0, |w| w.new_per_day);
     if pace < 0.05 {
-        "no new cards".into()
+        "no new questions".into()
     } else if pace < 10.0 {
-        format!("about {pace:.1} new cards")
+        format!("about {pace:.1} new questions")
     } else {
-        format!("about {pace:.0} new cards")
+        format!("about {pace:.0} new questions")
     }
 }
 

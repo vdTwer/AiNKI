@@ -492,11 +492,14 @@ impl App {
         .bind(access.user_id())
         .execute(&mut *tx)
         .await?;
-        if renamed {
+        let followed = if renamed {
             Self::follow_deck_rename(&mut tx, access.user_id(), &before, id)
-                .await?;
-        }
+                .await?
+        } else {
+            Vec::new()
+        };
         tx.commit().await?;
+        self.sync_docs(access, &followed).await?;
         Ok(deck)
     }
 

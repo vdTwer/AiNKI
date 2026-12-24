@@ -109,7 +109,7 @@ pub(crate) async fn home(
                 p.facts { "Restore one to study it again." }
             } @else {
                 h1 { "Welcome, " (capitalize(&u.username)) "." }
-                p.facts { "Make a deck and write your first cards, or bring your Anki decks." }
+                p.facts { "Make a deck and write your first questions, or bring your Anki decks." }
             }
             (catch_up_note(u, h.overdue))
         }
@@ -134,7 +134,7 @@ fn day_bar(done: i64, due: i64) -> Markup {
 
 fn home_due(user: &User, h: &Home) -> Markup {
     html! {
-        h1 { span.count { (h.total_due) " " (format::plural(h.total_due, "card")) } " today." }
+        h1 { span.count { (h.total_due) " " (format::plural(h.total_due, "question")) } " today." }
         @if let Some(f) = h.facts() { p.facts { (f) } }
         @if let Some(t) = h.quiet {
             p.facts { "Quiet hours until " (format::when(&user.clock(), t)) "." }
@@ -155,7 +155,7 @@ fn home_done(h: &Home, o: &Outlook) -> Markup {
         h1.all-done { "All done for today." }
         p.facts {
             @if s.cards_today > 0 {
-                (count(s.cards_today, "card")) " in " (format::minutes(s.minutes_today).trim_start_matches("about ")) ". "
+                (count(s.cards_today, "question")) " in " (format::minutes(s.minutes_today).trim_start_matches("about ")) ". "
             }
             "Tomorrow: " (format::number(tomorrow))
             @if week > 0 { ", probably about " (format::number(week)) " this week" }
@@ -163,7 +163,7 @@ fn home_done(h: &Home, o: &Outlook) -> Markup {
         }
         @if s.reviews_today > 0 { div.go-row { (day_bar(s.reviews_today, 0)) } }
         dl.facts3 {
-            div { dt data-tip="Today's cards you knew the first time they came up." { "Right today" } dd { (format::percent(s.right_today)) } }
+            div { dt data-tip="Today's questions you knew the first time they came up." { "Right today" } dd { (format::percent(s.right_today)) } }
             div.recall { dt data-tip="What you'd remember of every learned card right now." { "Recall now" } dd { a href="/stats" { (format::percent(s.average_retrievability)) } } }
             div { dt { "Streak" } dd { (count(s.streak_days, "day")) } }
         }
@@ -202,7 +202,7 @@ fn home_shares(shares: &[IncomingShare]) -> Markup {
             @for sh in shares {
                 div.share-row {
                     span { (deck_title(&sh.deck_name)) }
-                    span.faint { "from " (sh.from) " · " (count(sh.cards, "card")) }
+                    span.faint { "from " (sh.from) " · " (count(sh.cards, "question")) }
                     span.grow {}
                     form.inline method="post" action=(format!("/shares/{}/accept", sh.id)) {
                         button.link type="submit" title="You get your own copy; later changes by the sender don't carry over." { "Accept" }

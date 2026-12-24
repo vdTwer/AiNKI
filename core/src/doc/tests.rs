@@ -191,3 +191,84 @@ fn links_to_elsewhere_are_safe_and_marked() {
     assert!(!html.contains("data:"), "{html}");
     assert!(!html.contains("img") && !html.contains("pic"), "{html}");
 }
+
+#[test]
+fn questions_are_callouts_with_their_answers() {
+    let src = "Text.\n\n> [!question] Why are leaves green?\n> Chlorophyll reflects green.\n>\n> - red and blue go in\n\n> [!QUESTION]- Open one?\n\n> [!question]\n> Title below?\n> Answer.\n\n> A plain quote.\n\n> [!note] Not a question";
+    let qs = questions(src);
+    assert_eq!(
+        qs.iter()
+            .map(|q| (q.front.as_str(), q.back.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "Why are leaves green?",
+                "Chlorophyll reflects green.\n\n- red and blue go in"
+            ),
+            ("Open one?", ""),
+            ("Title below?", "Answer."),
+        ]
+    );
+    assert!(qs[1].is_open());
+    assert!(src[qs[0].range.clone()].starts_with("> [!question] Why"));
+    assert!(src[qs[0].range.clone()].ends_with("go in"));
+}
+
+#[test]
+fn a_question_written_back_reads_the_same() {
+    let block = question_block("Why  green?\nReally?", "Because.\n\n- a\n- b");
+    assert_eq!(
+        block,
+        "> [!question] Why green? Really?\n> Because.\n>\n> - a\n> - b"
+    );
+    let qs = questions(&block);
+    assert_eq!(
+        (qs[0].front.as_str(), qs[0].back.as_str()),
+        ("Why green? Really?", "Because.\n\n- a\n- b")
+    );
+    assert_eq!(question_block("Open?", ""), "> [!question] Open?");
+}
+
+#[test]
+fn questions_render_with_their_answer_or_none() {
+    let ix = index();
+    let html = render(
+        "> [!question] Why [[Cells]]?\n> Because **so**.\n\n> [!question] Open?",
+        cx(&ix),
+    );
+    assert!(html.contains(r#"<div class="doc-q"><div class="doc-q-front"><p>Why <a class="doc-link" href="/docs/1">Cells</a>?</p>"#), "{html}");
+    assert!(html.contains("<strong>so</strong>"), "{html}");
+    assert!(html.contains(r#"<div class="doc-q open">"#), "{html}");
+    assert!(html.contains("No answer yet."), "{html}");
+}
+
+#[test]
+fn a_question_comes_from_the_text_of_its_section() {
+    let src = "# Leaves\n\nIntro.\n\n## Color\n\nOne.\n\nTwo.\n\nThree.\n\nFour.\n\n> [!question] Why green?\n> Chlorophyll.\n\nAfter.\n\n## Fall\n\n> [!question] Why red?\n\nAnthocyanins show.\n\n### Deeper\n\nDeep.\n\n## End\n\n> [!question] Alone?";
+    let qs = questions(src);
+    let at = |i: usize| qs[i].range.start;
+    // The three blocks just before it in its section.
+    assert_eq!(
+        passage(src, at(0)),
+        Some(Passage {
+            heading: Some("Color".into()),
+            text: "Two.\n\nThree.\n\nFour.".into()
+        })
+    );
+    // Nothing before it: what follows, down to the next heading as high.
+    assert_eq!(
+        passage(src, at(1)),
+        Some(Passage {
+            heading: Some("Fall".into()),
+            text: "Anthocyanins show.\n\nDeep.".into()
+        })
+    );
+    // A section of questions only has no passage.
+    assert_eq!(passage(src, at(2)), None);
+    assert_eq!(passage(src, 1), None);
+    let plain = "Text.\n\n> [!question] Q?\n> A.";
+    assert_eq!(
+        passage(plain, questions(plain)[0].range.start),
+        Some(Passage { heading: None, text: "Text.".into() })
+    );
+}

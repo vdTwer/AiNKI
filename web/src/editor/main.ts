@@ -2,7 +2,8 @@
  * The doc editor. On a doc's page (form#doc-form) it replaces the rendered
  * text and the plain text box with one CodeMirror editor: blocks show
  * rendered until the cursor enters them (preview.ts), `[[` completes
- * titles (complete.ts), the tags become chips (tagset.ts), and every
+ * titles (complete.ts), Ctrl+Q makes a line a question, the tags become
+ * chips (tagset.ts), and every
  * change is saved on its own
  * a moment later. The text box stays in the form, kept in step, so the
  * form still says what is saved.
@@ -73,6 +74,26 @@ function data<T>(id: string, fallback: T): T {
   } catch {
     return fallback;
   }
+}
+
+/**
+ * The line the cursor is on as a question: `> [!question] the line`, then
+ * a quoted line under it for the answer, the cursor there. An empty line
+ * waits for the question. Ctrl+Q everywhere: Cmd+Q would quit the browser.
+ */
+function makeQuestion(view: EditorView): boolean {
+  const { state } = view;
+  const line = state.doc.lineAt(state.selection.main.head);
+  const text = line.text.trim();
+  if (text.startsWith(">")) return true;
+  const head = `> [!question] ${text}`;
+  const insert = text ? `${head}\n> ` : head;
+  view.dispatch({
+    changes: { from: line.from, to: line.to, insert },
+    selection: EditorSelection.cursor(line.from + insert.length),
+    scrollIntoView: true,
+  });
+  return true;
 }
 
 /** `[[`selection`]]`, or `[[]]` with the cursor inside. */
@@ -146,6 +167,18 @@ async function start(form: HTMLFormElement): Promise<void> {
     timer = window.setTimeout(() => void save(), 800);
   };
 
+  // Opened from studying: Esc saves and goes back there.
+  const back = form.dataset["back"];
+  const leave = (): void => {
+    if (!back) return;
+    void (form.dataset["dirty"] ? save() : Promise.resolve()).finally(() => location.assign(back));
+  };
+  if (back) {
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !e.defaultPrevented && !(e.target instanceof HTMLElement && e.target.closest("input, select, textarea, [contenteditable]"))) leave();
+    });
+  }
+
   const make = (): EditorState => EditorState.create({
     doc: body.value,
     extensions: [
@@ -158,16 +191,18 @@ async function start(form: HTMLFormElement): Promise<void> {
       theme,
       EditorView.lineWrapping,
       EditorView.contentAttributes.of({ "aria-label": "Text", spellcheck: "true", autocapitalize: "sentences" }),
-      placeholder("Write here. [[ links a doc."),
+      placeholder("Write here. [[ links a doc, Ctrl+Q makes a line a question."),
       autocompletion({ override: [linkSource(index, deck, self)], icons: false }),
       keymap.of([
         { key: "Mod-s", preventDefault: true, run: () => { void save(); return true; } },
         { key: "Mod-k", run: wrapLink },
+        { key: "Ctrl-q", preventDefault: true, run: makeQuestion },
         ...markdownKeymap,
         ...closeBracketsKeymap,
         ...completionKeymap,
-        // After completion's: Esc closes the list first, then leaves.
-        { key: "Escape", run: (v) => { v.contentDOM.blur(); return true; } },
+        // After completion's: Esc closes the list first, then leaves
+        // (back to studying, when the doc was opened from there).
+        { key: "Escape", run: (v) => { if (back) leave(); else v.contentDOM.blur(); return true; } },
         ...defaultKeymap,
         ...historyKeymap,
         indentWithTab,
@@ -203,7 +238,13 @@ async function start(form: HTMLFormElement): Promise<void> {
   window.addEventListener("pagehide", () => {
     if (form.dataset["dirty"]) void save(true);
   });
-  if (!body.value) view.focus();
+  // Opened at a question (after a miss): the cursor at the end of its
+  // answer, ready to fix the words.
+  const at = Number(form.dataset["at"] ?? NaN);
+  if (Number.isInteger(at) && at >= 0 && at <= view.state.doc.length) {
+    view.dispatch({ selection: EditorSelection.cursor(at), effects: EditorView.scrollIntoView(at, { y: "center" }) });
+    view.focus();
+  } else if (!body.value) view.focus();
 }
 
 const form = document.querySelector<HTMLFormElement>("form#doc-form");

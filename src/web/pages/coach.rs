@@ -26,7 +26,7 @@ pub(crate) fn coach_box(card: &Card, flags: &[coach::Flag]) -> Markup {
                         p.coach-label { (f.kind.label()) }
                         p { (f.reason) }
                         @if f.kind == coach::Kind::Leech {
-                            p.muted.small { "Each lapse sends it back to short gaps, so it costs more time than many easy cards. Rewrite it so it asks one clear thing, add an image or a memory hook, or split it. Suspending takes it out of your reviews." }
+                            p.muted.small { "Each lapse sends it back to short gaps, so it costs more time than many easy questions. Rewrite it so it asks one clear thing, add an image or a memory hook, or split it. Suspending takes it out of your reviews." }
                         }
                         form.actions method="post" action=(format!("/cards/{id}/keep-{}", f.kind.as_str())) {
                             @if f.kind != coach::Kind::Duplicate && !card.cloze && coach::list_items(&card.back) >= 2 {
@@ -86,10 +86,10 @@ pub(crate) async fn attention_page(
             @if let Some(d) = &deck { (parent(&format!("/decks/{}", d.id), &deck_plain(&d.name))) }
             h1.page-title { "Needs a look" }
             @if found.is_empty() {
-                p.lede { "Nothing right now. AiNKI looks for cards you keep forgetting, cards that ask for several things at once, and cards that look alike." }
+                p.lede { "Nothing right now. AiNKI looks for questions you keep forgetting, questions that ask for several things at once, and questions that look alike." }
             } @else {
                 p.lede {
-                    (capitalize(&super::cards::count_word(n))) " " (if n == 1 { "card costs" } else { "cards cost" })
+                    (capitalize(&super::cards::count_word(n))) " " (if n == 1 { "question costs" } else { "questions cost" })
                     " you more than " (if n == 1 { "it should" } else { "they should" }) ". AiNKI flags them by simple rules; you decide."
                 }
                 ul.looks {
@@ -128,7 +128,7 @@ fn look_row(a: &coach::Attention, f: &coach::Flag, deck: &str) -> Markup {
                 } @else if f.kind != coach::Kind::Duplicate && !card.cloze && coach::list_items(&card.back) >= 2 {
                     button.link.go type="submit" formaction=(format!("/cards/{id}/learn-items")) { "Make it a cloze" }
                 } @else if splittable(card) {
-                    a.go href=(format!("/cards/{id}/split")) { "Split into cards" }
+                    a.go href=(format!("/cards/{id}/split")) { "Split into questions" }
                 }
                 a.quiet href=(format!("/cards/{id}?edit=1")) { "Edit" }
                 button.link.keep type="submit" { "Keep" }
@@ -178,17 +178,17 @@ pub(crate) fn split_view(
     let id = card.id;
     layout_in(
         Nav::Decks,
-        "Split card",
+        "Split question",
         Some(user),
         html! {
             (parent(&format!("/cards/{id}"), "Back to the card"))
-            h1 { "Split into cards" }
-            p.muted.lede { "One thing per card is easier to remember. Each new card starts fresh. Change the fronts so each asks for exactly its answer." }
+            h1 { "Split into questions" }
+            p.muted.lede { "One thing per question is easier to remember. Each new question starts fresh. Reword each so it asks for exactly its answer." }
             (form_error(error))
             form.split-form method="post" action=(format!("/cards/{id}/split")) {
                 @for (n, (front, back)) in drafts.iter().enumerate() {
                     section.set {
-                        div.set-about { h2 { "Card " (n + 1) } @if n == 0 { p { "Leave a card empty to skip it." } } }
+                        div.set-about { h2 { "Question " (n + 1) } @if n == 0 { p { "Leave one empty to skip it." } } }
                         div.set-rows {
                             label.set-field { "Front"
                                 textarea id=(format!("front_{n}")) name=(format!("front_{n}")) rows="2" { (front) }
@@ -202,11 +202,11 @@ pub(crate) fn split_view(
                 section.set {
                     div.set-about { h2 { "The original" } }
                     div.set-rows {
-                        label.set-row { span { "Keep the original card, suspended" } input.switch type="checkbox" role="switch" name="keep" value="1" checked[keep]; }
+                        label.set-row { span { "Keep the original, suspended" } input.switch type="checkbox" role="switch" name="keep" value="1" checked[keep]; }
                         p.set-links { a.go href=(format!("/cards/{id}/split?n={}", drafts.len() + 1)) { "One more card" } }
                     }
                 }
-                div.form-foot.set-foot { button.btn.primary type="submit" { "Make " (drafts.len()) " cards" } }
+                div.form-foot.set-foot { button.btn.primary type="submit" { "Make " (drafts.len()) " questions" } }
             }
         },
     )
@@ -252,7 +252,7 @@ pub(crate) async fn split_submit(
             format!("/decks/{}", card.deck_id),
             &format!(
                 "Split into {}.",
-                count(num::usize_i64(cards.len()), "card")
+                count(num::usize_i64(cards.len()), "question")
             ),
         )),
         Err(e) => {

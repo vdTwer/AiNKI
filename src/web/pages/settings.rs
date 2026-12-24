@@ -74,7 +74,7 @@ fn studying_section(u: &User) -> Markup {
                         }
                     }
                 }
-                label.set-row title="For after time away: no new cards, and the cards you most likely still know come first, so less is lost." {
+                label.set-row title="For after time away: no new questions, and the ones you most likely still know come first, so less is lost." {
                     span { "Catch-up mode" }
                     input.switch type="checkbox" role="switch" form="study" name="catch_up" value="1" checked[u.catch_up];
                 }
@@ -82,7 +82,7 @@ fn studying_section(u: &User) -> Markup {
                     span { "Reviews a day while catching up" }
                     input.short type="number" form="study" name="catch_up_reviews" min="1" max="9999" value=(u.catch_up_reviews);
                 }
-                div.set-row title="No cards then, on the website or through agents. You can still study anyway." {
+                div.set-row title="No questions then, on the website or through agents. You can still study anyway." {
                     span { "Quiet hours" }
                     span.pair { (hour_select("quiet_from", "Quiet from", u.quiet_from)) " – " (hour_select("quiet_to", "Quiet until", u.quiet_to)) }
                 }
@@ -117,7 +117,7 @@ fn day_section(u: &User) -> Markup {
 fn fsrs_section(u: &User, reviews: i64, custom: bool) -> Markup {
     html! {
         section.set id="fsrs" {
-            div.set-about { h2 { "FSRS" } p { "The model that schedules your cards." } }
+            div.set-about { h2 { "FSRS" } p { "The model that schedules your questions." } }
             div.set-rows {
                 div.set-row {
                     @if custom {
@@ -330,7 +330,7 @@ pub(crate) async fn catch_up_update(
     Ok(redirect_msg(
         "/",
         if f.on.is_some() {
-            "Catch-up mode is on. No new cards until you have caught up."
+            "Catch-up mode is on. No new questions until you have caught up."
         } else {
             "Catch-up mode is off."
         },

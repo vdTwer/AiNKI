@@ -80,7 +80,7 @@ impl Kind {
         match self {
             Self::Leech => "Keeps slipping",
             Self::Split => "Asks a lot at once",
-            Self::Duplicate => "Looks like another card",
+            Self::Duplicate => "Looks like another question",
         }
     }
 }
@@ -207,12 +207,12 @@ fn split_flag(card: &Card, avg_secs: Option<f64>) -> Option<Flag> {
     let items = if card.cloze { 0 } else { list_items(&card.back) };
     let reason = if items >= 2 && lapses >= SPLIT_LAPSES {
         format!(
-            "The back lists {items} things and the card was forgotten {lapses} times. Each thing on its own is easier to remember."
+            "The back lists {items} things and the question was forgotten {lapses} times. Each thing on its own is easier to remember."
         )
     } else if lapses >= SLOW_LAPSES && avg_secs.is_some_and(|s| s >= SLOW_SECS)
     {
         format!(
-            "Answers take about {:.0} seconds and the card was forgotten {lapses} times. A card that asks for less is quicker and sticks better.",
+            "Answers take about {:.0} seconds and the question was forgotten {lapses} times. A question that asks for less is quicker and sticks better.",
             avg_secs.unwrap_or_default()
         )
     } else {
@@ -227,7 +227,7 @@ pub fn write_hints(back: &str, cloze: bool) -> Vec<String> {
     let n = list_items(back);
     if !cloze && n >= MULTI_HINT_ITEMS {
         hints.push(format!(
-            "The back lists {n} things. Mark them {{{{like this}}}} to learn each one on its own; or make a card for each."
+            "The back lists {n} things. Mark them {{{{like this}}}} to learn each one on its own; or make a question of each."
         ));
     }
     hints
@@ -646,7 +646,7 @@ impl App {
 fn duplicate_flag(other: i64) -> Flag {
     Flag {
         kind: Kind::Duplicate,
-        reason: "Another card has (almost) the same front. Cards this alike get mixed up; learn one well first, or make the fronts clearly different.".into(),
+        reason: "Another question is (almost) the same. Questions this alike get mixed up; learn one well first, or make them clearly different.".into(),
         item: None,
         other_card: Some(other),
     }

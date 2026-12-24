@@ -33,6 +33,14 @@
     --mono: "Geist Mono", ui-monospace, monospace;
     --serif: Newsreader, Georgia, serif;
     --r: 6px;
+    /* The marks: open question, question, doc (one ink stroke on Geist's em,
+       in src/static/marks). As masks, so they take the text color. */
+    --mark-q: url("/marks/question.svg");
+    --mark-q-w: 0.894em;
+    --mark-open: url("/marks/open-question.svg");
+    --mark-open-w: 0.842em;
+    --mark-doc: url("/marks/doc.svg");
+    --mark-doc-w: 0.682em;
     --tap: 2.75rem;
     --col: 880px;
     /* Card text and its buttons: a comfortable line inside the column. */
@@ -103,6 +111,14 @@
 }
 
 @layer parts {
+  /* A mark in running text: as tall as the letters, sitting on their line. */
+  .mark {
+    display: inline-block; flex: none; width: var(--mark-w); height: 1em; vertical-align: -.2em;
+    background: currentColor; mask: var(--mark) center / contain no-repeat;
+    &.q { --mark: var(--mark-q); --mark-w: var(--mark-q-w); }
+    &.open { --mark: var(--mark-open); --mark-w: var(--mark-open-w); }
+    &.doc { --mark: var(--mark-doc); --mark-w: var(--mark-doc-w); }
+  }
   /* The menu: the name, then the pages, on one line that scrolls if it must. */
   nav.top {
     display: flex;
@@ -1114,7 +1130,73 @@
     font: 400 .8125rem/1.6 var(--mono);
     & a { color: var(--muted); &:hover, &[aria-current] { color: var(--accent); } }
   }
-  section.doc-group { margin-top: 2.5rem; & h2.label { margin: 0 0 .5rem; & a { color: inherit; &:hover { color: var(--accent); } } } }
+  /* Library: each namespace with its docs, then what is in no doc; a mark
+     before each row, the counts in mono at its end. Open: the field to ask
+     one, then each open question as a row that opens to answer it. */
+  section.shelf {
+    margin-top: 2.5rem;
+    & h2 { margin: 0 0 .5rem; & a { color: inherit; &:hover { color: var(--accent); } } }
+    & .mark { color: var(--muted); }
+    & a.row { min-height: 2.75rem; gap: .6rem; }
+    & .counts { font: 400 .8125rem var(--mono); color: var(--muted); }
+  }
+  .shelf-head { display: flex; justify-content: space-between; align-items: baseline; & h2 { margin: 0 0 .5rem; } }
+  /* After a miss: the answer, then the passage it comes from in the
+     doc's serif under a hairline, then Continue and the way into the doc. */
+  body[data-page="study"]:has(.study.missed) main { padding-top: 120px; }
+  .study.missed {
+    & .passage { margin-top: 44px; padding-top: 20px; border-top: 1px solid var(--line); }
+    & .passage .kicker { display: flex; gap: .5rem; align-items: center; }
+    & .passage .doc-text { margin-top: 10px; font: 400 18px/1.6 var(--serif); color: color-mix(in oklab, var(--ink) 85%, var(--bg)); & > :first-child { margin-top: 0; } }
+    & .miss-foot { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; margin-top: 36px; }
+    & .miss-foot .btn { min-height: 52px; min-width: 15rem; font-size: 15px; font-weight: 500; }
+    & .miss-foot .fix { color: var(--accent); }
+  }
+  /* A doc's More: what you remember of it, a recall bar per question. */
+  .doc-memory {
+    margin-top: 1.5rem;
+    & h2 { margin: 0 0 .5rem; }
+    & ul.list { margin-top: .75rem; }
+    & a.row { min-height: 2.75rem; gap: .6rem; }
+    & .mark { color: var(--muted); }
+    & progress.recall {
+      flex: none; width: 56px; height: 4px; border: 0; appearance: none; background: var(--line); color: var(--accent);
+      &::-webkit-progress-bar { background: var(--line); }
+      &::-webkit-progress-value { background: var(--accent); }
+      &::-moz-progress-bar { background: var(--accent); }
+    }
+    & .recall-none { flex: none; width: 56px; }
+  }
+  .back-study { margin: 0 0 1.5rem; font-size: .875rem; & a { color: var(--muted); &:hover { color: var(--accent); } } }
+  .session-end .ready-offers { margin-top: 48px; & .small { margin-top: 1rem; } }
+  .open-foot { margin-top: 1.5rem; max-width: 40rem; }
+  .add-foot .open-hint { font-size: .875rem; }
+  .shelf-foot { display: flex; gap: 1.25rem; margin-top: 1.5rem; font-size: .875rem; }
+  form.ask {
+    display: flex; gap: .6rem; align-items: center; margin-top: 1.75rem;
+    & input { flex: 1; margin: 0; }
+    & .select { flex: none; max-width: 14rem; & select { margin: 0; } }
+  }
+  details.open-q {
+    border-bottom: 1px solid var(--line);
+    &:first-of-type { border-top: 1px solid var(--line); }
+    & > summary {
+      gap: .6rem; min-height: 2.75rem; padding-block: .5rem; color: var(--ink); list-style: none;
+      &::-webkit-details-marker { display: none; }
+      &:hover { color: var(--accent); }
+    }
+    & .where, & .why { flex: none; font-size: .875rem; }
+    & .why { width: 11rem; text-align: right; }
+    &[open] > summary { color: var(--ink); }
+    & .open-a { padding: 0 0 1rem 1.45rem; }
+    & textarea { margin: 0; font: 400 1.0625rem/1.5 var(--serif); }
+    & .form-foot { display: flex; gap: 1rem; align-items: center; margin-top: .6rem; }
+    & form.into-doc {
+      display: flex; gap: .6rem; align-items: end; margin-top: 1rem;
+      & label { flex: 1; margin: 0; font-weight: 400; font-size: .875rem; }
+    }
+    @media (width < 40rem) { & .why { display: none; } }
+  }
   ul.doc-list .small { font-family: var(--mono); }
   .tag-name { font-family: var(--mono); color: var(--ink); }
   .deck-docs { margin-top: 3rem; & h2.label { margin: 0 0 .5rem; & a { color: inherit; &:hover { color: var(--accent); } } } }
@@ -1161,6 +1243,21 @@
     & hr { margin: 1em 0; }
     & a { text-decoration: underline; text-decoration-color: var(--edge); text-underline-offset: 3px; &:hover { text-decoration-color: currentColor; } }
     & a.doc-link.new { color: var(--muted); text-decoration-style: dashed; }
+  }
+  /* A question in a doc: its mark hangs left of it, the question in the
+     interface face, the answer in the text's. An open one says it has no
+     answer yet. */
+  .doc-text .doc-q {
+    position: relative; margin: 0 0 .75em;
+    &::before {
+      content: ""; position: absolute; left: -1.6em; top: .28em; width: var(--mark-q-w); height: 1em;
+      background: var(--muted); mask: var(--mark-q) center / contain no-repeat;
+    }
+    &.open::before { width: var(--mark-open-w); mask-image: var(--mark-open); }
+    & .doc-q-front { font: 500 1.0625rem/1.5 var(--sans); letter-spacing: -.01em; & > * { margin: 0; } }
+    & .doc-q-back > :last-child { margin-bottom: 0; }
+    & .doc-q-none { margin: 0; font-style: italic; color: var(--muted); }
+    @media (width < 760px) { padding-left: 1.4em; &::before { left: 0; } }
   }
   /* In the editor every block is its own: the gaps are the blank lines. */
   .doc-block.doc-text {
