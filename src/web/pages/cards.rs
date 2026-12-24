@@ -76,9 +76,10 @@ pub(crate) async fn read_card_form(
     reason = "maud renders by reference; callers build the markup inline"
 )]
 pub(crate) fn add_head(current: &str, title: &str, notice: Markup) -> Markup {
-    const PLACES: [(&str, &str, &str); 3] = [
+    const PLACES: [(&str, &str, &str); 4] = [
         ("card", "/cards/new", "Question"),
         ("deck", "/decks/new", "Namespace"),
+        ("doc", "/docs/new", "Doc"),
         ("import", "/import", "Import"),
     ];
     // Merging is a kind of new namespace: no tab of its own (it is linked

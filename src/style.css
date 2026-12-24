@@ -1171,7 +1171,8 @@
   .session-end .ready-offers { margin-top: 48px; & .small { margin-top: 1rem; } }
   .open-foot { margin-top: 1.5rem; max-width: 40rem; }
   .add-foot .open-hint { font-size: .875rem; }
-  .shelf-foot { display: flex; gap: 1.25rem; margin-top: 1.5rem; font-size: .875rem; }
+  .lib-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1.25rem; flex-wrap: wrap; }
+  .lib-new { display: flex; gap: 1.25rem; margin: 0; font-size: .875rem; }
   form.ask {
     display: flex; gap: .6rem; align-items: center; margin-top: 1.75rem;
     & input { flex: 1; margin: 0; }

@@ -224,6 +224,17 @@ async fn an_answerless_card_is_an_open_question_answered_in_library() {
     assert!(open.contains("put it in a doc"), "{open}");
     let all = text(send(&app, get("/library", &cookie)).await).await;
     assert!(all.contains("Without a doc"), "{all}");
+    // A doc and a namespace are made from the top of Library, and a doc
+    // from Add too.
+    assert!(
+        all.contains(r#"<a href="/docs/new">New doc</a><a href="/decks/new">New namespace</a>"#),
+        "{all}"
+    );
+    let new_doc = text(send(&app, get("/docs/new", &cookie)).await).await;
+    assert!(
+        new_doc.contains(r#"<a href="/docs/new" aria-current="page">Doc</a>"#),
+        "{new_doc}"
+    );
 
     // Answered in place: a card; dropped: gone.
     let (stoma, red) = (offers[0].question.id, offers[1].question.id);
