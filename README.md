@@ -40,7 +40,7 @@ Ready to try it? Jump to the [installation instructions](#installation).
 
 ### Agents
 
-- A full MCP server with 38 tools: decks, cards, images, studying, presets, imports, sharing, the coach and stats.
+- A full MCP server with 46 tools in the app's own words: questions, open questions, docs, namespace paths, studying with repair after a miss, the coach, stats, imports and sharing. It teaches agents the learning loop: a guide tool with five topics and six prompts (start, study, capture, ask, grow, checkup).
 - A small REST API to create and read decks and cards and upload images, with the same tokens.
 - Connecting Claude takes the server's URL and one click, through the standard OAuth 2.1 flow. Clients without OAuth use a hand-made token.
 - Access is scoped: read-only, studying, or editing, and all decks or only some. Agents can never change your password or settings, and their reviews are labelled so you can leave them out of FSRS optimization.
@@ -204,7 +204,7 @@ AiNKI must be reachable on a public HTTPS address (set `AINKI_PUBLIC_URL`). Then
 2. Paste `https://<your host>/mcp`.
 3. Click **Connect**, log in to AiNKI, click **Allow**.
 
-On the approval page you choose what Claude may do: add, edit and delete cards and decks; quiz you and record your answers; all decks or only some. Connected apps are listed under **Settings → Connected apps**, where you can disconnect them.
+On the approval page you choose what Claude may do: add, edit and delete questions, docs and namespaces; quiz you and record your answers; all namespaces or only some. Connected apps are listed under **Settings → Connected apps**, where you can disconnect them.
 
 This is the standard MCP authorization flow (OAuth 2.1 with PKCE, dynamic client registration and client metadata documents), so other MCP clients that support OAuth connect the same way. Claude Code on the same machine can also use a plain `http://localhost` address:
 
@@ -216,7 +216,11 @@ For agents without OAuth support, create a token by hand under **Settings → Co
 
 Agents can never change your password or settings, or create tokens. Reviews done through an agent are labelled, and you can leave them out of FSRS optimization.
 
-During quiet hours `get_next_card` returns no card, so agents don't quiz you then.
+During quiet hours `get_next_question` returns no question, so agents don't quiz you then.
+
+Agents learn how AiNKI works from the server itself. On connecting they get short instructions with the learning loop (ask, understand, capture, recall, repair, grow); `get_overview` tells them what is due and what to do next; `guide` explains each part in depth (`flow`, `writing`, `docs`, `studying`, `improving`). Six prompts start common work: `start` (a tour), `study` (a quiz with the passage after a miss), `capture` (a doc with questions from a source, drafted for your approval), `ask` (keep an open question), `grow` (answer the ready ones) and `checkup` (how your learning goes). In Claude Code they are `/mcp__ainki__study` and so on.
+
+Namespaces are paths such as `Biology::Cells`: tools take the path, and writing into a new path makes it.
 
 ### REST API
 
