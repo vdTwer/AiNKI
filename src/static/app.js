@@ -241,7 +241,7 @@
             file.addEventListener('change', show);
             preview.querySelector('[data-clear-image]')?.addEventListener('click', () => {
                 file.value = '';
-                show();
+                file.dispatchEvent(new Event('change', { bubbles: true }));
                 file.focus();
             });
             text.addEventListener('paste', (e) => {
@@ -255,6 +255,23 @@
             if (/Mac|iPhone|iPad/.test(navigator.platform || ''))
                 key.textContent = '⌘ + Enter';
             key.hidden = false;
+        }
+        // A new card without an answer is an open question: the button says so.
+        const add = cardForm.querySelector('button[data-open-label]');
+        const back = cardForm.querySelector('#back');
+        const backFile = cardForm.querySelector('input[name=back_image]');
+        const openHint = cardForm.querySelector('.open-hint');
+        if (add && back) {
+            const which = () => {
+                const open = back.value.trim() === '' && !backFile?.files?.length;
+                add.textContent = (open ? add.dataset['openLabel'] : add.dataset['label']) ?? add.textContent;
+                if (openHint)
+                    openHint.hidden = !open;
+            };
+            back.addEventListener('input', which);
+            backFile?.addEventListener('change', which);
+            cardForm.addEventListener('reset', () => setTimeout(which));
+            which();
         }
         cardForm.addEventListener('keydown', (e) => {
             if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {

@@ -223,7 +223,7 @@ pub(crate) fn card_form(
             div.sheet {
                 (face_field("front", "Front", "Question", c.front, c.front_image.as_deref(), true))
                 hr.divider;
-                (face_field("back", "Back", "Answer", c.back, c.back_image.as_deref(), false))
+                (face_field("back", "Back", if c.id.is_none() { "Answer, or leave it empty to keep the question open" } else { "Answer" }, c.back, c.back_image.as_deref(), false))
             }
             div.sheet.card-preview hidden {}
             p.face-tools.preview-row {
@@ -232,8 +232,14 @@ pub(crate) fn card_form(
             }
             div.write-hints aria-live="polite" { (hint_lines(hints)) }
             div.form-foot.add-foot {
-                button.btn.primary type="submit" title="Mark parts of the back {{like this}} (Ctrl M) to make a cloze: each part is asked on its own." { (submit) }
+                @if c.id.is_none() {
+                    // Without an answer it is an open question (app.ts says so).
+                    button.btn.primary type="submit" data-label=(submit) data-open-label="Add open question" title="Mark parts of the back {{like this}} (Ctrl M) to make a cloze: each part is asked on its own." { (submit) }
+                } @else {
+                    button.btn.primary type="submit" title="Mark parts of the back {{like this}} (Ctrl M) to make a cloze: each part is asked on its own." { (submit) }
+                }
                 span.submit-key hidden { "Ctrl + Enter" }
+                @if c.id.is_none() { span.faint.open-hint hidden { "Not scheduled until it has an answer." } }
                 span.grow {}
                 @if let Some(n) = added_today { @if n > 0 { span.added { "Added " (n) " today" } } }
             }
@@ -330,6 +336,22 @@ pub(crate) async fn card_create(
             (None, Some(id)) => id,
             (None, None) => return Err(AppError::bad("pick a deck")),
         };
+        // No answer: an open question, never scheduled until it has one.
+        if f.back.trim().is_empty() && f.back_upload.is_none() {
+            if f.front_upload.is_some() {
+                return Err(AppError::bad(
+                    "an open question is text only: write an answer to keep the image",
+                ));
+            }
+            app.add_open_question(&access, deck, &f.front).await?;
+            let msg = msg
+                .replacen("Card added", "Open question added", 1)
+                .replacen("card added", "open question added", 1);
+            return Ok((
+                deck,
+                format!("{msg} It waits in Library until it has an answer."),
+            ));
+        }
         let front_image = match f.front_upload.take() {
             Some(d) => Some(app.store_image(&access, d).await?.id),
             None => None,
