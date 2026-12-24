@@ -60,6 +60,12 @@ async fn well_used(app: &App, a: &Access) -> (i64, Vec<i64>) {
     app.create_card(a, other.id, NewCard::new("Hastings", "1066"))
         .await
         .unwrap();
+    // Docs that link each other, across decks, to one not made yet, and
+    // tagged.
+    app.create_doc(a, deck.id, "Verbs", "---\ntags: [grammar]\n---\n# Ser\n\nSee [[History/1066]], [[Nouns]] and [[#Ser]]. #spanish")
+        .await
+        .unwrap();
+    app.create_doc(a, other.id, "1066", "Back to [[Verbs]].").await.unwrap();
     for (i, id) in ids.iter().take(3).enumerate() {
         let mut d = 40;
         while d > 0 {

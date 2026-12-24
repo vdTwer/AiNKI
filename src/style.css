@@ -1101,3 +1101,64 @@
     .study-foot .study-tools { position: fixed; left: 0; right: 0; bottom: 24px; z-index: 2; margin: 0; }
   }
 }
+
+@layer pages {
+  /* Docs, as a page you write on: the title is the heading, the text runs
+     in the card serif on the card measure, links are underlined ink (a
+     doc not made yet: dashed and muted), tags are small mono. Deck, saved
+     state and the one Save (only without JavaScript) sit in one quiet line
+     under the text. The editor's own parts are styled in editor.ts. */
+  .page-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
+  nav.doc-tags {
+    display: flex; flex-wrap: wrap; gap: .25rem .9rem; margin-top: 1.5rem;
+    font: 400 .8125rem/1.6 var(--mono);
+    & a { color: var(--muted); &:hover, &[aria-current] { color: var(--accent); } }
+  }
+  section.doc-group { margin-top: 2.5rem; & h2.label { margin: 0 0 .5rem; & a { color: inherit; &:hover { color: var(--accent); } } } }
+  ul.doc-list .small { font-family: var(--mono); }
+  .tag-name { font-family: var(--mono); color: var(--ink); }
+  .deck-docs { margin-top: 3rem; & h2.label { margin: 0 0 .5rem; & a { color: inherit; &:hover { color: var(--accent); } } } }
+
+  form.doc { margin-top: .5rem; }
+  input.doc-title {
+    display: block; width: 100%; margin: 0 0 1.5rem; padding: 0; border: 0; background: none;
+    font: 500 2rem/1.15 var(--sans); letter-spacing: -.03em; color: var(--ink);
+    &:focus { outline: none; }
+    &::placeholder { color: var(--faint); }
+  }
+  .doc-text {
+    max-width: var(--measure);
+    font: 400 18px/1.6 var(--serif);
+    & :is(p, ul, ol, blockquote, pre, table) { margin: 0 0 .75em; }
+    & > :last-child { margin-bottom: 0; }
+    & :is(ul, ol) { padding-left: 1.4em; }
+    & :is(h1, h2, h3, h4, h5, h6) { margin: 1.4em 0 .4em; font-family: var(--sans); font-weight: 500; letter-spacing: -.02em; text-transform: none; color: var(--ink); line-height: 1.25; }
+    & > :first-child:is(h1, h2, h3, h4, h5, h6) { margin-top: 0; }
+    & h1 { font-size: 1.45rem; }
+    & h2 { font-size: 1.2rem; }
+    & :is(h3, h4, h5, h6) { font-size: 1.05rem; font-weight: 600; }
+    & blockquote { padding-left: .8rem; border-left: 3px solid var(--line); color: var(--muted); }
+    & :is(td, th) { border: 1px solid var(--line); padding: .2rem .5rem; font-size: .9em; }
+    & hr { margin: 1em 0; }
+    & a { text-decoration: underline; text-decoration-color: var(--edge); text-underline-offset: 3px; &:hover { text-decoration-color: currentColor; } }
+    & a.doc-link.new { color: var(--muted); text-decoration-style: dashed; }
+    & a.tag { font: 400 .8em var(--mono); color: var(--muted); text-decoration: none; &:hover { color: var(--accent); } }
+    & p.doc-tags { display: flex; flex-wrap: wrap; gap: .1rem .75rem; }
+  }
+  /* In the editor every block is its own: the gaps are the blank lines. */
+  .doc-block.doc-text {
+    & > * { margin-bottom: 0; }
+    & > :first-child:is(h1, h2, h3, h4, h5, h6) { margin: 0; }
+    & > p.doc-tags { margin-bottom: .75em; }
+    /* Air above a heading, inside the block (CodeMirror measures it). */
+    &:has(> :first-child:is(h1, h2, h3, h4, h5, h6)) { padding-top: .6em; }
+  }
+  details.doc-source { margin-top: 1.5rem; & textarea { display: block; width: 100%; margin-top: .75rem; padding: .75rem; border: 1px solid var(--edge); border-radius: var(--r); background: var(--bg); font: 400 15px/1.55 var(--mono); } }
+  .doc-foot { display: flex; align-items: center; gap: 1rem; margin-top: 2.5rem; padding-top: .75rem; border-top: 1px solid var(--line); font-size: .875rem; }
+  .doc-deck { display: flex; align-items: center; gap: .25rem; margin: 0; }
+  .doc-deck select { padding: .1rem .2rem; border: 0; background: none; color: var(--muted); &:hover { color: var(--ink); } }
+  .doc-status { margin-left: auto; &.problem { color: var(--danger); } }
+  /* With the editor, it is the view, the text box and Save at once. */
+  form.doc.live :is(.doc-view, .doc-source, .doc-save) { display: none; }
+  .doc-linked { margin-top: 3rem; & h2.label { margin: 0 0 .5rem; } }
+}

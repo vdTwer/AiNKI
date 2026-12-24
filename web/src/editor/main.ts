@@ -1,0 +1,207 @@
+/**
+ * The doc editor. On a doc's page (form#doc-form) it replaces the rendered
+ * text and the plain text box with one CodeMirror editor: blocks show
+ * rendered until the cursor enters them (preview.ts), `[[` completes
+ * titles and `#` tags (complete.ts), and every change is saved on its own
+ * a moment later. The text box stays in the form, kept in step, so the
+ * form still says what is saved.
+ */
+import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
+import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { markdownKeymap, markdownLanguage } from "@codemirror/lang-markdown";
+import { HighlightStyle, LanguageSupport, syntaxHighlighting } from "@codemirror/language";
+import { EditorSelection, EditorState } from "@codemirror/state";
+import { EditorView, keymap, placeholder } from "@codemirror/view";
+import { tags as t } from "@lezer/highlight";
+import init, { Renderer } from "./gen/core.js";
+import { type IndexDoc, linkSource, tagSource } from "./complete.js";
+import { livePreview } from "./preview.js";
+
+/** Quiet Markdown in the block being written: marks faint, text plain. */
+const style = HighlightStyle.define([
+  { tag: t.heading1, class: "md-h1" },
+  { tag: t.heading2, class: "md-h2" },
+  { tag: [t.heading3, t.heading4, t.heading5, t.heading6], class: "md-h3" },
+  { tag: t.strong, fontWeight: "600" },
+  { tag: t.emphasis, fontStyle: "italic" },
+  { tag: t.strikethrough, textDecoration: "line-through" },
+  { tag: [t.processingInstruction, t.meta, t.contentSeparator, t.labelName], class: "md-mark" },
+  { tag: [t.monospace], class: "md-code" },
+  { tag: [t.link, t.url], class: "md-link" },
+  { tag: t.quote, class: "md-quote" },
+]);
+
+/**
+ * The editor's own parts, in the page's tokens. (CodeMirror's styles sit
+ * outside style.css's layers and would win there.)
+ */
+const theme = EditorView.theme({
+  "&": { font: "400 18px/1.6 var(--serif)", color: "var(--ink)", maxWidth: "var(--measure)" },
+  "&.cm-focused": { outline: "none" },
+  ".cm-scroller": { fontFamily: "inherit", lineHeight: "inherit", overflow: "visible" },
+  ".cm-content": { padding: "0", caretColor: "var(--ink)" },
+  ".cm-line": { padding: "0" },
+  ".cm-line.doc-gap": { lineHeight: ".75" },
+  // Rendered blocks are HTML, not text: its line breaks are no lines.
+  ".doc-block": { whiteSpace: "normal", cursor: "text" },
+  ".cm-placeholder": { color: "var(--faint)" },
+  "&.cm-focused .cm-cursor": { borderLeftColor: "var(--ink)" },
+  ".cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground": { background: "color-mix(in srgb, var(--accent) 22%, transparent)" },
+  ".md-h1": { font: "500 1.45rem/1.25 var(--sans)", letterSpacing: "-.02em" },
+  ".md-h2": { font: "500 1.2rem/1.25 var(--sans)", letterSpacing: "-.02em" },
+  ".md-h3": { font: "600 1.05rem/1.25 var(--sans)" },
+  ".md-mark": { color: "var(--faint)" },
+  ".md-code": { fontFamily: "var(--mono)", fontSize: ".85em" },
+  ".md-link": { color: "var(--muted)" },
+  ".md-quote": { color: "var(--muted)" },
+  ".cm-tooltip": { border: "1px solid var(--line)", borderRadius: "var(--r)", background: "var(--bg)", color: "var(--ink)", boxShadow: "0 .5rem 1.5rem rgb(0 0 0 / .12)" },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul": { font: "400 14px/1.4 var(--sans)", maxHeight: "16rem" },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul > li": { padding: ".35rem .75rem" },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]": { background: "var(--soft)", color: "var(--ink)" },
+  ".cm-completionDetail": { marginLeft: ".75rem", fontStyle: "normal", color: "var(--muted)", fontSize: "12px" },
+  ".cm-completionMatchedText": { textDecoration: "none", color: "var(--accent)" },
+});
+
+/** Data the page holds in a JSON script element. */
+function data<T>(id: string, fallback: T): T {
+  const text = document.getElementById(id)?.textContent;
+  if (!text) return fallback;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+/** `[[`selection`]]`, or `[[]]` with the cursor inside. */
+function wrapLink(view: EditorView): boolean {
+  view.dispatch(view.state.changeByRange((r) => ({
+    changes: [{ from: r.from, insert: "[[" }, { from: r.to, insert: "]]" }],
+    range: r.empty ? EditorSelection.cursor(r.from + 2) : EditorSelection.range(r.from + 2, r.to + 2),
+  })));
+  return true;
+}
+
+async function start(form: HTMLFormElement): Promise<void> {
+  const body = form.elements.namedItem("body");
+  const title = form.elements.namedItem("title");
+  const deckSelect = form.elements.namedItem("deck_id");
+  const status = form.querySelector<HTMLElement>(".doc-status");
+  if (!(body instanceof HTMLTextAreaElement) || !(title instanceof HTMLInputElement) || !(deckSelect instanceof HTMLSelectElement)) return;
+  const self = Number(form.dataset["doc"]);
+  const deck = (): number => Number(deckSelect.value);
+
+  // The module comes with the same ?v= as this script, cached for good.
+  await init({ module_or_path: new URL(`/core.wasm${new URL(import.meta.url).search}`, location.href) });
+  const index = data<IndexDoc[]>("doc-index", []);
+  const tags = data<string[]>("doc-tags", []);
+  const renderer = (): Renderer => new Renderer(JSON.stringify(index), BigInt(deck()), BigInt(self));
+
+  // Saving: one request at a time, the latest text always last.
+  let timer: number | undefined;
+  let saving = false;
+  let again = false;
+  const say = (text: string, problem = false): void => {
+    if (!status) return;
+    status.textContent = text;
+    status.classList.toggle("problem", problem);
+  };
+  const save = async (keepalive = false): Promise<void> => {
+    window.clearTimeout(timer);
+    timer = undefined;
+    if (saving) {
+      again = true;
+      return;
+    }
+    saving = true;
+    say("Saving…");
+    try {
+      const res = await fetch(form.action, {
+        method: "POST",
+        body: new URLSearchParams(new FormData(form) as unknown as Record<string, string>),
+        headers: { "x-ainki-autosave": "1" },
+        keepalive,
+      });
+      if (res.ok) {
+        say("Saved");
+        document.title = `${title.value.trim()} · AiNKI`;
+        form.dataset["dirty"] = "";
+      } else {
+        say(await res.text() || "Couldn't save.", true);
+      }
+    } catch {
+      say("Offline: not saved yet.", true);
+    } finally {
+      saving = false;
+      if (again) {
+        again = false;
+        void save();
+      }
+    }
+  };
+  const soon = (): void => {
+    form.dataset["dirty"] = "1";
+    window.clearTimeout(timer);
+    timer = window.setTimeout(() => void save(), 800);
+  };
+
+  const make = (): EditorState => EditorState.create({
+    doc: body.value,
+    extensions: [
+      history(),
+      closeBrackets(),
+      // GitHub-flavored Markdown, without the HTML and code languages
+      // markdown() brings: card text never shows raw HTML.
+      new LanguageSupport(markdownLanguage),
+      syntaxHighlighting(style),
+      theme,
+      EditorView.lineWrapping,
+      EditorView.contentAttributes.of({ "aria-label": "Text", spellcheck: "true", autocapitalize: "sentences" }),
+      placeholder("Write here. [[ links a doc, # tags it."),
+      autocompletion({ override: [linkSource(index, deck, self), tagSource(tags)], icons: false }),
+      keymap.of([
+        { key: "Mod-s", preventDefault: true, run: () => { void save(); return true; } },
+        { key: "Mod-k", run: wrapLink },
+        ...markdownKeymap,
+        ...closeBracketsKeymap,
+        ...completionKeymap,
+        // After completion's: Esc closes the list first, then leaves.
+        { key: "Escape", run: (v) => { v.contentDOM.blur(); return true; } },
+        ...defaultKeymap,
+        ...historyKeymap,
+        indentWithTab,
+      ]),
+      livePreview(renderer()),
+      EditorView.updateListener.of((u) => {
+        if (!u.docChanged) return;
+        body.value = u.state.doc.toString();
+        soon();
+      }),
+    ],
+  });
+
+  const host = document.createElement("div");
+  host.className = "doc-editor";
+  form.querySelector(".doc-view")?.before(host);
+  const view = new EditorView({ state: make(), parent: host });
+  form.classList.add("live");
+
+  title.addEventListener("input", soon);
+  deckSelect.addEventListener("change", () => {
+    // Links resolve from the deck, so blocks render anew.
+    view.setState(make());
+    void save();
+  });
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    void save();
+  });
+  // Leaving with a change not saved yet: send it on the way out.
+  window.addEventListener("pagehide", () => {
+    if (form.dataset["dirty"]) void save(true);
+  });
+  if (!body.value) view.focus();
+}
+
+const form = document.querySelector<HTMLFormElement>("form#doc-form");
+if (form) void start(form);
