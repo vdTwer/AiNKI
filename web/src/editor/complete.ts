@@ -1,5 +1,5 @@
 /**
- * Completion while writing: titles after `[[` and tags after `#`.
+ * Completion while writing: titles after `[[`.
  */
 import type { Completion, CompletionContext, CompletionResult, CompletionSource } from "@codemirror/autocomplete";
 import type { EditorView } from "@codemirror/view";
@@ -57,18 +57,5 @@ export function linkSource(index: IndexDoc[], deck: () => number, self: number):
         };
       });
     return { from: m.from + 2, options, validFor: /^[^[\]|#\n]*$/ };
-  };
-}
-
-/** Tags after `#` at the start of a word. */
-export function tagSource(tags: string[]): CompletionSource {
-  return (cx: CompletionContext): CompletionResult | null => {
-    const m = cx.matchBefore(/(?:^|[\s([{,;])#[\p{L}\p{N}_\-/]*$/u);
-    if (!m) return null;
-    const hash = m.text.lastIndexOf("#");
-    // A bare # waits for a letter: it may become a heading.
-    if (m.text.length - hash < 2 && !cx.explicit) return null;
-    const options: Completion[] = tags.map((t) => ({ label: t, type: "keyword" }));
-    return { from: m.from + hash + 1, options, validFor: /^[\p{L}\p{N}_\-/]*$/u };
   };
 }

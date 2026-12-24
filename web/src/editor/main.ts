@@ -2,7 +2,8 @@
  * The doc editor. On a doc's page (form#doc-form) it replaces the rendered
  * text and the plain text box with one CodeMirror editor: blocks show
  * rendered until the cursor enters them (preview.ts), `[[` completes
- * titles and `#` tags (complete.ts), and every change is saved on its own
+ * titles (complete.ts), the tags become chips (tagset.ts), and every
+ * change is saved on its own
  * a moment later. The text box stays in the form, kept in step, so the
  * form still says what is saved.
  */
@@ -14,8 +15,9 @@ import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView, keymap, placeholder } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
 import init, { Renderer } from "./gen/core.js";
-import { type IndexDoc, linkSource, tagSource } from "./complete.js";
+import { type IndexDoc, linkSource } from "./complete.js";
 import { livePreview } from "./preview.js";
+import { tagSet } from "./tagset.js";
 
 /** Quiet Markdown in the block being written: marks faint, text plain. */
 const style = HighlightStyle.define([
@@ -94,7 +96,6 @@ async function start(form: HTMLFormElement): Promise<void> {
   // The module comes with the same ?v= as this script, cached for good.
   await init({ module_or_path: new URL(`/core.wasm${new URL(import.meta.url).search}`, location.href) });
   const index = data<IndexDoc[]>("doc-index", []);
-  const tags = data<string[]>("doc-tags", []);
   const renderer = (): Renderer => new Renderer(JSON.stringify(index), BigInt(deck()), BigInt(self));
 
   // Saving: one request at a time, the latest text always last.
@@ -157,8 +158,8 @@ async function start(form: HTMLFormElement): Promise<void> {
       theme,
       EditorView.lineWrapping,
       EditorView.contentAttributes.of({ "aria-label": "Text", spellcheck: "true", autocapitalize: "sentences" }),
-      placeholder("Write here. [[ links a doc, # tags it."),
-      autocompletion({ override: [linkSource(index, deck, self), tagSource(tags)], icons: false }),
+      placeholder("Write here. [[ links a doc."),
+      autocompletion({ override: [linkSource(index, deck, self)], icons: false }),
       keymap.of([
         { key: "Mod-s", preventDefault: true, run: () => { void save(); return true; } },
         { key: "Mod-k", run: wrapLink },
@@ -187,6 +188,8 @@ async function start(form: HTMLFormElement): Promise<void> {
   form.classList.add("live");
 
   title.addEventListener("input", soon);
+  const tagField = form.elements.namedItem("tags");
+  if (tagField instanceof HTMLInputElement) tagSet(tagField, () => void save());
   deckSelect.addEventListener("change", () => {
     // Links resolve from the deck, so blocks render anew.
     view.setState(make());

@@ -27,8 +27,8 @@ AiNKI is one Rust binary. `src/service/` holds everything a user can do; the web
 - `src/fuzzy.rs`: fuzzy matching for the quick find.
 - `src/security.rs`: rate limiting, security headers, Origin checks, flash messages.
 - `core/src/markdown.rs`: card Markdown, with raw HTML escaped and the output sanitized.
-- `core/src/doc.rs`: docs: `[[links]]` and how they resolve (own deck first, then `Deck/Title`, then a title only one doc has), `#tags` and front matter, top-level blocks, rendering block by block, rewriting links after a rename.
-- `src/service/doc.rs`: docs in their decks, their links and tags kept in tables beside them, backlinks, and links that follow a renamed doc or deck.
+- `core/src/doc.rs`: docs: `[[links]]` and how they resolve (own deck first, then `Deck/Title`, then a title only one doc has), what a tag is (`tag_set`), top-level blocks, rendering block by block, rewriting links after a rename.
+- `src/service/doc.rs`: docs in their decks, their links (rebuilt from the text) and their own tag sets kept in tables beside them, backlinks, and links that follow a renamed doc or deck.
 - `src/format.rs`: how numbers, intervals and dates are written, everywhere.
 - `src/num.rs`: every numeric conversion, named and checked, so no `as` cast hides a wrap.
 - `src/import.rs`: Anki and CSV import, CSV export.
@@ -41,7 +41,7 @@ AiNKI is one Rust binary. `src/service/` holds everything a user can do; the web
 - `src/web/charts.rs`: the stats charts, drawn on the server as SVG with a `<title>` on every mark.
 - `web/src/app.ts`: studying without page reloads and small touches. Every page works without it.
 - `web/src/parts.ts`: custom elements around server markup: `<ainki-find>` (the quick find dialog over the `/find` page) and `<ainki-break>` (a break that counts down).
-- `web/src/editor/`: the doc editor: CodeMirror 6 with block live preview (`preview.ts`: every block but the one being written shows rendered, by `ainki-core` as WebAssembly, so it is the server's HTML), completion of `[[` titles and `#` tags (`complete.ts`) and saving as you write (`main.ts`). Without JavaScript a doc is its rendered text and a plain text box.
+- `web/src/editor/`: the doc editor: CodeMirror 6 with block live preview (`preview.ts`: every block but the one being written shows rendered, by `ainki-core` as WebAssembly, so it is the server's HTML), completion of `[[` titles (`complete.ts`), the tag set under the title as chips (`tagset.ts`) and saving as you write (`main.ts`). Without JavaScript a doc is its rendered text and a plain text box.
 - The page scripts are TypeScript in strict mode, never plain JavaScript. `bun run build` in `web/` (Bun 1.4.5, pinned by `web/bun.lock`) strips the types and writes `src/static/app.js` and `src/static/parts.js`, bundles the editor into `src/static/editor.js`, and builds `core-wasm` into `src/static/core.wasm` (Rust 1.100.0 for wasm32 with local paths remapped, so the bytes are the same everywhere, then wasm-bindgen 0.2.130, whose glue goes into the bundle). The server embeds all four. The built files are committed, so cargo and Docker need no Bun; CI type checks `web/` and fails if they differ from a fresh build. After changing a script, run `bun run check && bun run build` in `web/` and commit both.
 
 ## Tests

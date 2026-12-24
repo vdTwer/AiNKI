@@ -16,11 +16,16 @@ test('a doc is written, linked and saved as you type', async ({ page, seed, acco
   await page.keyboard.type('# Cells\n\nEnergy comes from [[at');
   await expect(page.locator('.cm-tooltip-autocomplete')).toContainText('ATP');
   await page.keyboard.press('Enter');
-  await page.keyboard.type(' #energy');
   await expect(page.locator('.doc-status')).toHaveText('Saved');
   expect(sql('SELECT body FROM docs WHERE user_id = ? AND title = ?', account.id, 'Cells')).toEqual([
-    { body: '# Cells\n\nEnergy comes from [[ATP]] #energy' },
+    { body: '# Cells\n\nEnergy comes from [[ATP]]' },
   ]);
+  // Tags are the doc's own, set under the title.
+  await page.getByLabel('Add a tag').fill('Energy');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.tag-chips')).toHaveText(/energy/);
+  await expect(page.locator('.doc-status')).toHaveText('Saved');
+  expect(sql("SELECT tag FROM doc_tags JOIN docs ON docs.id = doc_id WHERE docs.user_id = ? AND title = 'Cells'", account.id)).toEqual([{ tag: 'energy' }]);
 
   // Away from the editor every block is rendered; the link leads to ATP.
   await page.reload();
