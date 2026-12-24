@@ -1,4 +1,4 @@
-//! The quick find: fuzzy search over decks, cards and places.
+//! The quick find: fuzzy search over decks, cards, docs and places.
 
 #[allow(
     clippy::wildcard_imports,
@@ -18,6 +18,8 @@ pub(crate) const FIND_PLACES: &[(&str, &str, &str)] = &[
     ("Today", "/", "home decks start"),
     ("Study", "/study", "review learn cards now"),
     ("Add a card", "/cards/new", "new card write"),
+    ("Docs", "/docs", "notes knowledge links tags wiki"),
+    ("New doc", "/docs/new", "write note"),
     ("New deck", "/decks/new", "create deck"),
     ("Import", "/import", "anki apkg csv upload"),
     ("Stats", "/stats", "statistics progress charts week retention"),
@@ -106,7 +108,12 @@ pub(crate) async fn find_page(
     let found = if q.is_empty() {
         browse(&decks)
     } else {
-        find(q, &decks, &app.card_texts(&access).await?)
+        let filter = crate::service::DocFilter::default();
+        let (cards, docs) = tokio::try_join!(
+            app.card_texts(&access),
+            app.docs(&access, &filter)
+        )?;
+        find(q, &decks, &cards, &docs)
     };
     let body = html! {
         h1.sr-only { "Find" }
@@ -125,7 +132,7 @@ pub(crate) fn find_form(q: &str) -> Markup {
                 circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.5" {}
                 path d="M11 11 L14.5 14.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" {}
             }
-            input type="search" name="q" value=(q) placeholder="Decks, cards, places" aria-label="Find"
+            input type="search" name="q" value=(q) placeholder="Decks, cards, docs, places" aria-label="Find"
                 autocomplete="off" spellcheck="false";
             kbd.esc { "esc" }
         }
@@ -147,13 +154,16 @@ fn find_results(q: &str, found: &[Found]) -> Markup {
                 p.muted.nothing { "Nothing found." }
             }
             @for g in groups {
-                p.label { (match g { "card" => "Cards", "deck" => "Decks", _ => "Go to" }) }
+                p.label { (match g { "card" => "Cards", "doc" => "Docs", "deck" => "Decks", _ => "Go to" }) }
                 ul.find-list {
                     @for f in found.iter().filter(|f| f.kind == g) {
                         li {
                             a.row href=(f.href) {
                                 @if f.kind == "card" {
                                     span.grow { span.front { (marked(&f.title, q)) } " " span.back { (f.back) } }
+                                    span.where { (f.sub.rsplit(" › ").next().unwrap_or_default()) }
+                                } @else if f.kind == "doc" {
+                                    span.grow { (marked(&f.title, q)) }
                                     span.where { (f.sub.rsplit(" › ").next().unwrap_or_default()) }
                                 } @else {
                                     span.grow { (marked(&f.title, q)) }
@@ -232,6 +242,7 @@ fn find(
     q: &str,
     decks: &[Deck],
     cards: &[crate::service::CardText],
+    docs: &[crate::service::DocSummary],
 ) -> Vec<Found> {
     let mut found: Vec<Found> = FIND_PLACES
         .iter()
@@ -270,6 +281,18 @@ fn find(
     matched.sort_by_key(|b| std::cmp::Reverse(b.score));
     matched.truncate(FIND_MAX_CARDS);
     found.extend(matched);
+    // Docs by title, or by their tags; like decks, a little above cards.
+    found.extend(docs.iter().filter_map(|d| {
+        let s = find_score(q, &d.title, &d.tags.join(" "))?;
+        Some(Found {
+            kind: "doc",
+            title: d.title.clone(),
+            sub: deck_plain(&d.deck),
+            back: String::new(),
+            href: format!("/docs/{}", d.id),
+            score: s + 2,
+        })
+    }));
     found.sort_by_key(|b| std::cmp::Reverse(b.score));
     // Letters scattered through a long text match too: next to a clear
     // match such stragglers are noise, so they go.
@@ -293,10 +316,10 @@ mod tests {
             front: "Statistics of memory".into(),
             back: String::new(),
         }];
-        let found = find("stats", &[], &cards);
+        let found = find("stats", &[], &cards, &[]);
         assert_eq!(found.first().map(|f| f.href.as_str()), Some("/stats"));
         assert!(found.iter().any(|f| f.href == "/cards/7"));
-        assert!(find("zzzzqqq", &[], &cards).is_empty());
+        assert!(find("zzzzqqq", &[], &cards, &[]).is_empty());
     }
 
     #[test]

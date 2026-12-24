@@ -110,6 +110,16 @@ async fn a_doc_is_made_written_and_saved() {
             .await;
     assert!(deck_page.contains(&format!("href=\"/docs/{id}\"")));
 
+    // The quick find knows docs by title and by tag.
+    for q in ["cells", "bio"] {
+        let found =
+            text(send(&app, get(&format!("/find?q={q}"), &cookie)).await).await;
+        assert!(
+            found.contains(&format!("href=\"/docs/{id}\"")),
+            "{q}: {found}"
+        );
+    }
+
     let res = submit(&app, &cookie, &format!("/docs/{id}/delete"), "").await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     assert!(matches!(app.doc(&a, id).await, Err(AppError::NotFound)));
