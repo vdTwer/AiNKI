@@ -167,6 +167,18 @@ async function start(form: HTMLFormElement): Promise<void> {
     timer = window.setTimeout(() => void save(), 800);
   };
 
+  // Opened from studying: Esc saves and goes back there.
+  const back = form.dataset["back"];
+  const leave = (): void => {
+    if (!back) return;
+    void (form.dataset["dirty"] ? save() : Promise.resolve()).finally(() => location.assign(back));
+  };
+  if (back) {
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !e.defaultPrevented && !(e.target instanceof HTMLElement && e.target.closest("input, select, textarea, [contenteditable]"))) leave();
+    });
+  }
+
   const make = (): EditorState => EditorState.create({
     doc: body.value,
     extensions: [
@@ -188,8 +200,9 @@ async function start(form: HTMLFormElement): Promise<void> {
         ...markdownKeymap,
         ...closeBracketsKeymap,
         ...completionKeymap,
-        // After completion's: Esc closes the list first, then leaves.
-        { key: "Escape", run: (v) => { v.contentDOM.blur(); return true; } },
+        // After completion's: Esc closes the list first, then leaves
+        // (back to studying, when the doc was opened from there).
+        { key: "Escape", run: (v) => { if (back) leave(); else v.contentDOM.blur(); return true; } },
         ...defaultKeymap,
         ...historyKeymap,
         indentWithTab,
@@ -225,7 +238,13 @@ async function start(form: HTMLFormElement): Promise<void> {
   window.addEventListener("pagehide", () => {
     if (form.dataset["dirty"]) void save(true);
   });
-  if (!body.value) view.focus();
+  // Opened at a question (after a miss): the cursor at the end of its
+  // answer, ready to fix the words.
+  const at = Number(form.dataset["at"] ?? NaN);
+  if (Number.isInteger(at) && at >= 0 && at <= view.state.doc.length) {
+    view.dispatch({ selection: EditorSelection.cursor(at), effects: EditorView.scrollIntoView(at, { y: "center" }) });
+    view.focus();
+  } else if (!body.value) view.focus();
 }
 
 const form = document.querySelector<HTMLFormElement>("form#doc-form");

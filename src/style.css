@@ -1141,6 +1141,18 @@
     & .counts { font: 400 .8125rem var(--mono); color: var(--muted); }
   }
   .shelf-head { display: flex; justify-content: space-between; align-items: baseline; & h2 { margin: 0 0 .5rem; } }
+  /* After a miss: the answer, then the passage it comes from in the
+     doc's serif under a hairline, then Continue and the way into the doc. */
+  body[data-page="study"]:has(.study.missed) main { padding-top: 120px; }
+  .study.missed {
+    & .passage { margin-top: 44px; padding-top: 20px; border-top: 1px solid var(--line); }
+    & .passage .kicker { display: flex; gap: .5rem; align-items: center; }
+    & .passage .doc-text { margin-top: 10px; font: 400 18px/1.6 var(--serif); color: color-mix(in oklab, var(--ink) 85%, var(--bg)); & > :first-child { margin-top: 0; } }
+    & .miss-foot { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; margin-top: 36px; }
+    & .miss-foot .btn { min-height: 52px; min-width: 15rem; font-size: 15px; font-weight: 500; }
+    & .miss-foot .fix { color: var(--accent); }
+  }
+  .back-study { margin: 0 0 1.5rem; font-size: .875rem; & a { color: var(--muted); &:hover { color: var(--accent); } } }
   .open-foot { margin-top: 1.5rem; max-width: 40rem; }
   .add-foot .open-hint { font-size: .875rem; }
   .shelf-foot { display: flex; gap: 1.25rem; margin-top: 1.5rem; font-size: .875rem; }

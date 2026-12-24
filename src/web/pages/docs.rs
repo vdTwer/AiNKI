@@ -136,11 +136,33 @@ pub(crate) async fn doc_create(
     }
 }
 
+/// Opening a doc at one of its questions, as "Fix it in the doc" does
+/// after a miss: the editor starts there, and Esc goes back to studying.
+#[derive(Deserialize, Default)]
+pub(crate) struct DocAt {
+    card: Option<i64>,
+    study: Option<u8>,
+    deck: Option<i64>,
+}
+
+/// How the doc page opens: a message over it, a problem with what was
+/// sent, where the editor starts and where Esc leads.
+#[derive(Default)]
+struct Opened {
+    msg: Option<String>,
+    error: Option<String>,
+    /// The end of the question's block, counted as the editor counts
+    /// (UTF-16 code units).
+    at: Option<usize>,
+    back: Option<String>,
+}
+
 pub(crate) async fn doc_page(
     State(app): State<AppState>,
     user: WebUser,
     Path(id): Path<i64>,
     Flash(msg): Flash,
+    Query(q): Query<DocAt>,
 ) -> WebResult {
     let access = user.access();
     let doc = app.doc(&access, id).await?;
@@ -150,11 +172,26 @@ pub(crate) async fn doc_page(
         app.backlinks(&access, id),
         app.doc_tags(&access),
     )?;
+    let mut opened = Opened {
+        msg,
+        back: (q.study == Some(1)).then(|| study_url(q.deck)),
+        ..Opened::default()
+    };
+    if let Some(card) = q.card
+        && let Ok(card) = app.card(&access, card).await
+        && card.doc_id == Some(doc.id)
+        && let Some(block) = crate::service::card_block(&doc.body, &card)
+    {
+        opened.at = doc
+            .body
+            .get(..block.range.end)
+            .map(|before| before.encode_utf16().count());
+    }
     Ok(layout_in(
         Nav::Library,
         &doc.title,
         Some(&user.0),
-        doc_sheet(&doc, &index, &decks, &linked, &tags, msg.as_deref(), None),
+        doc_sheet(&doc, &index, &decks, &linked, &tags, &opened),
     )
     .into_response())
 }
@@ -167,8 +204,7 @@ fn doc_sheet(
     decks: &[Deck],
     linked: &[Entry],
     tags: &[(String, i64)],
-    msg: Option<&str>,
-    error: Option<&str>,
+    opened: &Opened,
 ) -> Markup {
     let cx = Context { index, deck: doc.deck_id, doc: Some(doc.id) };
     let deck_name = decks
@@ -177,11 +213,14 @@ fn doc_sheet(
         .map_or("", |d| d.name.as_str());
     let tag_names: Vec<&str> = tags.iter().map(|(t, _)| t.as_str()).collect();
     html! {
-        (flash(msg))
+        (flash(opened.msg.as_deref()))
+        @if let Some(back) = &opened.back {
+            p.back-study { a href=(back) { "← Back to studying" } " " span.key { "Esc" } }
+        }
         // The namespace is the crumb: the deck's path, to the deck.
         p.crumb { a href=(format!("/decks/{}", doc.deck_id)) { (deck_path(deck_name)) } " /" }
-        (form_error(error))
-        form.doc #doc-form method="post" action=(format!("/docs/{}", doc.id)) data-doc=(doc.id) data-deck=(doc.deck_id) {
+        (form_error(opened.error.as_deref()))
+        form.doc #doc-form method="post" action=(format!("/docs/{}", doc.id)) data-doc=(doc.id) data-deck=(doc.deck_id) data-at=[opened.at] data-back=[opened.back.as_deref()] {
             input.doc-title type="text" name="title" value=(doc.title) required maxlength=(core_doc::TITLE_MAX) aria-label="Title";
             // The doc's tags, under its title; the editor makes them chips.
             div.doc-tagset {
@@ -303,8 +342,7 @@ pub(crate) async fn doc_save(
                         &decks,
                         &linked,
                         &tags,
-                        None,
-                        Some(&msg),
+                        &Opened { error: Some(msg), ..Opened::default() },
                     ),
                 )))
             }

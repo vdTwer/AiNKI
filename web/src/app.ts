@@ -670,6 +670,16 @@
     const show = near(e, '.study .reveal a.show');
     if (show && reveal()) e.preventDefault();
     if (near(e, '.timer .extend')) extendTimer();
+    // Continue after a miss: the next card without a page load.
+    const on = near(e, '.study a[data-swap]');
+    if (on instanceof HTMLAnchorElement && !busy) {
+      e.preventDefault();
+      busy = true;
+      fetch(on.href, { credentials: 'same-origin' }).then((r) => {
+        if (!r.ok || new URL(r.url).pathname !== '/study') throw new Error('unexpected page');
+        return r.text().then((html) => swap(html, r.url));
+      }).catch(() => { location.assign(on.href); }).then(() => { busy = false; });
+    }
   });
 
   // The reveal as a form (typed answers, the sure check): what was typed
@@ -744,7 +754,7 @@
     // Enter and space on a focused link or button do what it says.
     if ((e.key === ' ' || e.key === 'Enter') && (tag === 'A' || tag === 'BUTTON') && !target?.matches('.reveal a.show')) return;
     const k = e.key === 'Enter' ? 'enter' : e.key.toLowerCase();
-    if (!/^([ 1-9suh+]|enter)$/.test(k)) return;
+    if (!/^([ 1-9suh+e]|enter)$/.test(k)) return;
     const visible = (sel: string): HTMLElement | null => {
       for (const el of document.querySelectorAll<HTMLElement>(`main ${sel}`)) if (!el.closest('[hidden]')) return el;
       return null;

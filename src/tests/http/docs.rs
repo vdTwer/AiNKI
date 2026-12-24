@@ -251,3 +251,62 @@ async fn an_answerless_card_is_an_open_question_answered_in_library() {
     assert_eq!(location(&res), "/library/open");
     assert_eq!(app.offers(&a).await.unwrap().len(), 0);
 }
+
+#[tokio::test]
+async fn a_miss_shows_its_passage_and_the_way_into_the_doc() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let deck = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let cookie = login_cookie(&app, "kolja").await;
+    let doc = app
+        .create_doc(
+            &a,
+            deck.id,
+            "Leaves",
+            "## Color\n\nChlorophyll reflects green light.\n\n> [!question] Why are leaves green?\n> Chlorophyll.",
+        )
+        .await
+        .unwrap();
+    let card = app.doc_cards(&a, doc.id).await.unwrap().remove(0);
+    // Due now, for its first test.
+    sqlx::query("UPDATE cards SET due = 0 WHERE id = ?")
+        .bind(card.id)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    let body = format!("card={}&reps=0&t={}&rating=1", card.id, now() - 3);
+    let res = submit(&app, &cookie, "/study/answer", &body).await;
+    let at = location(&res).to_string();
+    assert_eq!(at, format!("/study?missed={}", card.id));
+    let page = text(send(&app, get(&at, &cookie)).await).await;
+    assert!(page.contains("From Leaves / Color"), "{page}");
+    assert!(page.contains("Chlorophyll reflects green light."), "{page}");
+    let fix = format!("/docs/{}?card={}&amp;study=1", doc.id, card.id);
+    assert!(page.contains(&fix), "{page}");
+    assert!(page.contains("Back in 10 minutes"), "{page}");
+
+    // The doc opens at the question's block, with the way back.
+    let page = text(
+        send(
+            &app,
+            get(&format!("/docs/{}?card={}&study=1", doc.id, card.id), &cookie),
+        )
+        .await,
+    )
+    .await;
+    let end = app.doc(&a, doc.id).await.unwrap().body.encode_utf16().count();
+    assert!(page.contains(&format!(r#"data-at="{end}""#)), "{page}");
+    assert!(page.contains(r#"data-back="/study""#), "{page}");
+    assert!(page.contains("Back to studying"), "{page}");
+
+    // A good answer goes straight on.
+    sqlx::query("UPDATE cards SET due = 0 WHERE id = ?")
+        .bind(card.id)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    let reps = app.card(&a, card.id).await.unwrap().reps;
+    let body = format!("card={}&reps={reps}&t={}&rating=3", card.id, now() - 3);
+    let res = submit(&app, &cookie, "/study/answer", &body).await;
+    assert_eq!(location(&res), "/study");
+}

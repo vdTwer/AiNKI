@@ -44,6 +44,23 @@ pub(crate) fn cut_block(body: &mut String, range: std::ops::Range<usize>) {
     body.replace_range(range.start..end, "");
 }
 
+/// The question a card of a doc is there: the one with its question and
+/// answer, else its question, else its answer, else the one at its place.
+pub fn card_block(body: &str, card: &Card) -> Option<Question> {
+    let qs: Vec<Question> = core_doc::questions(body)
+        .into_iter()
+        .filter(|q| !q.is_open())
+        .collect();
+    let tidied: Vec<(String, String)> = qs.iter().map(tidy).collect();
+    let at = tidied
+        .iter()
+        .position(|(f, b)| *f == card.front && *b == card.back)
+        .or_else(|| tidied.iter().position(|(f, _)| *f == card.front))
+        .or_else(|| tidied.iter().position(|(_, b)| *b == card.back))
+        .or_else(|| card.doc_pos.and_then(|p| usize::try_from(p).ok()));
+    at.and_then(|at| qs.into_iter().nth(at))
+}
+
 /// A question as cards keep it.
 pub(crate) fn tidy(q: &Question) -> (String, String) {
     (markdown::tidy(q.front.trim()), markdown::tidy(q.back.trim()))
@@ -332,6 +349,26 @@ impl App {
         Ok(cards)
     }
 
+    /// The doc a card comes from, with its question there; none when the
+    /// card has no doc or the doc no longer has it.
+    ///
+    /// # Errors
+    ///
+    /// `Internal` if the database fails.
+    pub async fn card_doc(
+        &self,
+        access: &Access,
+        card: &Card,
+    ) -> Result<Option<(Doc, Question)>> {
+        let Some(doc_id) = card.doc_id else { return Ok(None) };
+        let doc = match self.doc(access, doc_id).await {
+            Ok(doc) => doc,
+            Err(AppError::NotFound) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        Ok(card_block(&doc.body, card).map(|q| (doc, q)))
+    }
+
     /// Writes a card's change into its doc: the question it was there
     /// becomes the card as it is now, or goes when `now` is `None`.
     /// Nothing happens when the doc no longer has it.
@@ -347,24 +384,7 @@ impl App {
     ) -> Result<()> {
         let Some(doc_id) = before.doc_id else { return Ok(()) };
         let Ok(doc) = self.doc(access, doc_id).await else { return Ok(()) };
-        let qs: Vec<Question> = core_doc::questions(&doc.body)
-            .into_iter()
-            .filter(|q| !q.is_open())
-            .collect();
-        let tidied: Vec<(String, String)> = qs.iter().map(tidy).collect();
-        let at = tidied
-            .iter()
-            .position(|(f, b)| *f == before.front && *b == before.back)
-            .or_else(|| tidied.iter().position(|(f, _)| *f == before.front))
-            .or_else(|| tidied.iter().position(|(_, b)| *b == before.back))
-            .or_else(|| {
-                before
-                    .doc_pos
-                    .and_then(|p| usize::try_from(p).ok())
-                    .filter(|&p| p < qs.len())
-            });
-        let Some(range) = at.and_then(|at| qs.get(at)).map(|q| q.range.clone())
-        else {
+        let Some(range) = card_block(&doc.body, before).map(|q| q.range) else {
             return Ok(());
         };
         let mut body = doc.body.clone();

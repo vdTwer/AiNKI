@@ -15,6 +15,8 @@ pub(crate) struct StudyQuery {
     /// From the reveal form: felt sure (1) or not (0), and what was typed.
     pub(crate) sure: Option<u8>,
     pub(crate) typed: Option<String>,
+    /// Just missed: the card whose passage shows under its answer.
+    pub(crate) missed: Option<i64>,
 }
 
 /// How a card is on the page: since when, whether turned over, and what
@@ -310,6 +312,79 @@ async fn first_look(
         }
     };
     Ok(page(Some(Nav::Study), "Study", Some(user), Some("study"), body))
+}
+
+/// Right after a miss on a question from a doc: its answer, and under it
+/// the passage it comes from, the cheapest moment to repair. Space goes
+/// on; E opens the doc at the question. `None` when the doc no longer has
+/// the question, or nothing but questions around it.
+async fn missed_page(
+    app: &App,
+    access: &Access,
+    user: &User,
+    card_id: i64,
+    q_deck: Option<i64>,
+) -> Result<Option<Markup>, AppError> {
+    let card = match app.card(access, card_id).await {
+        Ok(card) => card,
+        Err(AppError::NotFound) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let Some((doc, q)) = app.card_doc(access, &card).await? else {
+        return Ok(None);
+    };
+    let Some(passage) = ainki_core::doc::passage(&doc.body, q.range.start)
+    else {
+        return Ok(None);
+    };
+    let index = app.doc_index(access).await?;
+    let cx = ainki_core::doc::Context {
+        index: &index,
+        deck: doc.deck_id,
+        doc: Some(doc.id),
+    };
+    let deck = app.deck(access, card.deck_id).await?;
+    let (done, total) = app.session_progress(access, q_deck).await?;
+    let foot =
+        study_foot(&deck.name, deck.id, done, total, q_deck, None, false);
+    let back = if card.cloze {
+        let items = app.card_items(&card).await?;
+        let asked = vec![true; items.len()];
+        html! { section.face.back.list id="answer" { (cloze_answer(&card, &items, &asked, false)) } }
+    } else {
+        html! { section.face.back id="answer" { (face(&card.back, card.back_image.as_deref())) } }
+    };
+    let deck_param = q_deck.map_or_else(String::new, |d| format!("&deck={d}"));
+    let fix = format!("/docs/{}?card={}&study=1{deck_param}", doc.id, card.id);
+    let wait = card.due - now();
+    let back_in = if wait < 3600 {
+        format!("Back in {}", count((wait + 59) / 60, "minute"))
+    } else {
+        format!("Back {}", format::when(&access.user.clock(), card.due))
+    };
+    let body = html! {
+        section.study.revealed.missed {
+            div.card-area {
+                section.face.front { (face(&card.front, card.front_image.as_deref())) }
+                hr.divider;
+                (back)
+            }
+            section.passage {
+                p.kicker { span.mark.doc aria-hidden="true" {} "From " (doc.title) @if let Some(h) = &passage.heading { " / " (h) } }
+                div.doc-text { (PreEscaped(doc_html(&passage.text, cx))) }
+            }
+            div.miss-foot {
+                a.btn.primary data-key=" " data-swap href=(study_url(q_deck)) {
+                    span.label { "Continue" " " span.key { "space" } }
+                }
+                a.fix data-key="e" href=(fix) { "Fix it in the doc" " " span.key { "E" } }
+                span.grow {}
+                span.muted.small { (back_in) }
+            }
+            (foot)
+        }
+    };
+    Ok(Some(page(Some(Nav::Study), "Study", Some(user), Some("study"), body)))
 }
 
 /// A plain card's front, and its back once turned over.
@@ -746,6 +821,13 @@ pub(crate) async fn study(
         .into_response());
     }
 
+    if let Some(id) = q.missed
+        && let Some(page) =
+            missed_page(&app, &access, &user.0, id, q.deck).await?
+    {
+        return Ok(page.into_response());
+    }
+
     if let Some(until) = study::quiet_until(&user.0, now()) {
         return Ok(
             rest_page(&user.0, msg.as_deref(), q.deck, until).into_response()
@@ -1012,6 +1094,13 @@ pub(crate) async fn study_answer(
             Err(e) => Err(e.into()),
         };
     }
+    let missed_parts: Vec<usize> =
+        f.asked.iter().copied().filter(|n| !f.recalled.contains(n)).collect();
+    let miss = timed_out
+        || match f.rating {
+            Some(r) => Rating::from_i64(r) == Some(Rating::Again),
+            None => !missed_parts.is_empty(),
+        };
     let answered = match f.rating {
         // A timeout misses a cloze's asked parts all at once too.
         _ if timed_out => {
@@ -1037,15 +1126,10 @@ pub(crate) async fn study_answer(
             .await
         }
         None => {
-            let missed = f
-                .asked
-                .into_iter()
-                .filter(|n| !f.recalled.contains(n))
-                .collect();
             app.answer_list(
                 &user.access(),
                 f.card,
-                missed,
+                missed_parts,
                 duration,
                 Some(f.reps),
             )
@@ -1057,6 +1141,12 @@ pub(crate) async fn study_answer(
         app.note_rest(&access).await?;
     }
     match answered {
+        // A miss on a question from a doc: its passage next.
+        Ok(done) if miss && done.card.doc_id.is_some() => {
+            let deck =
+                f.deck.map_or_else(String::new, |d| format!("&deck={d}"));
+            Ok(redirect(format!("/study?missed={}{deck}", done.card.id)))
+        }
         Ok(_) | Err(AppError::Conflict(_)) => Ok(redirect(study_url(f.deck))),
         Err(e) => Err(e.into()),
     }

@@ -713,7 +713,7 @@ fn page(
 /// Every key, in one place, instead of key caps on the controls. A popover:
 /// the ? hint opens it without JavaScript, the ? key with it (parts.js).
 fn key_sheet() -> Markup {
-    const KEYS: [(&str, &[(&str, &str)]); 4] = [
+    const KEYS: [(&str, &[(&str, &str)]); 6] = [
         (
             "Studying",
             &[
@@ -741,6 +741,15 @@ fn key_sheet() -> Markup {
             &[
                 ("H", "Show how many parts are asked"),
                 ("1 – 9", "Mark a part as remembered"),
+            ],
+        ),
+        ("After a miss", &[("Space", "Continue"), ("E", "Fix it in the doc")]),
+        (
+            "In a doc",
+            &[
+                ("Ctrl Q", "Make the line a question"),
+                ("Ctrl K", "Make a link"),
+                ("Esc", "Back to studying, when you came from there"),
             ],
         ),
         (

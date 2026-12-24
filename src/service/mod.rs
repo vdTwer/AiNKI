@@ -36,6 +36,7 @@ pub use deck::*;
 pub use doc::*;
 pub use open::*;
 pub use preset::*;
+pub use question::card_block;
 pub use settings::*;
 pub use stats::*;
 pub use study::*;
