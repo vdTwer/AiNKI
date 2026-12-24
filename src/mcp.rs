@@ -256,6 +256,19 @@ impl AinkiMcp {
             .find(|d| path(&d.name).to_lowercase() == want))
     }
 
+    /// The ids of the namespaces that hold something: empty ones are not
+    /// shown, as on the website.
+    async fn shown(&self, a: &Access) -> Result<Vec<i64>, String> {
+        Ok(self
+            .app
+            .namespaces(a)
+            .await
+            .map_err(err)?
+            .into_iter()
+            .map(|d| d.id)
+            .collect())
+    }
+
     /// The namespace at a path, which must exist.
     async fn namespace(&self, a: &Access, at: &str) -> Result<Deck, String> {
         self.find(a, at).await?.ok_or_else(|| {
@@ -770,7 +783,15 @@ impl AinkiMcp {
         Extension(parts): Extension<Parts>,
     ) -> ToolResult {
         let a = access(&parts)?;
-        let spaces = self.app.deck_summaries(&a).await.map_err(err)?;
+        let shown = self.shown(&a).await?;
+        let spaces: Vec<_> = self
+            .app
+            .deck_summaries(&a)
+            .await
+            .map_err(err)?
+            .into_iter()
+            .filter(|s| shown.contains(&s.deck.id))
+            .collect();
         let due: i64 =
             spaces.iter().map(super::service::DeckSummary::due_total).sum();
         let total: i64 = spaces.iter().map(|s| s.total).sum();
@@ -869,12 +890,14 @@ impl AinkiMcp {
         Extension(parts): Extension<Parts>,
     ) -> ToolResult {
         let a = access(&parts)?;
+        let shown = self.shown(&a).await?;
         let spaces = self.app.deck_summaries(&a).await.map_err(err)?;
+        let spaces = spaces.iter().filter(|s| shown.contains(&s.deck.id));
         let counts = self.app.library_counts(&a).await.map_err(err)?;
         let docs =
             self.app.docs(&a, &DocFilter::default()).await.map_err(err)?;
         let mut list = Vec::new();
-        for s in &spaces {
+        for s in spaces {
             let id = s.deck.id;
             let in_docs = docs.iter().filter(|d| d.deck_id == id);
             let open = counts.loose.get(&id).map_or(0, |c| c.open)
