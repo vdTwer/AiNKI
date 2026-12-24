@@ -25,7 +25,7 @@ pub(crate) async fn presets_page(
                 "Scheduling uses FSRS-6, which predicts when you would forget each question."
             }
             section.set {
-                div.set-about { h2 { "Yours" } p { "Each deck uses one. Open one to change it." } }
+                div.set-about { h2 { "Yours" } p { "Each namespace uses one. Open one to change it." } }
                 ul.set-rows.list.preset-list {
                     @for p in &presets {
                         li {
@@ -254,7 +254,7 @@ pub(crate) async fn preset_view(
             p.crumb { a href="/presets" { "Presets" } " /" }
             h1.page-title { (p.name) }
             p.muted.used-by {
-                @if decks.is_empty() { "No deck uses it." }
+                @if decks.is_empty() { "No namespace uses it." }
                 @else { "Used by " (count(num::usize_i64(decks.len()), "deck")) ": " (decks.iter().map(|d| deck_plain(d)).collect::<Vec<_>>().join(", ")) "." }
             }
             (form_error(error))
@@ -316,7 +316,7 @@ fn preset_decks(id: i64, decks: &[String]) -> Markup {
             details.danger {
                 summary { "Delete this preset…" }
                 form method="post" action=(format!("/presets/{id}/delete")) {
-                    p { "No deck uses it, so nothing else changes." }
+                    p { "No namespace uses it, so nothing else changes." }
                     button.btn.danger type="submit" { "Delete preset" }
                 }
             }

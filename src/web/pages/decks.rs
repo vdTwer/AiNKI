@@ -50,11 +50,11 @@ pub(crate) fn goal_picker(
     html! {
         section.set.goals {
             div.set-about {
-                h2 { "What is this deck for?" }
+                h2 { "What is this namespace for?" }
                 p { "Sets how much you keep and how many new questions come a day. You can change it later. " a href="/presets" { "About presets" } }
             }
             fieldset.set-rows {
-                legend.sr-only { "What is this deck for?" }
+                legend.sr-only { "What is this namespace for?" }
                 @for p in sorted {
                     label.choice {
                         input type="radio" name="preset_id" value=(p.id) checked[Some(p.id) == selected];
@@ -84,7 +84,7 @@ pub(crate) fn deck_sheet(
         .map_or_else(String::new, |d| d.to_string());
     html! {
         section.set {
-            div.set-about { h2 { "Deck" } p { "Its name, and what it is for if you like." } }
+            div.set-about { h2 { "Namespace" } p { "Its name, and what it is for if you like." } }
             div.set-rows {
                 label.set-field { "Name"
                     input type="text" name="name" required autofocus[deck.is_none()] placeholder="e.g. Spanish verbs" value=[deck.map(|d| &d.name)];
@@ -130,16 +130,16 @@ pub(crate) fn deck_new_view(
         .or_else(|| presets.first().map(|p| p.id));
     layout_in(
         Nav::Add,
-        "New deck",
+        "New namespace",
         Some(user),
         html! {
-            (add_head("deck", "New deck", html! {}))
+            (add_head("deck", "New namespace", html! {}))
             (form_error(error))
             form method="post" action="/decks/new" {
                 (deck_sheet(draft, presets, selected))
                 div.form-foot.set-foot {
-                    button.btn.primary type="submit" { "Create deck" }
-                    span.muted.small.merge-link { "Or " a href="/decks/merge" { "merge decks you have" } " into a new one." }
+                    button.btn.primary type="submit" { "Create namespace" }
+                    span.muted.small.merge-link { "Or " a href="/decks/merge" { "merge namespaces you have" } " into a new one." }
                 }
             }
         },
@@ -204,7 +204,7 @@ pub(crate) async fn deck_create(
         // Straight on to filling it.
         Ok(deck) => Ok(redirect_msg(
             format!("/cards/new?deck={}", deck.id),
-            "Deck created. Add its first question.",
+            "Namespace created. Add its first question.",
         )),
         Err(e) => {
             let msg = fixable(&e).ok_or(e)?;
@@ -246,19 +246,19 @@ pub(crate) fn deck_merge_view(
         .or_else(|| presets.first().map(|p| p.id));
     layout_in(
         Nav::Add,
-        "Merge decks",
+        "Merge namespaces",
         Some(user),
         html! {
-            (add_head("merge", "Merge decks", html! {}))
+            (add_head("merge", "Merge namespaces", html! {}))
             (form_error(error))
             @if decks.len() < 2 {
-                p.empty.muted { "Merging needs at least two decks. " a href="/decks/new" { "Create a deck." } }
+                p.empty.muted { "Merging needs at least two namespaces. " a href="/decks/new" { "Create a namespace." } }
             } @else {
                 form method="post" action="/decks/merge" {
                     section.set {
-                        div.set-about { h2 { "Decks to merge" } p { "Pick two or more." } }
+                        div.set-about { h2 { "Namespaces to merge" } p { "Pick two or more." } }
                         fieldset.set-rows.merge-decks {
-                            legend.sr-only { "Decks to merge" }
+                            legend.sr-only { "Namespaces to merge" }
                             @for d in decks {
                                 label.set-row {
                                     span { (deck_plain(&d.deck.name)) " " span.muted.small { (count(d.total, "question")) } }
@@ -268,9 +268,9 @@ pub(crate) fn deck_merge_view(
                         }
                     }
                     section.set {
-                        div.set-about { h2 { "The new deck" } }
+                        div.set-about { h2 { "The new namespace" } }
                         div.set-rows {
-                            label.set-field { "Name of the new deck"
+                            label.set-field { "Name of the new namespace"
                                 input type="text" name="name" required placeholder="e.g. All languages" value=(draft.name);
                             }
                             label.set-field { "Description " span.muted { "(optional)" }
@@ -280,15 +280,15 @@ pub(crate) fn deck_merge_view(
                     }
                     (goal_picker(presets, selected))
                     section.set {
-                        div.set-about { h2 { "Progress" } p { "What happens to the questions and the old decks." } }
+                        div.set-about { h2 { "Progress" } p { "What happens to the questions and the old namespaces." } }
                         div.set-rows {
                             label.set-row { span { "Keep review progress" } input.switch type="checkbox" role="switch" name="keep_progress" value="1" checked[draft.keep_progress.is_some()]; }
                             p.set-note { "On: questions you know stay known. Off: they start as new." }
-                            label.set-row { span { "Delete the old decks" } input.switch type="checkbox" role="switch" name="delete_sources" value="1" checked[draft.delete_sources.is_some()]; }
-                            p.set-note { "On: their questions move into the new deck with their history, and the old decks are gone for good. Off: the new deck gets copies, and the old decks stay as they are." }
+                            label.set-row { span { "Delete the old namespaces" } input.switch type="checkbox" role="switch" name="delete_sources" value="1" checked[draft.delete_sources.is_some()]; }
+                            p.set-note { "On: their questions move into the new namespace with their history, and the old namespaces are gone for good. Off: the new namespace gets copies, and the old namespaces stay as they are." }
                         }
                     }
-                    div.form-foot.set-foot { button.btn.primary type="submit" { "Merge decks" } }
+                    div.form-foot.set-foot { button.btn.primary type="submit" { "Merge namespaces" } }
                 }
             }
         },
@@ -346,8 +346,10 @@ pub(crate) async fn deck_merge(
     match app.merge_decks(&access, input).await {
         Ok(m) => {
             let verb = if m.deleted_decks > 0 { "moved" } else { "copied" };
-            let mut msg =
-                format!("Decks merged: {} {verb}.", count(m.cards, "question"));
+            let mut msg = format!(
+                "Namespaces merged: {} {verb}.",
+                count(m.cards, "question")
+            );
             if m.duplicates > 0 {
                 msg.push_str(&format!(
                     " {} left out, already in it once.",
@@ -357,7 +359,7 @@ pub(crate) async fn deck_merge(
             if m.deleted_decks > 0 {
                 msg.push_str(&format!(
                     " {} deleted.",
-                    count(m.deleted_decks, "old deck")
+                    count(m.deleted_decks, "old namespace")
                 ));
             }
             Ok(redirect_msg(format!("/decks/{}", m.deck.id), &msg))
@@ -482,7 +484,7 @@ fn deck_hero(
                     }
                     @if !d.status.is_active() {
                         form.inline method="post" action=(format!("/decks/{id}/resume")) {
-                            button.btn.primary type="submit" { (if d.status == DeckStatus::Archived { "Restore deck" } else { "Resume deck" }) }
+                            button.btn.primary type="submit" { (if d.status == DeckStatus::Archived { "Restore namespace" } else { "Resume namespace" }) }
                         }
                     } @else if due > 0 {
                         a.btn.primary href=(format!("/study?deck={id}")) { "Study " span.num { (format::number(due)) } }
@@ -498,7 +500,7 @@ fn deck_hero(
             @if !d.status.is_active() { p.rest-note.muted { (rest_words(d.status)) } }
             dl.deck-facts {
                 div { dt { "Questions" } dd { (format::number(summary.total)) } }
-                div.recall { dt { "Recall" } dd { a href=(format!("/stats?deck={id}")) title="This deck's stats" { (format::percent(recall)) } } }
+                div.recall { dt { "Recall" } dd { a href=(format!("/stats?deck={id}")) title="This namespace's stats" { (format::percent(recall)) } } }
                 div { dt { "Due today" } dd { (format::number(summary.learning_due + summary.review_due)) } }
                 div { dt { "New a day" } dd { a href=(format!("/presets/{}", d.preset_id)) title=(format!("Set by the preset {}", summary.preset_name)) { (format::number(new_a_day)) } } }
             }
@@ -619,12 +621,12 @@ pub(crate) async fn deck_edit_view(
     let shown = draft.unwrap_or(&deck);
     Ok(layout_in(
         Nav::Decks,
-        "Edit deck",
+        "Edit namespace",
         Some(user),
         html! {
             (flash(msg))
             p.crumb { a href=(format!("/decks/{id}")) { (deck_plain(&deck.name)) } " / Edit" }
-            h1.page-title { "Edit deck" }
+            h1.page-title { "Edit namespace" }
             (form_error(error))
             form.deck-form method="post" action=(format!("/decks/{id}/edit")) {
                 (deck_sheet(Some(shown), &presets, Some(shown.preset_id)))
@@ -646,15 +648,15 @@ fn deck_more(deck: &Deck, shares: &[crate::share::OutgoingShare]) -> Markup {
             form.inline method="post" action=(format!("/decks/{id}/pause")) {
                 @match deck.status {
                     DeckStatus::Active => {
-                        button.link type="submit" title="Its questions wait until you resume it; the deck stays on your list." { "Pause deck" }
+                        button.link type="submit" title="Its questions wait until you resume it; the namespace stays on your list." { "Pause namespace" }
                         button.link type="submit" formaction=(format!("/decks/{id}/archive")) title="Puts it away. Progress is kept." { "Archive" }
                     }
                     DeckStatus::Paused => {
-                        button.link type="submit" formaction=(format!("/decks/{id}/resume")) { "Resume deck" }
+                        button.link type="submit" formaction=(format!("/decks/{id}/resume")) { "Resume namespace" }
                         button.link type="submit" formaction=(format!("/decks/{id}/archive")) { "Archive" }
                     }
                     DeckStatus::Archived => {
-                        button.link type="submit" formaction=(format!("/decks/{id}/resume")) { "Restore deck" }
+                        button.link type="submit" formaction=(format!("/decks/{id}/resume")) { "Restore namespace" }
                     }
                 }
             }
@@ -663,7 +665,7 @@ fn deck_more(deck: &Deck, shares: &[crate::share::OutgoingShare]) -> Markup {
             details #share open[!shares.is_empty()] {
                 summary { "Share…" }
                 div.fold {
-                    p.small.muted { "Send a copy to someone. They get the questions with fresh progress; your deck stays as it is." }
+                    p.small.muted { "Send a copy to someone. They get the questions with fresh progress; your namespace stays as it is." }
                     form method="post" action=(format!("/decks/{id}/share")) {
                         label { "Their username"
                             input type="text" name="user" required autocapitalize="none" autocorrect="off" placeholder="name#1234";
@@ -687,10 +689,10 @@ fn deck_more(deck: &Deck, shares: &[crate::share::OutgoingShare]) -> Markup {
             }
             span.grow {}
             details.danger {
-                summary { "Delete this deck…" }
+                summary { "Delete this namespace…" }
                 form.fold method="post" action=(format!("/decks/{id}/delete")) {
                     label.check { input type="checkbox" name="confirm" value="1" required; " Yes, delete it and all its questions" }
-                    button.btn.danger type="submit" { "Delete deck" }
+                    button.btn.danger type="submit" { "Delete namespace" }
                 }
             }
         }
@@ -726,7 +728,9 @@ pub(crate) async fn deck_update(
         )
         .await;
     match result {
-        Ok(_) => Ok(redirect_msg(format!("/decks/{id}/edit"), "Deck saved.")),
+        Ok(_) => {
+            Ok(redirect_msg(format!("/decks/{id}/edit"), "Namespace saved."))
+        }
         Err(e) => {
             let msg = fixable(&e).ok_or(e)?;
             let page = deck_edit_view(
@@ -754,7 +758,10 @@ pub(crate) async fn deck_delete(
             let n = app.delete_deck(&user.access(), id).await?;
             Ok(redirect_msg(
                 "/",
-                &format!("Deck deleted, with its {}.", count(n, "question")),
+                &format!(
+                    "Namespace deleted, with its {}.",
+                    count(n, "question")
+                ),
             ))
         }
         .await,
@@ -774,13 +781,13 @@ pub(crate) fn open_decks(decks: Vec<Deck>, keep: Option<i64>) -> Vec<Deck> {
 pub(crate) const fn rest_words(status: DeckStatus) -> &'static str {
     match status {
         DeckStatus::Active => {
-            "Pausing stops a deck's questions until you resume it; the deck stays on your list. Archiving also puts it away. Progress is kept either way."
+            "Pausing stops a namespace's questions until you resume it; the namespace stays on your list. Archiving also puts it away. Progress is kept either way."
         }
         DeckStatus::Paused => {
-            "Paused. Its questions wait, with their progress, until you resume the deck."
+            "Paused. Its questions wait, with their progress, until you resume the namespace."
         }
         DeckStatus::Archived => {
-            "Archived. The deck is put away and its questions wait, with their progress, until you restore it."
+            "Archived. The namespace is put away and its questions wait, with their progress, until you restore it."
         }
     }
 }
@@ -794,12 +801,12 @@ pub(crate) async fn deck_action(
         format!("/decks/{id}"),
         async {
             let (status, msg) = match action.as_str() {
-                "pause" => (DeckStatus::Paused, "Deck paused."),
+                "pause" => (DeckStatus::Paused, "Namespace paused."),
                 "archive" => (
                     DeckStatus::Archived,
-                    "Deck archived. Find it under archived decks below.",
+                    "Namespace archived. Find it under archived namespaces below.",
                 ),
-                "resume" => (DeckStatus::Active, "Deck back in study."),
+                "resume" => (DeckStatus::Active, "Namespace back in study."),
                 _ => return Err(AppError::bad("unknown action")),
             };
             app.set_deck_status(&user.access(), id, status).await?;
@@ -829,14 +836,14 @@ pub(crate) async fn archived_page(
         .collect();
     Ok(layout_in(
         Nav::Decks,
-        "Archived decks",
+        "Archived namespaces",
         Some(&user.0),
         html! {
             (flash(msg.as_deref()))
-            (parent("/", "Decks"))
-            h1 { "Archived decks" }
+            (parent("/", "Namespaces"))
+            h1 { "Archived namespaces" }
             @if decks.is_empty() {
-                p.empty.muted { "Nothing archived. Archive a deck from its settings to put it away." }
+                p.empty.muted { "Nothing archived. Archive a namespace from its settings to put it away." }
             } @else {
                 p.muted { "Put away, with their progress. Open one to restore it." }
                 ul.list.decks.archived {

@@ -338,7 +338,7 @@ fn recall_by_deck(d: &StatsPage) -> Markup {
     html! {
         @if !rows.is_empty() {
             section.chart {
-                div.chart-head { h2 data-tip="Of the learned questions that came due in each deck, the share you remembered." { "Recall by deck" } }
+                div.chart-head { h2 data-tip="Of the learned questions that came due in each namespace, the share you remembered." { "Recall by namespace" } }
                 div.rows {
                     @for (deck, r, aim) in &rows {
                         @let share = r.share().unwrap_or(0.0);
@@ -354,13 +354,13 @@ fn recall_by_deck(d: &StatsPage) -> Markup {
                 }
                 p.note {
                     "Blue tick = "
-                    @if let Some(a) = one_aim { "your " (format::percent(Some(a))) " aim." } @else { "each deck's aim." }
+                    @if let Some(a) = one_aim { "your " (format::percent(Some(a))) " aim." } @else { "each namespace's aim." }
                     @match below.as_slice() {
-                        [] => " No deck is clearly below it.",
+                        [] => " No namespace is clearly below it.",
                         [one] => { " " (one) " is below it." },
-                        _ => { " " (below.len()) " decks are below it." },
+                        _ => { " " (below.len()) " namespaces are below it." },
                     }
-                    @if rows.iter().any(|(_, r, _)| few(r)) { " Grey decks had fewer than " (insight::MIN_SAMPLE) " questions due." }
+                    @if rows.iter().any(|(_, r, _)| few(r)) { " Grey namespaces had fewer than " (insight::MIN_SAMPLE) " questions due." }
                 }
             }
         }
@@ -493,7 +493,7 @@ fn numbers_retention(d: &StatsPage) -> Markup {
     @if !retention.is_empty() {
         div.fit {
             table.retention {
-                thead { tr { th { "Deck" } th.num { "Aim" } th.num { "Remembered" } th.num { "Reviews" } } }
+                thead { tr { th { "Namespace" } th.num { "Aim" } th.num { "Remembered" } th.num { "Reviews" } } }
                 tbody {
                     @for d in retention {
                         tr.short[d.short()] {

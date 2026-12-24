@@ -39,11 +39,11 @@ pub(crate) async fn import_page(
                 div.set-about { h2 { "From a CSV file" } p { "One question per line: the question, then the answer. Commas, semicolons or tabs work. A header line \"front,back\" is skipped." } }
                 div.set-rows {
                     @if decks.is_empty() {
-                        p { "CSV files go into an existing deck. " a href="/decks/new" { "Create a deck first." } }
+                        p { "CSV files go into an existing namespace. " a href="/decks/new" { "Create a namespace first." } }
                     } @else {
                         form method="post" action="/import" enctype="multipart/form-data" {
                             input type="hidden" name="kind" value="csv";
-                            label.set-row { span { "Into deck" }
+                            label.set-row { span { "Into namespace" }
                                 select name="deck" { @for d in &decks { option value=(d.id) { (deck_plain(&d.name)) } } }
                             }
                             label.set-field.paste { "Paste the questions"
@@ -89,7 +89,7 @@ pub(crate) async fn import_upload(
             "csv" => {
                 let deck: i64 = text("deck")
                     .parse()
-                    .map_err(|_| AppError::bad("pick a deck"))?;
+                    .map_err(|_| AppError::bad("pick a namespace"))?;
                 let mut body = String::from_utf8_lossy(
                     file.as_deref().unwrap_or_default(),
                 )
@@ -118,7 +118,7 @@ pub(crate) async fn import_upload(
     if !report.decks_created.is_empty() {
         let names: Vec<String> =
             report.decks_created.iter().map(|n| deck_plain(n)).collect();
-        msg += &format!(". New decks: {}", names.join(", "));
+        msg += &format!(". New namespaces: {}", names.join(", "));
     }
     if report.skipped > 0 {
         msg += &format!(". Skipped {} empty", report.skipped);

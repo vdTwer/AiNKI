@@ -8,14 +8,14 @@ Ready to try it? Jump to the [installation instructions](#installation).
 
 ## Features
 
-### Cards and decks
+### Cards and namespaces
 
 - Cards are a front and a back. Each side is Markdown plus one optional image, with no note types or templates to learn.
 - Clozes turn a back with several things to recall into separate parts: mark each one `{{like this}}` (or select it and press Ctrl M), whether a few words in a sentence, a list item, or a whole paragraph or section. After the reveal you tap what you remembered, every part gets its own schedule, and the next round asks only for what you missed.
-- Decks can be paused, which rests all their cards until you resume, or archived, which also takes them off Home, Stats and the coach. Cards you suspended by hand stay suspended when a deck comes back.
-- Two or more decks merge into a new one. You choose whether the cards keep their review progress and whether the old decks go.
-- Decks can be shared by handle (`name#1234`). The other person gets their own copy with fresh progress.
-- Docs are Markdown notes in a deck. They link to each other with `[[Title]]` (`[[Title#Heading]]`, `[[Deck/Title]]` for another deck), carry a set of tags under their title, and show what links to them. Renaming a doc or its deck rewrites the links to it. A question in a doc (`> [!question] Why are leaves green?`, Alt+Q makes one) is a card when it has an answer under it and an open question until then; editing either the card or the doc changes the other. The editor renders every block except the one you are writing, completes titles after `[[`, and saves as you type.
+- Cards live in namespaces (the API and MCP call them decks), which can nest (`Languages::Spanish`). A namespace can be paused, which rests all its cards until you resume it, or archived, which also takes them off Home, Stats and the coach. Cards you suspended by hand stay suspended when a namespace comes back.
+- Two or more namespaces merge into a new one. You choose whether the cards keep their review progress and whether the old namespaces go.
+- Namespaces can be shared by handle (`name#1234`). The other person gets their own copy with fresh progress.
+- Docs are Markdown notes in a namespace. They link to each other with `[[Title]]` (`[[Title#Heading]]`, `[[Namespace/Title]]` for another namespace), carry a set of tags under their title, and show what links to them. Renaming a doc or its namespace rewrites the links to it. A question in a doc (`> [!question] Why are leaves green?`, Alt+Q makes one) is a card when it has an answer under it and an open question until then; editing either the card or the doc changes the other. The editor renders every block except the one you are writing, completes titles after `[[`, and saves as you type.
 - Open questions are questions you want to be able to answer but can't yet: add one with the answer left empty, ask one in Library, or write one in a doc. They are never scheduled. Library lists every deck's docs and, under Open, every open question to answer in place, drop, or start a doc with; the ones ready first are those whose neighbors in linked docs you already know well.
 - A miss on a question from a doc shows the passage it comes from under the answer; E opens the doc right at the question to fix the words, and Esc goes back to studying. All done offers three open questions that are ready, and a doc's More shows what you remember of it.
 - Anki `.apkg` and `.colpkg` files import with their review history, so FSRS starts from your real memory. CSV import and export work too.
@@ -31,12 +31,12 @@ Ready to try it? Jump to the [installation instructions](#installation).
 ### Learning to learn
 
 - A rule-based coach flags cards that keep slipping, ask too much at once or look like another card, and offers to split them. On Home and Stats it gives one piece of advice at a time. AiNKI calls no AI model itself; you decide.
-- Stats show the week, retention per deck against its aim, how well FSRS predicts your memory and how often you were right when you felt sure. They are charts drawn on the server, with a hover for every value, and the exact tables fold out below them.
+- Stats show the week, retention per namespace against its aim, how well FSRS predicts your memory and how often you were right when you felt sure. They are charts drawn on the server, with a hover for every value, and the exact tables fold out below them.
 
 ### One plain look
 
 - One narrow column, the system font and one accent color for what you can press, on phones and desktops alike. Dark mode follows the system, and e-ink readers get black on white with nothing moving. Images are dithered to 16 gray levels on upload.
-- Every page works without JavaScript. With it, studying never reloads, a fuzzy quick find (any letter, `/` or Ctrl+K) reaches every deck, card and page, and `?` lists the keyboard shortcuts. Stats forecasts the next 7 days, counting the cards that come back after you study them.
+- Every page works without JavaScript. With it, studying never reloads, a fuzzy quick find (any letter, `/` or Ctrl+K) reaches every namespace, card, doc and page, and `?` lists the keyboard shortcuts. Stats forecasts the next 7 days, counting the cards that come back after you study them.
 
 ### Agents
 

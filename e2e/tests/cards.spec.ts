@@ -3,13 +3,13 @@
 import { test, expect, sql } from '../support/fixtures.ts';
 import { fillDeckName, flash } from '../support/ui.ts';
 
-test('a new deck goes straight on to its first card', async ({ page, account }) => {
+test('a new namespace goes straight on to its first question', async ({ page, account }) => {
   await page.goto('/decks/new');
   const form = page.locator('form[action="/decks/new"]');
   await fillDeckName(form, 'Languages::Spanish');
-  await form.getByRole('button', { name: 'Create deck' }).click();
+  await form.getByRole('button', { name: 'Create namespace' }).click();
   await expect(page).toHaveURL(/\/cards\/new\?deck=\d+/);
-  await expect(flash(page)).toHaveText('Deck created. Add its first question.');
+  await expect(flash(page)).toHaveText('Namespace created. Add its first question.');
 
   await page.locator('#front').fill('el perro');
   await page.locator('#back').fill('the dog');

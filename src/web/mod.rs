@@ -477,7 +477,7 @@ impl IntoResponse for WebError {
             AppError::NotFound => {
                 "This page doesn't exist, or it isn't yours.".to_string()
             }
-            e => capitalize(&e.to_string()),
+            e => capitalize(&spoken(&e.to_string())),
         };
         sorry(status, &msg)
     }
@@ -514,7 +514,7 @@ fn fixable(e: &AppError) -> Option<String> {
     match e {
         AppError::BadRequest(m)
         | AppError::Conflict(m)
-        | AppError::Forbidden(m) => Some(capitalize(m)),
+        | AppError::Forbidden(m) => Some(capitalize(&spoken(m))),
         _ => None,
     }
 }
@@ -542,6 +542,47 @@ fn or_back(
             None => Err(e.into()),
         },
     }
+}
+
+/// A service message in the words of the pages: the API says deck and card,
+/// the pages say namespace and question. Names in quotes stay as they are.
+fn spoken(m: &str) -> String {
+    fn swap(word: &str) -> &str {
+        match word {
+            "deck" => "namespace",
+            "decks" => "namespaces",
+            "Deck" => "Namespace",
+            "Decks" => "Namespaces",
+            "card" => "question",
+            "cards" => "questions",
+            "Card" => "Question",
+            "Cards" => "Questions",
+            other => other,
+        }
+    }
+    let mut out = String::with_capacity(m.len() + 16);
+    let mut word = String::new();
+    let mut quoted = false;
+    let mut chars = m.chars().peekable();
+    let mut prev = ' ';
+    while let Some(c) = chars.next() {
+        if !quoted && c.is_alphabetic() {
+            word.push(c);
+        } else {
+            out.push_str(swap(&word));
+            word.clear();
+            let next_alnum = chars.peek().is_some_and(|n| n.is_alphanumeric());
+            if quoted {
+                quoted = !(c == '\u{201d}' || (c == '\'' && !next_alnum));
+            } else {
+                quoted = c == '\u{201c}' || (c == '\'' && prev.is_whitespace());
+            }
+            out.push(c);
+        }
+        prev = c;
+    }
+    out.push_str(swap(&word));
+    out
 }
 
 fn capitalize(s: &str) -> String {
@@ -928,4 +969,41 @@ fn asset(
         .and_then(|q| q.strip_prefix("v=").map(|v| v == asset_version()))
         .unwrap_or(false);
     static_file(content_type, body.as_bytes(), current)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::spoken;
+
+    #[test]
+    fn service_words_become_page_words() {
+        assert_eq!(spoken("deck name is empty"), "namespace name is empty");
+        assert_eq!(
+            spoken("pick at least two decks to merge"),
+            "pick at least two namespaces to merge"
+        );
+        assert_eq!(
+            spoken("every new card needs a front"),
+            "every new question needs a front"
+        );
+        assert_eq!(
+            spoken("you can't share a deck with yourself"),
+            "you can't share a namespace with yourself"
+        );
+    }
+
+    #[test]
+    fn names_in_quotes_stay() {
+        assert_eq!(
+            spoken("a deck called 'Kolja's deck' already exists"),
+            "a namespace called 'Kolja's deck' already exists"
+        );
+        assert_eq!(
+            spoken(
+                "this deck already has a doc called \u{201c}Deck cards\u{201d}"
+            ),
+            "this namespace already has a doc called \u{201c}Deck cards\u{201d}"
+        );
+        assert_eq!(spoken("decked out, discarded"), "decked out, discarded");
+    }
 }

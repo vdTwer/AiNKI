@@ -69,7 +69,7 @@ fn new_doc_form(
         (form_error(error))
         form.set-rows method="post" action="/docs/new" {
             label.set-row { span { "Title" } input.wide type="text" name="title" required autofocus value=(title) maxlength=(core_doc::TITLE_MAX); }
-            label.set-row { span { "Deck" }
+            label.set-row { span { "Namespace" }
                 select name="deck_id" {
                     @for d in decks { option value=(d.id) selected[Some(d.id) == deck] { (deck_plain(&d.name)) } }
                 }
@@ -89,7 +89,7 @@ pub(crate) async fn doc_new_page(
     if decks.is_empty() {
         return Ok(redirect_msg(
             "/decks/new",
-            "Docs live in decks: make one first.",
+            "Docs live in namespaces: make one first.",
         ));
     }
     let title = q.title.unwrap_or_default();
@@ -255,7 +255,7 @@ fn doc_sheet(
                 (remembered(&opened.memory, &opened.open))
             }
             label.doc-deck { span.muted { "In " }
-                select name="deck_id" form="doc-form" aria-label="Deck" {
+                select name="deck_id" form="doc-form" aria-label="Namespace" {
                     @for d in decks { option value=(d.id) selected[d.id == doc.deck_id] { (deck_plain(&d.name)) } }
                 }
             }

@@ -149,7 +149,7 @@ pub(crate) fn source_label(stored: &str) -> &str {
     match stored {
         "agent" => "By an agent",
         "import" => "Imported",
-        "shared" => "From a shared deck",
+        "shared" => "From a shared namespace",
         "web" | "manual" => "On the website",
         other => other,
     }
@@ -979,7 +979,7 @@ pub(crate) fn rest_page(
                 p.summary { "You asked for rest until " (format::when(&user.clock(), until)) ". Sleep helps the day's learning settle." }
                 p.summary { "Agents won't quiz you now either." }
                 div.end-links {
-                    a href="/" { "Back to decks" }
+                    a href="/" { "Back to namespaces" }
                     form method="post" action="/study/anyway" {
                         @if let Some(d) = deck { input type="hidden" name="deck" value=(d); }
                         button.link type="submit" { "Study anyway" }
