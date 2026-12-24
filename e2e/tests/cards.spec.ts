@@ -9,12 +9,12 @@ test('a new deck goes straight on to its first card', async ({ page, account }) 
   await fillDeckName(form, 'Languages::Spanish');
   await form.getByRole('button', { name: 'Create deck' }).click();
   await expect(page).toHaveURL(/\/cards\/new\?deck=\d+/);
-  await expect(flash(page)).toHaveText('Deck created. Add its first card.');
+  await expect(flash(page)).toHaveText('Deck created. Add its first question.');
 
   await page.locator('#front').fill('el perro');
   await page.locator('#back').fill('the dog');
-  await page.getByRole('button', { name: /add card/i }).click();
-  await expect(flash(page)).toHaveText('Card added.');
+  await page.getByRole('button', { name: /add question/i }).click();
+  await expect(flash(page)).toHaveText('Question added.');
   // Ready for the next one: same deck, empty sides.
   await expect(page.locator('#front')).toHaveValue('');
   await expect(page.locator('select[name=deck] option:checked')).toHaveText('Languages › Spanish');

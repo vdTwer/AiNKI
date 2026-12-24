@@ -16,8 +16,8 @@ pub(crate) struct FindQuery {
 /// after the name are what people may type for it.
 pub(crate) const FIND_PLACES: &[(&str, &str, &str)] = &[
     ("Today", "/", "home decks start"),
-    ("Study", "/study", "review learn cards now"),
-    ("Add a card", "/cards/new", "new card write"),
+    ("Study", "/study", "review learn cards questions now"),
+    ("Add a question", "/cards/new", "new card question write"),
     ("Library", "/library", "docs notes knowledge links tags wiki"),
     ("Open questions", "/library/open", "ask unanswered library"),
     ("New doc", "/docs/new", "write note"),
@@ -35,7 +35,7 @@ pub(crate) const FIND_PLACES: &[(&str, &str, &str)] = &[
         "/access",
         "agent access tokens claude mcp api keys extension",
     ),
-    ("Cards to look at", "/attention", "coach leeches attention"),
+    ("Questions to look at", "/attention", "coach leeches attention"),
 ];
 
 /// Results shown at most, and at most this many of them cards.
@@ -133,7 +133,7 @@ pub(crate) fn find_form(q: &str) -> Markup {
                 circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.5" {}
                 path d="M11 11 L14.5 14.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" {}
             }
-            input type="search" name="q" value=(q) placeholder="Decks, cards, docs, places" aria-label="Find"
+            input type="search" name="q" value=(q) placeholder="Decks, questions, docs, places" aria-label="Find"
                 autocomplete="off" spellcheck="false";
             kbd.esc { "esc" }
         }
@@ -155,7 +155,7 @@ fn find_results(q: &str, found: &[Found]) -> Markup {
                 p.muted.nothing { "Nothing found." }
             }
             @for g in groups {
-                p.label { (match g { "card" => "Cards", "doc" => "Docs", "deck" => "Decks", _ => "Go to" }) }
+                p.label { (match g { "card" => "Questions", "doc" => "Docs", "deck" => "Decks", _ => "Go to" }) }
                 ul.find-list {
                     @for f in found.iter().filter(|f| f.kind == g) {
                         li {

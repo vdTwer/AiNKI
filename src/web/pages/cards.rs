@@ -77,7 +77,7 @@ pub(crate) async fn read_card_form(
 )]
 pub(crate) fn add_head(current: &str, title: &str, notice: Markup) -> Markup {
     const PLACES: [(&str, &str, &str); 3] = [
-        ("card", "/cards/new", "Card"),
+        ("card", "/cards/new", "Question"),
         ("deck", "/decks/new", "Deck"),
         ("import", "/import", "Import"),
     ];
@@ -172,7 +172,7 @@ pub(crate) async fn write_hints(
         app.similar_cards(access, front, except).await?.into_iter().next()
     {
         out.push(WriteHint {
-            text: format!("You have a card like this: “{}”. Cards this alike get mixed up.", truncate(&s.front, 60)),
+            text: format!("You have a question like this: “{}”. Questions this alike get mixed up.", truncate(&s.front, 60)),
             href: Some(format!("/cards/{}", s.card_id)),
         });
     }
@@ -221,9 +221,9 @@ pub(crate) fn card_form(
                 }
             }
             div.sheet {
-                (face_field("front", "Front", "Question", c.front, c.front_image.as_deref(), true))
+                (face_field("front", "Question", "What do you want to remember?", c.front, c.front_image.as_deref(), true))
                 hr.divider;
-                (face_field("back", "Back", if c.id.is_none() { "Answer, or leave it empty to keep the question open" } else { "Answer" }, c.back, c.back_image.as_deref(), false))
+                (face_field("back", "Answer", if c.id.is_none() { "The answer, or leave it empty to keep the question open" } else { "The answer" }, c.back, c.back_image.as_deref(), false))
             }
             div.sheet.card-preview hidden {}
             p.face-tools.preview-row {
@@ -234,9 +234,9 @@ pub(crate) fn card_form(
             div.form-foot.add-foot {
                 @if c.id.is_none() {
                     // Without an answer it is an open question (app.ts says so).
-                    button.btn.primary type="submit" data-label=(submit) data-open-label="Add open question" title="Mark parts of the back {{like this}} (Ctrl M) to make a cloze: each part is asked on its own." { (submit) }
+                    button.btn.primary type="submit" data-label=(submit) data-open-label="Add open question" title="Mark parts of the answer {{like this}} (Ctrl M) to make a cloze: each part is asked on its own." { (submit) }
                 } @else {
-                    button.btn.primary type="submit" title="Mark parts of the back {{like this}} (Ctrl M) to make a cloze: each part is asked on its own." { (submit) }
+                    button.btn.primary type="submit" title="Mark parts of the answer {{like this}} (Ctrl M) to make a cloze: each part is asked on its own." { (submit) }
                 }
                 span.submit-key hidden { "Ctrl + Enter" }
                 @if c.id.is_none() { span.faint.open-hint hidden { "Not scheduled until it has an answer." } }
@@ -262,12 +262,12 @@ pub(crate) fn card_new_view(
 ) -> Markup {
     layout_in(
         Nav::Add,
-        "Add card",
+        "Add question",
         Some(user),
         html! {
-            (add_head("card", "Add card", flash(msg)))
+            (add_head("card", "Add question", flash(msg)))
             (form_error(error))
-            (card_form("/cards/new", decks, c, "Add card", true, &[], Some(added_today)))
+            (card_form("/cards/new", decks, c, "Add question", true, &[], Some(added_today)))
         },
     )
 }
@@ -316,7 +316,7 @@ pub(crate) async fn card_create(
     let mut f = read_card_form(mp).await?;
     let result = async {
         // A taken name adds to that deck instead of failing; the message says so.
-        let mut msg = "Card added.".to_string();
+        let mut msg = "Question added.".to_string();
         let deck = match (&f.new_deck, f.deck) {
             (Some(name), _) => {
                 if name.trim().is_empty() {
@@ -324,12 +324,12 @@ pub(crate) async fn card_create(
                 }
                 if let Some(existing) = app.deck_by_name(&access, name).await? {
                     msg = format!(
-                        "Card added to your existing deck {}.",
+                        "Question added to your existing deck {}.",
                         deck_plain(&existing.name)
                     );
                     existing.id
                 } else {
-                    msg = "Deck created and card added.".into();
+                    msg = "Deck created and question added.".into();
                     app.create_deck(&access, name, "", None).await?.id
                 }
             }
@@ -344,9 +344,10 @@ pub(crate) async fn card_create(
                 ));
             }
             app.add_open_question(&access, deck, &f.front).await?;
-            let msg = msg
-                .replacen("Card added", "Open question added", 1)
-                .replacen("card added", "open question added", 1);
+            let msg = msg.strip_prefix("Question added").map_or_else(
+                || msg.replacen("question added", "open question added", 1),
+                |rest| format!("Open question added{rest}"),
+            );
             return Ok((
                 deck,
                 format!("{msg} It waits in Library until it has an answer."),
@@ -480,7 +481,7 @@ pub(crate) async fn card_view(
     }
     Ok(layout_in(
         Nav::Decks,
-        "Edit card",
+        "Edit question",
         Some(user),
         html! {
             (flash(msg))
@@ -489,7 +490,7 @@ pub(crate) async fn card_view(
             } @else {
                 (parent(&format!("/cards/{id}"), "Back to the card"))
             }
-            h1 { "Edit card" }
+            h1 { "Edit question" }
             (form_error(error))
             (coach_box(&card, &flags))
             (card_form(&format!("/cards/{id}{}", from.query()), &decks, &draft, "Save", false, &hints, None))
@@ -534,7 +535,7 @@ fn card_detail(
                     a href=(format!("/decks/{}", deck.id)) { (deck_plain(&deck.name)) }
                     " / "
                 }
-                "Card " (id)
+                "Question " (id)
             }
             (coach_box(card, d.flags))
             div.card-detail {
@@ -549,11 +550,11 @@ fn card_detail(
                         }
                         @if card.card_state() != CardState::New {
                             form.inline method="post" action=(format!("/cards/{id}/forget")) {
-                                button.link type="submit" title="Make it a new card again. Its history stays." { "Forget progress" }
+                                button.link type="submit" title="Make it new again. Its history stays." { "Forget progress" }
                             }
                         }
                         form.inline method="post" action=(format!("/cards/{id}/delete")) {
-                            button.link.danger type="submit" title="Remove the card and its history" { "Delete" }
+                            button.link.danger type="submit" title="Remove the question and its history" { "Delete" }
                         }
                     }
                     (card_history_strip(d.history, &clock))
@@ -820,12 +821,12 @@ fn card_actions(card: &Card) -> Markup {
             button.btn type="submit" { @if card.suspended { "Unsuspend" } @else { "Suspend" } }
         }
         details.danger {
-            summary { "Forget progress or delete this card…" }
+            summary { "Forget progress or delete this question…" }
             form method="post" action=(format!("/cards/{id}/delete")) {
-                p { "Forgetting makes it a new card again. Deleting removes it and its history." }
+                p { "Forgetting makes it new again. Deleting removes it and its history." }
                 div.actions {
                     button.btn.danger type="submit" formaction=(format!("/cards/{id}/forget")) { "Forget progress" }
-                    button.btn.danger type="submit" { "Delete card" }
+                    button.btn.danger type="submit" { "Delete question" }
                 }
             }
         }
@@ -913,7 +914,7 @@ pub(crate) async fn card_update(
     match result {
         Ok(()) => Ok(redirect_msg(
             from.study_url().unwrap_or_else(|| format!("/cards/{id}")),
-            "Card saved.",
+            "Question saved.",
         )),
         Err(e) => {
             let msg = with_image_hint(fixable(&e).ok_or(e)?, &f);
@@ -937,20 +938,20 @@ pub(crate) async fn card_action(
             let msg = match action.as_str() {
                 "suspend" => {
                     app.set_suspended(&access, id, true).await?;
-                    "Card suspended."
+                    "Question suspended."
                 }
                 "unsuspend" => {
                     app.set_suspended(&access, id, false).await?;
-                    "Card unsuspended."
+                    "Question unsuspended."
                 }
                 "forget" => {
                     app.reset_card(&access, id).await?;
-                    "Card progress forgotten; it's new again."
+                    "Progress forgotten; the question is new again."
                 }
                 "delete" => {
                     let card = app.card(&access, id).await?;
                     app.delete_card(&access, id).await?;
-                    return Ok(redirect_msg(format!("/decks/{}", card.deck_id), "Card deleted."));
+                    return Ok(redirect_msg(format!("/decks/{}", card.deck_id), "Question deleted."));
                 }
                 "learn-items" => {
                     let card = app.card(&access, id).await?;

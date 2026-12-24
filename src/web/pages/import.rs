@@ -25,7 +25,7 @@ pub(crate) async fn import_page(
                     // Picking or dropping a file sends it (app.js).
                     form.import-drop method="post" action="/import" enctype="multipart/form-data" data-autosubmit {
                         input type="hidden" name="kind" value="apkg";
-                        label.file.drop title="Each card keeps the first two fields of its note, the first image of each side and its review history; cloze notes become one card per gap." {
+                        label.file.drop title="Each question keeps the first two fields of its note, the first image of each side and its review history; cloze notes become one question per gap." {
                             svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true" { path d="M14 4 V18 M8 12 L14 18 L20 12 M5 23 H23" fill="none" stroke="currentColor" stroke-width="1.5" {} }
                             span.drop-text { "Drop an Anki file here, or " span.go { "choose one" } }
                             span.kinds { ".apkg · .colpkg · up to " (crate::import::MAX_IMPORT_BYTES / 1024 / 1024) " MB" }
@@ -36,7 +36,7 @@ pub(crate) async fn import_page(
                 }
             }
             section.set {
-                div.set-about { h2 { "From a CSV file" } p { "One card per line: front, back. Commas, semicolons or tabs work. A header line \"front,back\" is skipped." } }
+                div.set-about { h2 { "From a CSV file" } p { "One question per line: the question, then the answer. Commas, semicolons or tabs work. A header line \"front,back\" is skipped." } }
                 div.set-rows {
                     @if decks.is_empty() {
                         p { "CSV files go into an existing deck. " a href="/decks/new" { "Create a deck first." } }
@@ -46,7 +46,7 @@ pub(crate) async fn import_page(
                             label.set-row { span { "Into deck" }
                                 select name="deck" { @for d in &decks { option value=(d.id) { (deck_plain(&d.name)) } } }
                             }
-                            label.set-field.paste { "Paste the cards"
+                            label.set-field.paste { "Paste the questions"
                                 textarea.csv id="csv-text" name="text" rows="5" placeholder="Hund,dog\nKatze,cat" {}
                             }
                             label.file.attach {
@@ -107,7 +107,8 @@ pub(crate) async fn import_upload(
         Ok(r) => r,
         Err(e) => return or_back("/import", Err(e)),
     };
-    let mut msg = format!("Imported {}", count(report.cards_imported, "card"));
+    let mut msg =
+        format!("Imported {}", count(report.cards_imported, "question"));
     if report.reviews_imported > 0 {
         msg += &format!(", {}", count(report.reviews_imported, "review"));
     }

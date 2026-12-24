@@ -723,9 +723,9 @@ fn key_sheet() -> Markup {
                 ("3", "Good"),
                 ("←", "Undo the last answer"),
                 ("2  4", "Hard and Easy, when shown"),
-                ("+", "Ten more seconds on a timed card"),
-                ("P", "Pause: the card waits, and the clock with it"),
-                ("N", "Scratchpad: notes for this card, never saved"),
+                ("+", "Ten more seconds on a timed question"),
+                ("P", "Pause: the question waits, and the clock with it"),
+                ("N", "Scratchpad: notes for this question, never saved"),
             ],
         ),
         (
@@ -801,11 +801,11 @@ fn sleep_wall(u: &User) -> Markup {
                 p.why { "Sleep keeps what you studied today. Agents won't quiz you now either." }
                 details.sleep-anyway {
                     summary { "I really need to study now" }
-                    p { "Sleep is when today's cards settle. Studying now costs more than it brings." }
+                    p { "Sleep is when today's questions settle. Studying now costs more than it brings." }
                     details {
                         summary { "I know. Study anyway." }
                         form method="post" action="/study/anyway" {
-                            button type="submit" { "Yes, open my cards until " (clock_time(&u.clock(), until)) }
+                            button type="submit" { "Yes, open my questions until " (clock_time(&u.clock(), until)) }
                         }
                     }
                 }

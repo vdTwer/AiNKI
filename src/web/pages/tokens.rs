@@ -8,7 +8,7 @@ use crate::web::*;
 
 // What an agent may do, worded once for the token form and the OAuth
 // consent page.
-const PERM_WRITE: &str = "Add, edit and delete cards and decks";
+const PERM_WRITE: &str = "Add, edit and delete questions and decks";
 const PERM_REVIEW: &str = "Quiz you and record your answers";
 const PERM_ALL_DECKS: &str =
     "All decks (also lets it create decks, change presets and share)";
@@ -36,7 +36,7 @@ pub(crate) async fn access_page(
             (flash(msg.as_deref()))
             (parent("/settings", "Settings"))
             h1.page-title { "Connected apps" }
-            p.lede { "Apps and AI assistants that can add cards, quiz you or read your stats. You choose which decks each one sees." }
+            p.lede { "Apps and AI assistants that can add questions, quiz you or read your stats. You choose which decks each one sees." }
             // Each way in opens below the row when its link is followed
             // (CSS :target), so nothing jumps and no script is needed.
             p.connect-row {
@@ -93,7 +93,7 @@ fn connected_tokens(tokens: &[(crate::auth::ApiToken, Vec<String>)]) -> Markup {
                                 " · "
                                 (match (t.can_write, t.can_review) {
                                     (true, true) => "add, quiz, stats",
-                                    (true, false) => "add cards, stats",
+                                    (true, false) => "add questions, stats",
                                     (false, true) => "quiz, stats",
                                     (false, false) => "read only",
                                 })

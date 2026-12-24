@@ -76,7 +76,7 @@ pub(crate) fn study_foot(
                     // Click to see what is left instead (app.js remembers it).
                     button.link.count type="button" title=(format!("In {}", deck_plain(deck_name))) data-deck=(deck_id) {
                         span.of { (position) " / " (total) }
-                        span.left { (format::count(total - position + 1, "card")) " left" }
+                        span.left { (format::count(total - position + 1, "question")) " left" }
                     }
                 }
             }
@@ -98,7 +98,7 @@ pub(crate) fn study_foot(
             // closes without JavaScript and Esc closes it.
             @if card_id.is_some() {
                 div #scratchpad.scratch-sheet popover {
-                    textarea aria-label="Scratchpad" placeholder="Notes for this card, never saved" autocomplete="off" autofocus rows="4" {}
+                    textarea aria-label="Scratchpad" placeholder="Notes for this question, never saved" autocomplete="off" autofocus rows="4" {}
                 }
             }
             @if card_id.is_some() {
@@ -909,13 +909,13 @@ async fn session_end(
             h1 { "All done." }
             p.summary {
                 @if stats.cards_today > 0 {
-                    (count(stats.cards_today, "card"))
+                    (count(stats.cards_today, "question"))
                     @if stats.minutes_today >= 0.5 { " in " (format::minutes(stats.minutes_today).trim_start_matches("about ")) }
                     ", " (stats.cards_right_today) " right the first time"
                     ". "
                 }
                 @if let Some(t) = next {
-                    "Next cards come " (format::when(&clock, t)) "."
+                    "Next questions come " (format::when(&clock, t)) "."
                 } @else {
                     "Nothing else is scheduled yet."
                 }
@@ -923,7 +923,7 @@ async fn session_end(
             @if stats.cards_today > 0 {
                 dl.end-facts {
                     div { dd { (format::percent(stats.right_today)) } dt { "right first time" } }
-                    @if let Some(s) = per_card { div { dd { (format!("{s:.1} s")) } dt { "per card" } } }
+                    @if let Some(s) = per_card { div { dd { (format!("{s:.1} s")) } dt { "per question" } } }
                     @if let Some(r) = stats.average_retrievability { div { dd { (format::percent(Some(r))) } dt { "recall now" } } }
                 }
             }
@@ -935,13 +935,13 @@ async fn session_end(
                 }
             }
         } @else {
-            h1 { "No cards yet" }
-            p.summary { "Add a few cards, or import a deck from Anki, and they'll show up here." }
-            p { a.btn.primary href=(match deck { Some(d) => format!("/cards/new?deck={d}"), None => "/cards/new".into() }) { "Add cards" } }
+            h1 { "No questions yet" }
+            p.summary { "Add a few questions, or import a deck from Anki, and they'll show up here." }
+            p { a.btn.primary href=(match deck { Some(d) => format!("/cards/new?deck={d}"), None => "/cards/new".into() }) { "Add questions" } }
         }
         div.end-links {
             a href="/" { "Back home" }
-            a.quiet href=(match deck { Some(d) => format!("/cards/new?deck={d}"), None => "/cards/new".into() }) { "Add cards" }
+            a.quiet href=(match deck { Some(d) => format!("/cards/new?deck={d}"), None => "/cards/new".into() }) { "Add questions" }
             a.quiet href="/stats" { "Stats" }
             // The ← key still undoes the last answer (app.js).
             form hidden method="post" action="/study/undo" {
@@ -1025,7 +1025,7 @@ pub(crate) fn break_page(
                     } @else {
                         "You have studied for " (format::count(due.studied, "minute")) ". Stand up, look out of the window, then carry on if you like."
                     }
-                    span.auto { " The next card comes back by itself when the time is up." }
+                    span.auto { " The next question comes by itself when the time is up." }
                 }
                 div.end-links {
                     form id="keep-going" method="post" action="/study/keep-going" {
@@ -1205,7 +1205,7 @@ pub(crate) fn catch_up_note(user: &User, overdue: i64) -> Markup {
                         "You have caught up. "
                         button.link type="submit" { "Turn catch-up mode off" }
                     } @else {
-                        "Catch-up mode: no new cards, at most " (user.catch_up_reviews) " reviews a day, the ones you most likely still know first. "
+                        "Catch-up mode: no new questions, at most " (user.catch_up_reviews) " reviews a day, the ones you most likely still know first. "
                         button.link type="submit" { "Turn off catch-up mode" }
                     }
                 }
@@ -1214,7 +1214,7 @@ pub(crate) fn catch_up_note(user: &User, overdue: i64) -> Markup {
             form.catch-up method="post" action="/settings/catch-up" {
                 input type="hidden" name="on" value="1";
                 p.small.muted {
-                    (format::number(overdue)) " cards piled up while you were away. "
+                    (format::number(overdue)) " questions piled up while you were away. "
                     button.link type="submit" { "Catch up over a few days" }
                 }
             }

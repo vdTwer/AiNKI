@@ -161,7 +161,7 @@ pub(crate) async fn admin_page(
                 table.accounts {
                     thead { tr {
                         th { "Account" } th { "Joined" } th { "Invited by" }
-                        th.num { "Cards" } th.num title="Reviews in the last 30 days" { "Reviews" } th.num { "Last studied" }
+                        th.num { "Questions" } th.num title="Reviews in the last 30 days" { "Reviews" } th.num { "Last studied" }
                     } }
                     tbody {
                         @for a in &people {

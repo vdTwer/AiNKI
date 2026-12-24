@@ -293,7 +293,7 @@ pub(crate) async fn library_open_page(
                 }
             }
             @if offers.is_empty() && !decks.is_empty() {
-                p.muted { "No open questions. Ask one above, or leave the answer empty when you add a card." }
+                p.muted { "No open questions. Ask one above, or leave the answer empty when you add a question." }
             }
             @if !ready.is_empty() {
                 section.shelf {

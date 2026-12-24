@@ -26,7 +26,7 @@ pub(crate) fn goal_words(template: Option<&str>) -> Option<&'static str> {
     Some(match template? {
         "standard" => "Learn it for the long run",
         "exam" => "Pass an exam on a date",
-        "language" => "Many small cards, like vocabulary",
+        "language" => "Many small questions, like vocabulary",
         "relaxed" => "Learn on a small time budget",
         "maintenance" => "Keep what I already know",
         _ => return None,
@@ -61,7 +61,7 @@ pub(crate) fn goal_picker(
                         span.name { (goal_words(p.template.as_deref()).unwrap_or(&p.name)) }
                         span.meta {
                             (format!("{:.0}%", p.desired_retention * 100.0)) " remembered · "
-                            @if p.new_per_day == 0 { "no new cards" } @else { (count(p.new_per_day, "new card")) " a day" }
+                            @if p.new_per_day == 0 { "no new questions" } @else { (count(p.new_per_day, "new question")) " a day" }
                             @if goal_words(p.template.as_deref()).is_some() { " · " (p.name) }
                         }
                     }
@@ -204,7 +204,7 @@ pub(crate) async fn deck_create(
         // Straight on to filling it.
         Ok(deck) => Ok(redirect_msg(
             format!("/cards/new?deck={}", deck.id),
-            "Deck created. Add its first card.",
+            "Deck created. Add its first question.",
         )),
         Err(e) => {
             let msg = fixable(&e).ok_or(e)?;
@@ -261,7 +261,7 @@ pub(crate) fn deck_merge_view(
                             legend.sr-only { "Decks to merge" }
                             @for d in decks {
                                 label.set-row {
-                                    span { (deck_plain(&d.deck.name)) " " span.muted.small { (count(d.total, "card")) } }
+                                    span { (deck_plain(&d.deck.name)) " " span.muted.small { (count(d.total, "question")) } }
                                     input.switch type="checkbox" role="switch" name="decks" value=(d.deck.id) checked[draft.decks.contains(&d.deck.id)];
                                 }
                             }
@@ -280,12 +280,12 @@ pub(crate) fn deck_merge_view(
                     }
                     (goal_picker(presets, selected))
                     section.set {
-                        div.set-about { h2 { "Progress" } p { "What happens to the cards and the old decks." } }
+                        div.set-about { h2 { "Progress" } p { "What happens to the questions and the old decks." } }
                         div.set-rows {
                             label.set-row { span { "Keep review progress" } input.switch type="checkbox" role="switch" name="keep_progress" value="1" checked[draft.keep_progress.is_some()]; }
-                            p.set-note { "On: cards you know stay known. Off: they start as new cards." }
+                            p.set-note { "On: questions you know stay known. Off: they start as new." }
                             label.set-row { span { "Delete the old decks" } input.switch type="checkbox" role="switch" name="delete_sources" value="1" checked[draft.delete_sources.is_some()]; }
-                            p.set-note { "On: their cards move into the new deck with their history, and the old decks are gone for good. Off: the new deck gets copies, and the old decks stay as they are." }
+                            p.set-note { "On: their questions move into the new deck with their history, and the old decks are gone for good. Off: the new deck gets copies, and the old decks stay as they are." }
                         }
                     }
                     div.form-foot.set-foot { button.btn.primary type="submit" { "Merge decks" } }
@@ -347,11 +347,11 @@ pub(crate) async fn deck_merge(
         Ok(m) => {
             let verb = if m.deleted_decks > 0 { "moved" } else { "copied" };
             let mut msg =
-                format!("Decks merged: {} {verb}.", count(m.cards, "card"));
+                format!("Decks merged: {} {verb}.", count(m.cards, "question"));
             if m.duplicates > 0 {
                 msg.push_str(&format!(
                     " {} left out, already in it once.",
-                    count(m.duplicates, "identical card")
+                    count(m.duplicates, "identical question")
                 ));
             }
             if m.deleted_decks > 0 {
@@ -497,7 +497,7 @@ fn deck_hero(
             }
             @if !d.status.is_active() { p.rest-note.muted { (rest_words(d.status)) } }
             dl.deck-facts {
-                div { dt { "Cards" } dd { (format::number(summary.total)) } }
+                div { dt { "Questions" } dd { (format::number(summary.total)) } }
                 div.recall { dt { "Recall" } dd { a href=(format!("/stats?deck={id}")) title="This deck's stats" { (format::percent(recall)) } } }
                 div { dt { "Due today" } dd { (format::number(summary.learning_due + summary.review_due)) } }
                 div { dt { "New a day" } dd { a href=(format!("/presets/{}", d.preset_id)) title=(format!("Set by the preset {}", summary.preset_name)) { (format::number(new_a_day)) } } }
@@ -528,7 +528,7 @@ fn deck_cards(
     html! {
         div.cards-head {
             form.search method="get" action=(format!("/decks/{id}")) {
-                input type="search" name="q" value=(query) placeholder=(format!("Search {}", count(total, "card"))) aria-label="Search cards";
+                input type="search" name="q" value=(query) placeholder=(format!("Search {}", count(total, "question"))) aria-label="Search questions";
                 @if !state.is_empty() { input type="hidden" name="state" value=(state); }
             }
             nav.filters aria-label="Filter" {
@@ -539,10 +539,10 @@ fn deck_cards(
         }
         @let filtered = !query.trim().is_empty() || !state.is_empty();
         @if total == 0 && !filtered {
-            p.empty.muted { "No cards yet. " a href=(format!("/cards/new?deck={id}")) { "Add the first card." } }
+            p.empty.muted { "No questions yet. " a href=(format!("/cards/new?deck={id}")) { "Add the first question." } }
         } @else if total == 0 {
             p.empty.muted {
-                @if !query.trim().is_empty() { "No cards match “" (query) "”. " } @else { "No cards match this filter. " }
+                @if !query.trim().is_empty() { "No questions match “" (query) "”. " } @else { "No questions match this filter. " }
                 a href=(format!("/decks/{id}")) { "Show all cards." }
             }
         }
@@ -646,7 +646,7 @@ fn deck_more(deck: &Deck, shares: &[crate::share::OutgoingShare]) -> Markup {
             form.inline method="post" action=(format!("/decks/{id}/pause")) {
                 @match deck.status {
                     DeckStatus::Active => {
-                        button.link type="submit" title="Its cards wait until you resume it; the deck stays on your list." { "Pause deck" }
+                        button.link type="submit" title="Its questions wait until you resume it; the deck stays on your list." { "Pause deck" }
                         button.link type="submit" formaction=(format!("/decks/{id}/archive")) title="Puts it away. Progress is kept." { "Archive" }
                     }
                     DeckStatus::Paused => {
@@ -663,7 +663,7 @@ fn deck_more(deck: &Deck, shares: &[crate::share::OutgoingShare]) -> Markup {
             details #share open[!shares.is_empty()] {
                 summary { "Share…" }
                 div.fold {
-                    p.small.muted { "Send a copy to someone. They get the cards with fresh progress; your deck stays as it is." }
+                    p.small.muted { "Send a copy to someone. They get the questions with fresh progress; your deck stays as it is." }
                     form method="post" action=(format!("/decks/{id}/share")) {
                         label { "Their username"
                             input type="text" name="user" required autocapitalize="none" autocorrect="off" placeholder="name#1234";
@@ -689,7 +689,7 @@ fn deck_more(deck: &Deck, shares: &[crate::share::OutgoingShare]) -> Markup {
             details.danger {
                 summary { "Delete this deck…" }
                 form.fold method="post" action=(format!("/decks/{id}/delete")) {
-                    label.check { input type="checkbox" name="confirm" value="1" required; " Yes, delete it and all its cards" }
+                    label.check { input type="checkbox" name="confirm" value="1" required; " Yes, delete it and all its questions" }
                     button.btn.danger type="submit" { "Delete deck" }
                 }
             }
@@ -754,7 +754,7 @@ pub(crate) async fn deck_delete(
             let n = app.delete_deck(&user.access(), id).await?;
             Ok(redirect_msg(
                 "/",
-                &format!("Deck deleted, with its {}.", count(n, "card")),
+                &format!("Deck deleted, with its {}.", count(n, "question")),
             ))
         }
         .await,
@@ -774,13 +774,13 @@ pub(crate) fn open_decks(decks: Vec<Deck>, keep: Option<i64>) -> Vec<Deck> {
 pub(crate) const fn rest_words(status: DeckStatus) -> &'static str {
     match status {
         DeckStatus::Active => {
-            "Pausing stops a deck's cards until you resume it; the deck stays on your list. Archiving also puts it away. Progress is kept either way."
+            "Pausing stops a deck's questions until you resume it; the deck stays on your list. Archiving also puts it away. Progress is kept either way."
         }
         DeckStatus::Paused => {
-            "Paused. Its cards wait, with their progress, until you resume the deck."
+            "Paused. Its questions wait, with their progress, until you resume the deck."
         }
         DeckStatus::Archived => {
-            "Archived. The deck is put away and its cards wait, with their progress, until you restore it."
+            "Archived. The deck is put away and its questions wait, with their progress, until you restore it."
         }
     }
 }
@@ -844,7 +844,7 @@ pub(crate) async fn archived_page(
                         li {
                             a.row href=(format!("/decks/{}", d.deck.id)) {
                                 span.grow { span.deck-name { (deck_title(&d.deck.name)) } }
-                                span.num.small.muted { (count(d.total, "card")) }
+                                span.num.small.muted { (count(d.total, "question")) }
                                 span.chev aria-hidden="true" { "›" }
                             }
                         }
