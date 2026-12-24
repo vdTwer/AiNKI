@@ -1,4 +1,4 @@
-//! Docs: the list (by deck, or by tag), making one, and the doc itself,
+//! Docs: making one, and the doc itself (Library lists them),
 //! which is its own editor. Without JavaScript a doc shows as rendered
 //! text with its source in a plain box below; with it, editor.js turns the
 //! page into one editor that renders every block but the one being
@@ -6,7 +6,7 @@
 
 use ainki_core::doc::{self as core_doc, Context, Entry};
 
-use crate::service::{Doc, DocEdit, DocFilter, DocSummary};
+use crate::service::{Doc, DocEdit, DocSummary};
 #[allow(
     clippy::wildcard_imports,
     reason = "a page sees the shared web plumbing and its sibling pages, as when they were one file"
@@ -46,94 +46,6 @@ fn index_json(index: &[Entry]) -> String {
 }
 
 #[derive(Deserialize)]
-pub(crate) struct DocsQuery {
-    tag: Option<String>,
-    deck: Option<i64>,
-}
-
-pub(crate) async fn docs_page(
-    State(app): State<AppState>,
-    user: WebUser,
-    Flash(msg): Flash,
-    Query(q): Query<DocsQuery>,
-) -> WebResult {
-    let access = user.access();
-    let tag =
-        q.tag.filter(|t| !t.trim().is_empty()).map(|t| t.trim().to_lowercase());
-    let filter = DocFilter { deck_id: q.deck, tag: tag.clone() };
-    let (docs, tags, decks) = tokio::try_join!(
-        app.docs(&access, &filter),
-        app.doc_tags(&access),
-        app.decks(&access),
-    )?;
-    let mut by_deck: Vec<(&str, i64, Vec<&DocSummary>)> = Vec::new();
-    let mut sorted: Vec<&DocSummary> = docs.iter().collect();
-    sorted.sort_by(|a, b| {
-        deck_plain(&a.deck)
-            .to_lowercase()
-            .cmp(&deck_plain(&b.deck).to_lowercase())
-            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-    });
-    for d in sorted {
-        match by_deck.last_mut() {
-            Some((_, deck, list)) if *deck == d.deck_id => list.push(d),
-            _ => by_deck.push((&d.deck, d.deck_id, vec![d])),
-        }
-    }
-    let new_href = q.deck.map_or_else(
-        || "/docs/new".to_string(),
-        |d| format!("/docs/new?deck={d}"),
-    );
-    Ok(layout_in(
-        Nav::Docs,
-        "Docs",
-        Some(&user.0),
-        html! {
-            (flash(msg.as_deref()))
-            div.page-head {
-                h1 { "Docs" }
-                @if !decks.is_empty() { a.btn.primary href=(new_href) { "New doc" } }
-            }
-            @if let Some(t) = &tag {
-                p.lede { "Tagged " span.tag-name { "#" (t) } ". " a href="/docs" { "All docs" } }
-            } @else {
-                p.lede { "Notes in your decks, linked with " code { "[[Title]]" } " and tagged with " code { "#tag" } "." }
-            }
-            @if !tags.is_empty() {
-                nav.doc-tags aria-label="Tags" {
-                    @for (t, n) in &tags {
-                        a.tag href=(format!("/docs?tag={}", urlenc(t))) aria-current=[(tag.as_deref() == Some(t.as_str())).then_some("page")] title=(count(*n, "doc")) { "#" (t) }
-                    }
-                }
-            }
-            @if decks.is_empty() {
-                p.muted { "Docs live in decks. " a href="/decks/new" { "Make a deck" } " first." }
-            } @else if docs.is_empty() {
-                p.muted { @if tag.is_some() { "No doc has this tag." } @else { "No docs yet." } }
-            }
-            @for (deck, deck_id, list) in &by_deck {
-                section.doc-group {
-                    h2.label { a href=(format!("/decks/{deck_id}")) { (deck_plain(deck)) } }
-                    ul.list.doc-list {
-                        @for d in list {
-                            li {
-                                a.row href=(format!("/docs/{}", d.id)) {
-                                    span.grow { (d.title) }
-                                    @if !d.tags.is_empty() {
-                                        span.muted.small { @for t in &d.tags { "#" (t) " " } }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-    )
-    .into_response())
-}
-
-#[derive(Deserialize)]
 pub(crate) struct NewDocQuery {
     deck: Option<i64>,
     title: Option<String>,
@@ -152,7 +64,7 @@ fn new_doc_form(
     error: Option<&str>,
 ) -> Markup {
     html! {
-        (parent("/docs", "Docs"))
+        (parent("/library", "Library"))
         h1 { "New doc" }
         (form_error(error))
         form.set-rows method="post" action="/docs/new" {
@@ -193,7 +105,7 @@ pub(crate) async fn doc_new_page(
     // From a link like [[Spanish/Verbs]]: the title without its deck.
     let shown = title.rsplit('/').next().unwrap_or_default().trim().to_string();
     Ok(layout_in(
-        Nav::Docs,
+        Nav::Library,
         "New doc",
         Some(&user.0),
         new_doc_form(&decks, q.deck, &shown, None),
@@ -213,7 +125,7 @@ pub(crate) async fn doc_create(
             Some(msg) => {
                 let decks = app.decks(&access).await?;
                 Ok(form_again(layout_in(
-                    Nav::Docs,
+                    Nav::Library,
                     "New doc",
                     Some(&user.0),
                     new_doc_form(&decks, Some(f.deck_id), &f.title, Some(&msg)),
@@ -239,7 +151,7 @@ pub(crate) async fn doc_page(
         app.doc_tags(&access),
     )?;
     Ok(layout_in(
-        Nav::Docs,
+        Nav::Library,
         &doc.title,
         Some(&user.0),
         doc_sheet(&doc, &index, &decks, &linked, &tags, msg.as_deref(), None),
@@ -382,7 +294,7 @@ pub(crate) async fn doc_save(
                     app.doc_tags(&access),
                 )?;
                 Ok(form_again(layout_in(
-                    Nav::Docs,
+                    Nav::Library,
                     &doc.title,
                     Some(&user.0),
                     doc_sheet(
@@ -418,7 +330,7 @@ pub(crate) async fn doc_delete(
     let doc = app.doc(&access, id).await?;
     app.delete_doc(&access, id).await?;
     Ok(redirect_msg(
-        format!("/docs?deck={}", doc.deck_id),
+        format!("/library?deck={}", doc.deck_id),
         &format!("Deleted {}.", doc.title),
     ))
 }
@@ -427,12 +339,12 @@ pub(crate) async fn doc_delete(
 pub(crate) fn deck_docs(deck_id: i64, docs: &[DocSummary]) -> Markup {
     html! {
         section.deck-docs {
-            h2.label { a href=(format!("/docs?deck={deck_id}")) { "Docs" } }
+            h2.label { a href=(format!("/library?deck={deck_id}")) { "Docs" } }
             ul.list.doc-list {
                 @for d in docs {
                     li { a.row href=(format!("/docs/{}", d.id)) {
                         span.grow { (d.title) }
-                        @if !d.tags.is_empty() { span.muted.small { @for t in &d.tags { "#" (t) " " } } }
+                        @for t in &d.tags { span.tag-name.small { (t) } }
                     } }
                 }
             }

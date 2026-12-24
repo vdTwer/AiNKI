@@ -59,6 +59,7 @@ mod pages {
     pub mod home;
     pub mod import;
     pub mod invites;
+    pub mod library;
     pub mod media;
     pub mod presets;
     pub mod settings;
@@ -73,8 +74,8 @@ mod pages {
 )]
 use pages::{
     admin::*, auth::*, cards::*, coach::*, decks::*, docs::*, find::*, home::*,
-    import::*, invites::*, media::*, presets::*, settings::*, sharing::*,
-    stats::*, study::*, tokens::*,
+    import::*, invites::*, library::*, media::*, presets::*, settings::*,
+    sharing::*, stats::*, study::*, tokens::*,
 };
 // The consent page for OAuth clients asks for permissions the same way.
 pub(crate) use pages::tokens::permission_fields;
@@ -240,7 +241,12 @@ pub fn router(app: AppState) -> Router {
         .layer(small)
         .route("/cards/preview", post(card_preview_json))
         .route("/find", get(find_page))
-        .route("/docs", get(docs_page))
+        .route("/docs", get(docs_moved))
+        .route("/library", get(library_page))
+        .route("/library/open", get(library_open_page).post(library_ask))
+        .route("/open/{id}/answer", post(open_answer))
+        .route("/open/{id}/drop", post(open_drop))
+        .route("/open/{id}/doc", post(open_into_doc))
         .route("/docs/new", get(doc_new_page).post(doc_create))
         .route("/docs/{id}/delete", post(doc_delete))
         .route(
@@ -634,7 +640,7 @@ pub enum Nav {
     Decks,
     Study,
     Add,
-    Docs,
+    Library,
     Stats,
     Settings,
 }
@@ -765,7 +771,7 @@ fn main_nav(nav: Option<Nav>) -> Markup {
             a.brand href="/" data-label="AiNKI" { (logo(16)) "AiNKI" }
             a href="/" data-label="Today" aria-current=[current(Nav::Decks)] { "Today" }
             a href="/cards/new" data-label="Add" aria-current=[current(Nav::Add)] { "Add" }
-            a href="/docs" data-label="Docs" aria-current=[current(Nav::Docs)] { "Docs" }
+            a href="/library" data-label="Library" aria-current=[current(Nav::Library)] { "Library" }
             a href="/stats" data-label="Stats" aria-current=[current(Nav::Stats)] { "Stats" }
             a href="/settings" data-label="Settings" aria-current=[current(Nav::Settings)] { "Settings" }
             a.find-key href="/find" aria-label="Find" title="Find (/)" { kbd { "/" } }

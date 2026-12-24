@@ -290,6 +290,13 @@
         if (out)
             out.textContent = `${t.value}%`;
     });
+    // An open question opened in Library: straight to writing its answer.
+    document.querySelectorAll('details.open-q').forEach((d) => {
+        d.addEventListener('toggle', () => {
+            if (d.open)
+                d.querySelector('textarea')?.focus();
+        });
+    });
     // A link to a folded part (#share) opens it.
     if (location.hash) {
         const folded = document.getElementById(location.hash.slice(1));
