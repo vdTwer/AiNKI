@@ -180,9 +180,7 @@ pub(crate) async fn study_card(
     // a new card can't be known yet.
     let seen = card.card_state() != CardState::New;
     let limit = if seen { preset.time_limit } else { 0 };
-    // A brought card type asks in its own way; typing an answer is not it.
-    let brought = app.typed_card(card).await?;
-    let typed = seen && preset.typed_answers && brought.is_none();
+    let typed = seen && preset.typed_answers;
     let ask_sure = seen && user.confidence_check;
     // Without JavaScript the time counts until the answer is shown.
     let timed_out = revealed && limit > 0 && now() - shown.at > limit + 1;
@@ -239,19 +237,6 @@ pub(crate) async fn study_card(
             &extras,
         );
         html! { (cloze) (timer) @if reveal_form { (reveal) } (timeout) (foot) }
-    } else if let Some(b) = &brought {
-        // What the learner did in the frame goes with the rating.
-        let fields = html! { (sure_field) input.response-field type="hidden" name="response"; };
-        let answers = answer_form(
-            card,
-            shown,
-            q_deck,
-            user.four_buttons,
-            revealed && !timed_out,
-            &previews,
-            &fields,
-        );
-        html! { (typed_faces(card, b, revealed)) (timer) (reveal) (timeout) (answers) (foot) }
     } else {
         let answers = answer_form(
             card,
@@ -291,8 +276,6 @@ async fn first_look(
         Some(card.id),
         false,
     );
-    // A brought card type shows its solution side, which holds both.
-    let brought = app.typed_card(card).await?;
     let back = if card.cloze {
         let items = app.card_items(card).await?;
         let asked = vec![true; items.len()];
@@ -308,14 +291,10 @@ async fn first_look(
     let body = html! {
         (flash(msg))
         section.study.revealed.first-look {
-            @if let Some(b) = &brought {
-                (typed_faces(card, b, true))
-            } @else {
-                div.card-area {
-                    section.face.front { (face(&card.front, card.front_image.as_deref())) }
-                    hr.divider;
-                    (back)
-                }
+            div.card-area {
+                section.face.front { (face(&card.front, card.front_image.as_deref())) }
+                hr.divider;
+                (back)
             }
             form.answers.cols-1 method="post" action="/study/answer" {
                 input type="hidden" name="card" value=(card.id);
@@ -998,8 +977,6 @@ pub(crate) struct AnswerForm {
     pub(crate) away_ms: Option<i64>,
     pub(crate) paused_ms: Option<i64>,
     pub(crate) input: Option<String>,
-    /// A brought card type's record of what the learner did, as JSON.
-    pub(crate) response: Option<String>,
     /// A new card's first look: "Got it" was pressed, nothing is rated.
     pub(crate) look: Option<u8>,
 }
@@ -1077,13 +1054,6 @@ pub(crate) async fn study_answer(
     };
     if answered.is_ok() {
         app.note_answer(&access, f.card, sure, timed_out, &timing).await?;
-        if let Some(r) = f.response.as_deref().filter(|r| !r.is_empty()) {
-            // The rating stands either way; a broken response is the type's
-            // bug, not the learner's.
-            if let Err(e) = app.note_response(&access, f.card, r).await {
-                tracing::warn!("card {}: response not kept: {e:?}", f.card);
-            }
-        }
         app.note_rest(&access).await?;
     }
     match answered {
