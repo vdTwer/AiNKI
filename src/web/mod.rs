@@ -546,7 +546,7 @@ fn or_back(
 
 /// A service message in the words of the pages: the API says deck and card,
 /// the pages say namespace and question. Names in quotes stay as they are.
-fn spoken(m: &str) -> String {
+pub(crate) fn spoken(m: &str) -> String {
     fn swap(word: &str) -> &str {
         match word {
             "deck" => "namespace",

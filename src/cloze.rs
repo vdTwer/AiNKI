@@ -892,18 +892,6 @@ pub fn as_cloze(back: &str, how: Split) -> Result<String> {
     mark(back, how).ok_or_else(|| no_items(how))
 }
 
-/// The back with its marks taken out, the words left in place: a plain
-/// card again.
-pub fn unmark(back: &str) -> String {
-    let src = markdown::tidy(back);
-    let mut out = src.clone();
-    for (r, _) in marks(&src).iter().rev() {
-        let inner = src.get(r.start + 2..r.end - 2).unwrap_or("");
-        out.replace_range(r.clone(), inner);
-    }
-    out
-}
-
 /// Items as the MCP API shows them: numbered from 1, with recall chances,
 /// and for a study turn whether each one is asked.
 pub fn items_json(

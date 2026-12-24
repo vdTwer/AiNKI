@@ -212,7 +212,7 @@ async fn clozes_remember_each_part() {
             &a,
             card.id,
             CardInput {
-                back: Some(crate::cloze::unmark(&edited)),
+                back: Some(edited.replace("{{", "").replace("}}", "")),
                 ..Default::default()
             },
         )
@@ -2356,7 +2356,7 @@ mod http {
             .unwrap();
 
         let next =
-            mcp_tool(&app, &token, "get_next_card", serde_json::json!({}))
+            mcp_tool(&app, &token, "get_next_question", serde_json::json!({}))
                 .await;
         assert_eq!(next["done"], false);
         let hour =
@@ -2372,7 +2372,7 @@ mod http {
         .await
         .unwrap();
         let next =
-            mcp_tool(&app, &token, "get_next_card", serde_json::json!({}))
+            mcp_tool(&app, &token, "get_next_question", serde_json::json!({}))
                 .await;
         assert_eq!(
             (next["done"].clone(), next["quiet_hours"].clone()),
@@ -2385,12 +2385,12 @@ mod http {
         let attention = mcp_tool(
             &app,
             &token,
-            "list_cards_needing_attention",
+            "list_questions_needing_attention",
             serde_json::json!({}),
         )
         .await;
         assert_eq!(
-            attention["cards"].as_array().unwrap().as_slice(),
+            attention["questions"].as_array().unwrap().as_slice(),
             [] as [serde_json::Value; 0]
         );
         let insights =
