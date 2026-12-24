@@ -3,4 +3,5 @@
 //! `core-wasm`), so a preview in the browser is exactly the HTML the server
 //! renders.
 
+pub mod doc;
 pub mod markdown;
