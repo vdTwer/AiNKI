@@ -20,6 +20,7 @@ use crate::{
 
 mod anki;
 mod concurrency;
+mod docs;
 mod first_look;
 mod merge;
 mod stats;

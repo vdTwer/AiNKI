@@ -204,6 +204,9 @@ impl App {
         }
         if how.delete_sources {
             for source in sources {
+                // A deck's docs go where its cards went.
+                Self::move_docs(&mut tx, access.user_id(), *source, deck.id)
+                    .await?;
                 sqlx::query("DELETE FROM decks WHERE id = ? AND user_id = ?")
                     .bind(source)
                     .bind(access.user_id())

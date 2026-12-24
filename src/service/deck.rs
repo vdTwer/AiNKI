@@ -466,6 +466,21 @@ impl App {
                 )?)
             };
         }
+        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+        let renamed: bool = sqlx::query_scalar(
+            "SELECT name != ? FROM decks WHERE id = ? AND user_id = ?",
+        )
+        .bind(&deck.name)
+        .bind(id)
+        .bind(access.user_id())
+        .fetch_one(&mut *tx)
+        .await?;
+        // Links that name the deck (`[[Deck/Title]]`) follow a new name.
+        let before = if renamed {
+            super::doc::index_of(&mut tx, access.user_id()).await?
+        } else {
+            Vec::new()
+        };
         sqlx::query(
             "UPDATE decks SET name = ?, description = ?, preset_id = ?, exam_date = ? WHERE id = ? AND user_id = ?",
         )
@@ -475,8 +490,13 @@ impl App {
         .bind(deck.exam_date)
         .bind(id)
         .bind(access.user_id())
-        .execute(&self.db)
+        .execute(&mut *tx)
         .await?;
+        if renamed {
+            Self::follow_deck_rename(&mut tx, access.user_id(), &before, id)
+                .await?;
+        }
+        tx.commit().await?;
         Ok(deck)
     }
 
