@@ -606,12 +606,6 @@
   .skeleton { margin-top: 1.5rem; font-size: 1.25rem; color: color-mix(in oklab, var(--ink) 86%, var(--bg)); }
   .study.revealed .skeleton { display: none; }
 
-  /* Brought card types: the frame draws the card; it has no box of its own. */
-  ainki-card-type { display: block; }
-  .type-frame { display: block; width: 100%; height: 12rem; border: 0; color-scheme: light dark; }
-  .typed .type-frame { margin-top: .75rem; }
-  .type-preview { margin-top: 1.5rem; padding-top: 1.5rem; border-top: 1px solid var(--line); }
-  .study:focus { outline: none; }
   /* Import, as drawn: one dashed drop zone. */
   p.lede { margin-top: 6px; color: var(--muted); }
   main form.import-drop { margin-top: 32px; }
@@ -633,15 +627,6 @@
     & .kinds { font: 400 12px var(--mono); color: var(--faint); }
     & input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; }
   }
-  /* Picking a type, and a preview's side: like the Add tabs. */
-  :is(nav.type-pick, .type-sides) {
-    display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; font-size: .875rem;
-    & :is(a, button) { min-height: 0; color: var(--muted); text-decoration: none; }
-    & :is(a[aria-current="page"], [aria-pressed="true"]) { color: var(--ink); font-weight: 500; }
-  }
-  nav.type-pick { margin-block: -.25rem 1.5rem; }
-  .type-sides { justify-content: center; margin-block: .5rem 1rem; }
-  .type-list li { display: flex; align-items: baseline; gap: 1.25rem; padding-block: .75rem; & .sub { display: block; } & form { margin: 0; } & .version { font: 400 .8125rem var(--mono); color: var(--muted); } }
 
   /* Stats, as drawn: title and stretch, four numbers under an ink rule,
      then six small charts in two columns, each under a hairline. */
