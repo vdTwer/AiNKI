@@ -109,14 +109,16 @@ function wrapLink(view: EditorView): boolean {
 async function start(form: HTMLFormElement): Promise<void> {
   const body = form.elements.namedItem("body");
   const title = form.elements.namedItem("title");
-  const place = form.elements.namedItem("namespace");
   const status = form.querySelector<HTMLElement>(".doc-status");
-  if (!(body instanceof HTMLTextAreaElement) || !(title instanceof HTMLInputElement) || !(place instanceof HTMLInputElement)) return;
+  if (!(body instanceof HTMLTextAreaElement) || !(title instanceof HTMLInputElement)) return;
   const self = Number(form.dataset["doc"]);
   const deck = (): number => Number(form.dataset["deck"]);
-  // The namespace as saved. Saves while writing send this one, so a path
-  // half typed into the field never makes a namespace of its own.
-  let savedPlace = place.value;
+  // The title holds the namespace's path ("Science::Biology::Cells").
+  // Saves while writing send the title as last saved, so a path half typed
+  // into it never makes a namespace of its own.
+  let savedTitle = title.value;
+  const namespaceOf = (t: string): string => t.includes("::") ? t.slice(0, t.lastIndexOf("::")).trim() : "";
+  const titleOf = (t: string): string => (t.includes("::") ? t.slice(t.lastIndexOf("::") + 2) : t).trim();
 
   // The module comes with the same ?v= as this script, cached for good.
   await init({ module_or_path: new URL(`/core.wasm${new URL(import.meta.url).search}`, location.href) });
@@ -143,7 +145,7 @@ async function start(form: HTMLFormElement): Promise<void> {
     say("Saving…");
     try {
       const sent = new FormData(form);
-      sent.set("namespace", savedPlace);
+      sent.set("title", savedTitle);
       const res = await fetch(form.action, {
         method: "POST",
         body: new URLSearchParams(sent as unknown as Record<string, string>),
@@ -152,7 +154,7 @@ async function start(form: HTMLFormElement): Promise<void> {
       });
       if (res.ok) {
         say("Saved");
-        document.title = `${title.value.trim()} · AiNKI`;
+        document.title = `${titleOf(savedTitle)} · AiNKI`;
         form.dataset["dirty"] = "";
       } else {
         say(await res.text() || "Couldn't save.", true);
@@ -228,21 +230,29 @@ async function start(form: HTMLFormElement): Promise<void> {
   const view = new EditorView({ state: make(), parent: host });
   form.classList.add("live");
 
-  title.addEventListener("input", soon);
-  const tagField = form.elements.namedItem("tags");
-  if (tagField instanceof HTMLInputElement) tagSet(tagField, () => void save());
-  place.addEventListener("change", () => {
-    if (place.value.trim() === savedPlace || !place.value.trim()) return;
-    // Links resolve from the namespace, so the page comes back from the
-    // server once the doc has moved.
-    savedPlace = place.value;
+  // A new title is saved once it is done (Enter or leaving the field). A
+  // new namespace path moves the doc, and since links resolve from the
+  // namespace, the page comes back from the server.
+  title.addEventListener("change", () => {
+    const next = title.value.trim();
+    if (!next || next === savedTitle) return;
+    const moved = namespaceOf(next) !== namespaceOf(savedTitle);
+    savedTitle = next;
     void (async () => {
       await save();
       // A save already under way sends this one after it.
       while (saving || again) await new Promise((r) => setTimeout(r, 50));
-      if (!status?.classList.contains("problem")) location.reload();
+      if (moved && !status?.classList.contains("problem")) location.replace(location.pathname);
     })();
   });
+  title.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      title.blur();
+    }
+  });
+  const tagField = form.elements.namedItem("tags");
+  if (tagField instanceof HTMLInputElement) tagSet(tagField, () => void save());
   form.addEventListener("submit", (e) => {
     e.preventDefault();
     void save();
@@ -257,6 +267,11 @@ async function start(form: HTMLFormElement): Promise<void> {
   if (Number.isInteger(at) && at >= 0 && at <= view.state.doc.length) {
     view.dispatch({ selection: EditorSelection.cursor(at), effects: EditorView.scrollIntoView(at, { y: "center" }) });
     view.focus();
+  } else if (form.dataset["new"]) {
+    // Just made: the title is ready to type over, once.
+    title.focus();
+    title.select();
+    window.history.replaceState(null, "", location.pathname);
   } else if (!body.value) view.focus();
 }
 

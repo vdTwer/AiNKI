@@ -1277,6 +1277,5 @@
     & > :is(label, section, details) { margin-top: 1.25rem; }
   }
   .doc-deck { display: flex; align-items: baseline; gap: .25rem; width: fit-content; font-size: .875rem; }
-  .doc-deck input.namespace { width: 28ch; min-height: 0; margin: 0; padding: 0; border: 0; border-bottom: 1px dotted var(--faint); border-radius: 0; background: none; color: var(--muted); font-size: inherit; &:hover, &:focus { color: var(--ink); outline: 0; } &:focus { border-bottom-color: var(--accent); } }
   .doc-linked h2.label { margin: 0 0 .5rem; }
 }

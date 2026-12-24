@@ -116,8 +116,7 @@ async fn questions_docs_and_imports_go_where_their_path_says() {
 
     // A doc and a CSV import make theirs too.
     let res =
-        submit(&app, &cookie, "/docs/new", "namespace=Biology&title=Cells")
-            .await;
+        submit(&app, &cookie, "/docs/new", "path=Biology%3A%3ACells").await;
     assert_eq!(res.status(), StatusCode::SEE_OTHER);
     let biology = app.deck_by_name(&a, "Biology").await.unwrap().unwrap();
     assert_eq!(app.doc_index(&a).await.unwrap()[0].deck_id, biology.id);

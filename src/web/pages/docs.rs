@@ -6,7 +6,9 @@
 
 use ainki_core::doc::{self as core_doc, Context, Entry};
 
-use crate::service::{Doc, DocEdit, DocSummary, Memory, Offer, Readiness};
+use crate::service::{
+    Doc, DocEdit, DocSummary, Memory, Offer, Readiness, namespace_path,
+};
 #[allow(
     clippy::wildcard_imports,
     reason = "a page sees the shared web plumbing and its sibling pages, as when they were one file"
@@ -53,71 +55,106 @@ pub(crate) struct NewDocQuery {
 
 #[derive(Deserialize)]
 pub(crate) struct NewDocForm {
-    namespace: String,
-    title: String,
+    path: String,
 }
 
-fn new_doc_form(
-    decks: &[Deck],
-    namespace: &str,
-    title: &str,
-    error: Option<&str>,
-) -> Markup {
-    html! {
-        (add_head("doc", "New doc", html! {}))
-        (form_error(error))
-        form method="post" action="/docs/new" {
-            section.set {
-                div.set-about { h2 { "Doc" } p { "Notes that explain a topic, with questions written right into the text." } }
-                div.set-rows {
-                    label.set-field { "Title"
-                        input type="text" name="title" required autofocus placeholder="e.g. Irregular verbs" value=(title) maxlength=(core_doc::TITLE_MAX);
-                    }
-                    label.set-field { "Namespace"
-                        (namespace_field(decks, namespace, None))
-                    }
-                }
-            }
-            div.form-foot.set-foot { button.btn.primary type="submit" { "Make the doc" } }
-        }
+/// A doc's title as the title field holds it: its namespace's path, then
+/// its own title (`Science::Biology::Cells`), or the title alone at the
+/// top level.
+fn title_path(namespace: &str, title: &str) -> String {
+    if namespace.is_empty() {
+        title.to_string()
+    } else {
+        format!("{namespace}::{title}")
     }
 }
 
+/// The title field split again: the namespace's path and the title.
+fn split_title_path(path: &str) -> (&str, &str) {
+    path.rsplit_once("::")
+        .map_or_else(|| ("", path.trim()), |(ns, title)| (ns, title.trim()))
+}
+
+/// Makes a doc from a title path. No title is "Untitled"; a title the
+/// namespace has already gets a number ("Untitled 2").
+async fn make_doc(
+    app: &App,
+    access: &Access,
+    path: &str,
+) -> Result<Doc, AppError> {
+    let (namespace, title) = split_title_path(path);
+    let base = if title.is_empty() { "Untitled" } else { title };
+    let (ns, _) = app.namespace(access, namespace).await?;
+    for n in 1..=100 {
+        let title =
+            if n == 1 { base.to_string() } else { format!("{base} {n}") };
+        match app.create_doc(access, ns.id, &title, "").await {
+            Err(AppError::Conflict(_)) => {}
+            made => return made,
+        }
+    }
+    Err(AppError::Conflict(format!(
+        "too many docs called \u{201c}{base}\u{201d}"
+    )))
+}
+
+/// New doc: no form. The doc is made at once and opens with its title
+/// ready to type over. A link to a doc not made yet makes that one, or
+/// opens it if it exists by now. Asked from another site, it asks first,
+/// so a stranger's page can't make docs for you.
 pub(crate) async fn doc_new_page(
     State(app): State<AppState>,
     user: WebUser,
+    headers: HeaderMap,
     Query(q): Query<NewDocQuery>,
 ) -> WebResult {
     let access = user.access();
-    let decks = open_decks(app.namespaces(&access).await?, q.deck);
-    let title = q.title.unwrap_or_default();
-    // A link to a doc that exists by now goes there.
+    let target = q.title.unwrap_or_default();
+    let target = target.trim();
     if let Some(deck) = q.deck
-        && !title.trim().is_empty()
+        && !target.is_empty()
     {
         let index = app.doc_index(&access).await?;
-        if let Some(e) = core_doc::resolve(&index, deck, &title) {
+        if let Some(e) = core_doc::resolve(&index, deck, target) {
             return Ok(redirect(format!("/docs/{}", e.id)));
         }
     }
-    // From a link like [[Spanish/Verbs]]: the title without its deck.
-    let shown = title.rsplit('/').next().unwrap_or_default().trim().to_string();
-    // The namespace from the link, else the one last added to.
-    let last = match q.deck {
-        Some(d) => Some(d),
-        None => app
-            .last_used_deck(&access)
-            .await?
-            .or_else(|| decks.first().map(|d| d.id)),
+    // [[Spanish/Verbs]] names its namespace; [[Verbs]] is in the one the
+    // link was written in, and New doc alone in the one it was asked from.
+    let path = if let Some((ns, title)) = target.rsplit_once('/') {
+        title_path(&namespace_path(ns), title.trim())
+    } else {
+        // path_of looks the namespace up; none asked for is the top level.
+        let ns = path_of(&app, &access, &[], q.deck).await?;
+        title_path(&ns, target)
     };
-    let namespace = path_of(&app, &access, &decks, last).await?;
-    Ok(layout_in(
-        Nav::Add,
-        "New doc",
-        Some(&user.0),
-        new_doc_form(&decks, &namespace, &shown, None),
-    )
-    .into_response())
+    let ours = headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v == "same-origin" || v == "none");
+    if !ours {
+        return Ok(layout_in(
+            Nav::Add,
+            "New doc",
+            Some(&user.0),
+            html! {
+                h1 { "Make this doc?" }
+                form method="post" action="/docs/new" {
+                    p.lede {
+                        @let (ns, title) = split_title_path(&path);
+                        @if path.is_empty() { "A new doc." }
+                        @else if ns.is_empty() { (title) }
+                        @else { (deck_plain(ns)) " › " (title) }
+                    }
+                    input type="hidden" name="path" value=(path);
+                    div.form-foot { button.btn.primary type="submit" autofocus { "Make the doc" } }
+                }
+            },
+        )
+        .into_response());
+    }
+    let doc = make_doc(&app, &access, &path).await?;
+    Ok(redirect(format!("/docs/{}?new=1", doc.id)))
 }
 
 pub(crate) async fn doc_create(
@@ -125,28 +162,8 @@ pub(crate) async fn doc_create(
     user: WebUser,
     Form(f): Form<NewDocForm>,
 ) -> WebResult {
-    let access = user.access();
-    let made = async {
-        // A path not taken yet makes the namespace.
-        let (ns, _) = app.namespace(&access, &f.namespace).await?;
-        app.create_doc(&access, ns.id, &f.title, "").await
-    }
-    .await;
-    match made {
-        Ok(doc) => Ok(redirect(format!("/docs/{}", doc.id))),
-        Err(e) => match fixable(&e) {
-            Some(msg) => {
-                let decks = open_decks(app.namespaces(&access).await?, None);
-                Ok(form_again(layout_in(
-                    Nav::Add,
-                    "New doc",
-                    Some(&user.0),
-                    new_doc_form(&decks, &f.namespace, &f.title, Some(&msg)),
-                )))
-            }
-            None => Err(e.into()),
-        },
-    }
+    let doc = make_doc(&app, &user.access(), &f.path).await?;
+    Ok(redirect(format!("/docs/{}?new=1", doc.id)))
 }
 
 /// Opening a doc at one of its questions, as "Fix it in the doc" does
@@ -156,6 +173,8 @@ pub(crate) struct DocAt {
     card: Option<i64>,
     study: Option<u8>,
     deck: Option<i64>,
+    /// Just made: the title is selected, ready to type over.
+    new: Option<u8>,
 }
 
 /// How the doc page opens: a message over it, a problem with what was
@@ -172,6 +191,9 @@ struct Opened {
     /// (UTF-16 code units).
     at: Option<usize>,
     back: Option<String>,
+    new: bool,
+    /// The title field as sent, when a save comes back with a problem.
+    title: Option<String>,
 }
 
 pub(crate) async fn doc_page(
@@ -198,6 +220,7 @@ pub(crate) async fn doc_page(
         memory,
         open,
         back: (q.study == Some(1)).then(|| study_url(q.deck)),
+        new: q.new == Some(1),
         ..Opened::default()
     };
     if let Some(card) = q.card
@@ -240,11 +263,10 @@ fn doc_sheet(
         @if let Some(back) = &opened.back {
             p.back-study { a href=(back) { "← Back to studying" } " " span.key { "Esc" } }
         }
-        // The namespace is the crumb: the deck's path, to the deck.
-        p.crumb { a href=(format!("/decks/{}", doc.deck_id)) { (deck_path(deck_name)) } " /" }
         (form_error(opened.error.as_deref()))
-        form.doc #doc-form method="post" action=(format!("/docs/{}", doc.id)) data-doc=(doc.id) data-deck=(doc.deck_id) data-at=[opened.at] data-back=[opened.back.as_deref()] {
-            input.doc-title type="text" name="title" value=(doc.title) required maxlength=(core_doc::TITLE_MAX) aria-label="Title";
+        form.doc #doc-form method="post" action=(format!("/docs/{}", doc.id)) data-doc=(doc.id) data-deck=(doc.deck_id) data-at=[opened.at] data-back=[opened.back.as_deref()] data-new=[opened.new.then_some("1")] {
+            // The title holds the namespace's path: "Science::Biology::Cells".
+            input.doc-title type="text" name="title" value=(opened.title.clone().unwrap_or_else(|| title_path(deck_name, &doc.title))) required autofocus[opened.new] spellcheck="false" aria-label="Title" title="Title, after its namespace: Science::Biology::Cells";
             // The doc's tags, under its title; the editor makes them chips.
             div.doc-tagset {
                 input.doc-tags type="text" name="tags" value=(doc.tags.join(" ")) placeholder="Tags, split by spaces" list="doc-tag-list" aria-label="Tags" autocomplete="off" autocapitalize="none" spellcheck="false";
@@ -267,9 +289,7 @@ fn doc_sheet(
             @if !opened.memory.is_empty() || !opened.open.is_empty() {
                 (remembered(&opened.memory, &opened.open))
             }
-            label.doc-deck { span.muted { "In " }
-                (namespace_field(decks, deck_name, Some("doc-form")))
-            }
+            p.doc-deck { span.muted { "In " } a href=(format!("/decks/{}", doc.deck_id)) { (deck_plain(deck_name)) } }
             @if !linked.is_empty() {
                 section.doc-linked {
                     h2.label { "Linked from" }
@@ -402,19 +422,11 @@ const fn recall_of(m: Memory) -> f64 {
 
 #[derive(Deserialize)]
 pub(crate) struct DocForm {
+    /// The title after its namespace's path; a new path is made.
     title: String,
-    /// The namespace's path; a new one is made.
-    namespace: String,
     body: String,
     /// Left out, the tags stay as they are.
     tags: Option<String>,
-}
-
-/// A deck's path for a crumb: "Languages / Spanish".
-fn deck_path(name: &str) -> String {
-    let parts: Vec<&str> =
-        name.split("::").map(str::trim).filter(|p| !p.is_empty()).collect();
-    if parts.is_empty() { name.to_string() } else { parts.join(" / ") }
 }
 
 /// Saves a doc. The editor saves as you write (header
@@ -434,9 +446,10 @@ pub(crate) async fn doc_save(
         let tags = tags.map_err(AppError::bad)?;
         // Someone else's doc is not found before any namespace is made.
         app.doc(&access, id).await?;
-        let (ns, _) = app.namespace(&access, &f.namespace).await?;
+        let (namespace, title) = split_title_path(&f.title);
+        let (ns, _) = app.namespace(&access, namespace).await?;
         let edit = DocEdit {
-            title: Patch::Set(f.title.clone()),
+            title: Patch::Set(title.to_string()),
             deck_id: Patch::Set(ns.id),
             // Text areas send Windows line breaks.
             body: Patch::Set(f.body.replace("\r\n", "\n")),
@@ -452,7 +465,6 @@ pub(crate) async fn doc_save(
             Some(msg) if autosave => Ok((status_of(&e), msg).into_response()),
             Some(msg) => {
                 let mut doc = app.doc(&access, id).await?;
-                doc.title = f.title;
                 doc.body = f.body;
                 if let Some(tags) = &f.tags {
                     doc.tags =
@@ -474,7 +486,11 @@ pub(crate) async fn doc_save(
                         &decks,
                         &linked,
                         &tags,
-                        &Opened { error: Some(msg), ..Opened::default() },
+                        &Opened {
+                            error: Some(msg),
+                            title: Some(f.title),
+                            ..Opened::default()
+                        },
                     ),
                 )))
             }
