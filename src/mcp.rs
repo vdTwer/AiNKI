@@ -45,6 +45,7 @@ use crate::{
     error::AppError,
     import, num, presets,
     scheduler::Rating,
+    service::namespace_path as path,
     service::{
         CardFilter, CardInput, Deck, DeckStatus, DocEdit, DocFilter, Patch,
         PresetInput,
@@ -136,16 +137,6 @@ fn err(e: AppError) -> String {
         }
         e => crate::web::spoken(&e.to_string()),
     }
-}
-
-/// A namespace path as the app writes it: parts trimmed, empty parts
-/// dropped, joined by `::`.
-fn path(p: &str) -> String {
-    p.split("::")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("::")
 }
 
 /// Namespace paths by id, as [`spoken`] needs them.
@@ -251,12 +242,11 @@ impl AinkiMcp {
         text(spoken(v, &self.names(a).await?))
     }
 
-    /// The namespace at a path, if the token sees one there.
+    /// The namespace at a path, if the token sees one there. Paths are
+    /// compared tidied and in any case, so older names with spaces around
+    /// `::` are found too.
     async fn find(&self, a: &Access, at: &str) -> Result<Option<Deck>, String> {
         let want = path(at).to_lowercase();
-        if want.is_empty() {
-            return Err("a namespace path is empty".into());
-        }
         Ok(self
             .app
             .decks(a)
@@ -286,8 +276,9 @@ impl AinkiMcp {
             return Ok(d);
         }
         self.app
-            .create_deck(a, &path(at), "", None)
+            .namespace(a, at)
             .await
+            .map(|(d, _)| d)
             .map_err(|e| format!("can't write into '{}': {}", path(at), err(e)))
     }
 
@@ -2012,15 +2003,6 @@ impl ServerHandler for AinkiMcp {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn paths_are_tidied() {
-        assert_eq!(
-            path(" Science :: Biology::  ::Cells "),
-            "Science::Biology::Cells"
-        );
-        assert_eq!(path("::"), "");
-    }
 
     #[test]
     fn answers_say_question_and_namespace() {
