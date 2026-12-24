@@ -1,0 +1,10 @@
+{
+  // build.ts runs on Bun, not in the browser.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["es2023"],
+    "types": ["bun"],
+    "rootDir": "."
+  },
+  "include": ["build.ts"]
+}

@@ -91,7 +91,7 @@ flowchart LR
 
 The website and the MCP server are thin layers over the same service, so agents and people get the same capabilities and the same rules. All state lives in one SQLite file and a folder of images, which makes a backup a single copy of a Docker volume.
 
-AiNKI is written in Rust, with plain CSS and a little JavaScript for the desktop look. The main libraries:
+AiNKI is written in Rust, with plain CSS and a little TypeScript for the desktop look. The main libraries:
 
 - [Axum](https://github.com/tokio-rs/axum) for HTTP and [maud](https://maud.lambda.xyz/) for server-rendered HTML
 - [rmcp](https://github.com/modelcontextprotocol/rust-sdk) for the MCP server (Streamable HTTP, stateless)

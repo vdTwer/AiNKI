@@ -37,8 +37,9 @@ AiNKI is one Rust binary. `src/service/` holds everything a user can do; the web
 
 - `src/style.css`: the one look, for every screen. Plain modern CSS: `@layer`, nesting, `light-dark()`, `:has()` and container queries; e-ink is one `@media (monochrome)` override.
 - `src/web/charts.rs`: the stats charts, drawn on the server as SVG with a `<title>` on every mark.
-- `src/static/app.js`: studying without page reloads and small touches. Every page works without it.
-- `src/static/parts.js`: custom elements around server markup: `<ainki-find>` (the quick find dialog over the `/find` page) and `<ainki-break>` (a break that counts down). Plain JavaScript with JSDoc types, checked by `tsc --checkJs` in CI (`e2e/tsconfig.parts.json`); there is no build step.
+- `web/src/app.ts`: studying without page reloads and small touches. Every page works without it.
+- `web/src/parts.ts`: custom elements around server markup: `<ainki-find>` (the quick find dialog over the `/find` page) and `<ainki-break>` (a break that counts down).
+- The page scripts are TypeScript in strict mode, never plain JavaScript. `bun run build` in `web/` (Bun 1.4.5, pinned by `web/bun.lock`) strips the types and writes `src/static/app.js` and `src/static/parts.js`, which the server embeds. The built files are committed, so cargo and Docker need no Bun; CI type checks `web/` and fails if they differ from a fresh build. After changing a script, run `bun run check && bun run build` in `web/` and commit both.
 
 ## Tests
 
