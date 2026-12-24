@@ -1,0 +1,31 @@
+// Docs: writing one in the editor, with a link completed from the titles,
+// saved on its own, and rendered again after a reload.
+import { test, expect, sql } from '../support/fixtures.ts';
+
+test('a doc is written, linked and saved as you type', async ({ page, seed, account }) => {
+  const deck = await seed.deck('Biology');
+  await page.goto(`/docs/new?deck=${deck}&title=ATP`);
+  await page.getByRole('button', { name: 'Make the doc' }).click();
+  await expect(page.locator('.cm-editor')).toBeVisible();
+
+  await page.goto(`/docs/new?deck=${deck}`);
+  await page.locator('input[name=title]').fill('Cells');
+  await page.getByRole('button', { name: 'Make the doc' }).click();
+  const editor = page.locator('.cm-content');
+  await editor.click();
+  await page.keyboard.type('# Cells\n\nEnergy comes from [[at');
+  await expect(page.locator('.cm-tooltip-autocomplete')).toContainText('ATP');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type(' #energy');
+  await expect(page.locator('.doc-status')).toHaveText('Saved');
+  expect(sql('SELECT body FROM docs WHERE user_id = ? AND title = ?', account.id, 'Cells')).toEqual([
+    { body: '# Cells\n\nEnergy comes from [[ATP]] #energy' },
+  ]);
+
+  // Away from the editor every block is rendered; the link leads to ATP.
+  await page.reload();
+  await expect(page.locator('.doc-block h1')).toHaveText('Cells');
+  await page.locator('.doc-block a.doc-link', { hasText: 'ATP' }).click();
+  await expect(page.locator('input[name=title]')).toHaveValue('ATP');
+  await expect(page.locator('.doc-linked')).toContainText('Cells');
+});
