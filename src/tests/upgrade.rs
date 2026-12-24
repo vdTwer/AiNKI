@@ -846,6 +846,10 @@ async fn cards_of_a_brought_type_stay_as_plain_cards() {
             .await
             .unwrap();
     assert_eq!(reviews, 1, "its history stays");
+    assert!(
+        !columns(&db, "review_log").await.iter().any(|c| c == "response"),
+        "review_log.response"
+    );
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT name FROM sqlite_master WHERE name LIKE 'card_type%'",
     )
