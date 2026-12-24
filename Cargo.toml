@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "core"]
+members = [".", "core", "core-wasm"]
 
 [package]
 name = "ainki"
@@ -82,3 +82,12 @@ missing_errors_doc = "warn"
 # Functions stay under 60 lines (the threshold is in clippy.toml).
 too_many_lines = "warn"
 
+# The doc editor's WebAssembly (core-wasm): small beats fast there, and
+# one codegen unit makes the build reproducible for CI's check.
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
