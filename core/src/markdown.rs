@@ -2,7 +2,7 @@
 //! rendering and the output is sanitized again. Docs (see [`crate::doc`])
 //! use the same dialect plus links between docs and tags.
 
-use pulldown_cmark::{Event, Options, Parser, html};
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd, html};
 
 /// The Markdown dialect of cards: `CommonMark` plus tables, strikethrough and
 /// task lists. Finding a cloze's parts parses with the same options.
@@ -15,10 +15,27 @@ pub fn options() -> Options {
     opts
 }
 
+/// Card text as read: a `[[link]]` to a doc (a card can come from a
+/// question in a doc) is shown as its text.
+fn read(src: &str) -> impl Iterator<Item = Event<'_>> {
+    let mut opts = options();
+    opts.insert(Options::ENABLE_WIKILINKS);
+    let mut links: Vec<bool> = Vec::new();
+    Parser::new_ext(src, opts).filter(move |e| match e {
+        Event::Start(Tag::Link { link_type, .. }) => {
+            let wiki = matches!(link_type, LinkType::WikiLink { .. });
+            links.push(wiki);
+            !wiki
+        }
+        Event::End(TagEnd::Link) => !links.pop().unwrap_or(false),
+        _ => true,
+    })
+}
+
 #[must_use]
 pub fn render(src: &str) -> String {
     let src = rules(&tidy(src));
-    let parser = Parser::new_ext(&src, options()).map(|e| match e {
+    let parser = read(&src).map(|e| match e {
         Event::Html(s) | Event::InlineHtml(s) => Event::Text(s),
         // Single newlines become line breaks: what people expect on a card.
         Event::SoftBreak => Event::HardBreak,
@@ -38,7 +55,7 @@ pub fn render(src: &str) -> String {
 #[must_use]
 pub fn plain(src: &str) -> String {
     let mut out = String::new();
-    for e in Parser::new_ext(src, options()) {
+    for e in read(src) {
         match e {
             Event::Text(t) | Event::Code(t) => out.push_str(&t),
             Event::SoftBreak | Event::HardBreak | Event::End(_) => {
@@ -167,7 +184,18 @@ fn is_item(t: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{render, tidy};
+    use super::{plain, render, tidy};
+
+    #[test]
+    fn doc_links_on_cards_are_their_text() {
+        assert_eq!(
+            render(
+                "Made in [[Cells|cells]] and [[ATP]], see [x](https://e.org)."
+            ),
+            "<p>Made in cells and ATP, see <a href=\"https://e.org\" rel=\"noopener noreferrer nofollow\">x</a>.</p>\n"
+        );
+        assert_eq!(plain("In [[Cells]]."), "In Cells.");
+    }
 
     #[test]
     fn dashes_under_text_are_a_rule_not_a_heading() {
