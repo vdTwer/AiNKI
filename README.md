@@ -15,7 +15,7 @@ Ready to try it? Jump to the [installation instructions](#installation).
 - Decks can be paused, which rests all their cards until you resume, or archived, which also takes them off Home, Stats and the coach. Cards you suspended by hand stay suspended when a deck comes back.
 - Two or more decks merge into a new one. You choose whether the cards keep their review progress and whether the old decks go.
 - Decks can be shared by handle (`name#1234`). The other person gets their own copy with fresh progress.
-- Docs are Markdown notes in a deck. They link to each other with `[[Title]]` (`[[Title#Heading]]`, `[[Deck/Title]]` for another deck), carry a set of tags under their title, and show what links to them. Renaming a doc or its deck rewrites the links to it. The editor renders every block except the one you are writing, completes titles after `[[`, and saves as you type.
+- Docs are Markdown notes in a deck. They link to each other with `[[Title]]` (`[[Title#Heading]]`, `[[Deck/Title]]` for another deck), carry a set of tags under their title, and show what links to them. Renaming a doc or its deck rewrites the links to it. A question in a doc (`> [!question] Why are leaves green?`, Ctrl+Q makes one) is a card when it has an answer under it and an open question until then; editing either the card or the doc changes the other. The editor renders every block except the one you are writing, completes titles after `[[`, and saves as you type.
 - Anki `.apkg` and `.colpkg` files import with their review history, so FSRS starts from your real memory. CSV import and export work too.
 
 ### Scheduling and studying
