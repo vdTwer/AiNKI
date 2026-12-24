@@ -817,12 +817,9 @@ async fn open_questions_are_asked_answered_dropped_and_offered() {
     assert_eq!(all.as_array().unwrap().len(), 2);
     assert_eq!(all[0]["namespace"], "Physics");
     assert_eq!(all[0]["readiness"]["kind"], "alone");
-    assert!(
-        ok(&app, t, "list_open_questions", json!({ "ready_only": true }))
-            .await
-            .as_array()
-            .unwrap()
-            .is_empty(),
+    assert_eq!(
+        ok(&app, t, "list_open_questions", json!({ "ready_only": true })).await,
+        json!([]),
         "a lone open question has nothing to hold on to yet"
     );
 
@@ -844,13 +841,7 @@ async fn open_questions_are_asked_answered_dropped_and_offered() {
         .await["dropped"],
         true
     );
-    assert!(
-        ok(&app, t, "list_open_questions", json!({}))
-            .await
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(ok(&app, t, "list_open_questions", json!({})).await, json!([]));
 
     // When nothing is due, ready open questions are offered: one that
     // waited 30 days comes whether ready or not.
