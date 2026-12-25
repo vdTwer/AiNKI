@@ -80,13 +80,13 @@ fn tag_menu(tag: &str, rest: Option<&str>, due: i64) -> Markup {
 fn tag_facts(
     tag: &str,
     summary: &crate::service::Summary,
-    stats: &crate::service::Stats,
+    recall: Option<f64>,
     new_per_day: i64,
 ) -> Markup {
     html! {
         dl.tag-facts {
             div { dt { "Questions" } dd { (format::number(summary.total)) } }
-            div.recall { dt { "Recall" } dd { a href=(format!("/stats?tag={}", urlenc(tag))) title="Stats for this tag" { (format::percent(stats.average_retrievability)) } } }
+            div.recall { dt { "Recall" } dd { a href=(format!("/stats?tag={}", urlenc(tag))) title="Stats for this tag" { (format::percent(recall)) } } }
             div { dt { "Due today" } dd { (format::number(summary.learning_due + summary.review_due)) } }
             div { dt { "New today" } dd { a href="/settings#studying" title=(format!("{} a day in all, set in Settings", count(new_per_day, "new question"))) { (format::number(summary.new_today)) } } }
         }
@@ -160,30 +160,23 @@ pub(crate) async fn tag_page(
         summary,
         (cards, total),
         flagged,
-        stats,
+        recall,
         mut docs,
-        all,
+        under,
         paused,
         shares,
     ) = tokio::try_join!(
         app.summary(&access, Some(&tag)),
         app.list_cards(&access, &filter),
         app.attention(&access, Some(&tag)),
-        app.stats(&access, Some(&tag)),
+        app.recall(&access, &tag),
         app.docs(&access, &docs_filter),
-        app.tags(&access),
+        app.tags_under(&access, &tag),
         app.paused_tags(&access),
         app.outgoing_shares(&access, &tag),
     )?;
-    let under: Vec<&crate::service::TagCount> = all
-        .iter()
-        .filter(|t| t.tag != tag && ainki_core::tag::covers(&tag, &t.tag))
-        .collect();
-    if summary.total == 0
-        && docs.is_empty()
-        && under.is_empty()
-        && !all.iter().any(|t| t.tag == tag)
-    {
+    // `under` holds the tag itself while anything carries it.
+    if summary.total == 0 && docs.is_empty() && under.is_empty() {
         return Err(AppError::NotFound.into());
     }
     docs.sort_by_key(|d| d.title.to_lowercase());
@@ -219,14 +212,14 @@ pub(crate) async fn tag_page(
                         @else { "Its questions rest: " (tag_link(p)) " is paused." }
                     }
                 }
-                (tag_facts(&tag, &summary, &stats, user.0.new_per_day))
+                (tag_facts(&tag, &summary, recall, user.0.new_per_day))
                 @if attention > 0 {
                     p.tag-look.small { a.go href=(format!("/attention?tag={}", urlenc(&tag))) { (count(attention, "question")) " " (format::agree(attention, "needs", "need")) " a look" } }
                 }
             }
-            @if !under.is_empty() {
+            @if under.iter().any(|t| t.tag != tag) {
                 nav.doc-tags aria-label="Tags under it" {
-                    @for t in &under { a.tag href=(tag_href(&t.tag)) { (t.tag) } }
+                    @for t in under.iter().filter(|t| t.tag != tag) { a.tag href=(tag_href(&t.tag)) { (t.tag) } }
                 }
             }
             (tag_cards(&user.0, &tag, &q, &cards, decay, total, page, &base))

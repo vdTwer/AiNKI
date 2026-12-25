@@ -178,6 +178,44 @@ impl App {
         Ok(())
     }
 
+    /// The average chance to recall the learned questions in reach that
+    /// carry `tag` (or a tag under it) right now, or None before any is
+    /// learned. What a tag's page shows of the stats, without the rest.
+    ///
+    /// # Errors
+    ///
+    /// `Internal` if the database fails or the user's FSRS parameters are
+    /// broken.
+    pub async fn recall(
+        &self,
+        access: &Access,
+        tag: &str,
+    ) -> Result<Option<f64>> {
+        let Json(learned): Json<Vec<(f64, i64)>> = sqlx::query_scalar(concat!(
+            "SELECT json_group_array(json_array(stability, last_review)) FROM cards c
+             WHERE user_id = ?1 AND state != 0 AND suspended = 0
+               AND stability IS NOT NULL AND last_review IS NOT NULL AND ",
+            card_in!("c.id", "2"),
+            " AND ",
+            card_in!("c.id", "3")
+        ))
+        .bind(access.user_id())
+        .bind(access.scope_json())
+        .bind(tag_json(tag))
+        .fetch_one(&self.db)
+        .await?;
+        let decay = scheduler::decay_for(&access.user.params())?;
+        let now = access.user.clock().now;
+        let n = learned.len();
+        Ok((n > 0).then(|| {
+            learned
+                .iter()
+                .map(|&(s, last)| recall_now(s, last, now, decay))
+                .sum::<f64>()
+                / num::usize_f64(n)
+        }))
+    }
+
     async fn forecast_and_recall(
         &self,
         access: &Access,
@@ -216,15 +254,7 @@ impl App {
                 }
             }
             if let (Some(s), Some(last)) = (stability, last_review) {
-                let elapsed =
-                    num::i64_f32((clock.now - last).max(0)) / 86_400.0;
-                let memory = fsrs::MemoryState {
-                    stability: num::f64_f32(s),
-                    difficulty: 5.0,
-                };
-                let r = f64::from(fsrs::current_retrievability(
-                    memory, elapsed, decay,
-                ));
+                let r = recall_now(s, last, clock.now, decay);
                 r_sum += r;
                 r_n += 1;
                 per_card.insert(card, r);
@@ -761,4 +791,15 @@ mod streak_tests {
             "capped at a year"
         );
     }
+}
+
+/// The chance to recall a learned question now, from its stability and
+/// last review (difficulty doesn't enter the forgetting curve).
+fn recall_now(stability: f64, last_review: i64, now: i64, decay: f32) -> f64 {
+    let elapsed = num::i64_f32((now - last_review).max(0)) / 86_400.0;
+    let memory = fsrs::MemoryState {
+        stability: num::f64_f32(stability),
+        difficulty: 5.0,
+    };
+    f64::from(fsrs::current_retrievability(memory, elapsed, decay))
 }

@@ -146,6 +146,29 @@ impl App {
     ///
     /// `Internal` if the database fails.
     pub async fn tags(&self, access: &Access) -> Result<Vec<TagCount>> {
+        self.tag_counts(access, None).await
+    }
+
+    /// [`App::tags`] for `tag` and the tags nested under it only.
+    ///
+    /// # Errors
+    ///
+    /// `Internal` if the database fails.
+    pub async fn tags_under(
+        &self,
+        access: &Access,
+        tag: &str,
+    ) -> Result<Vec<TagCount>> {
+        self.tag_counts(access, Some(tag)).await
+    }
+
+    async fn tag_counts(
+        &self,
+        access: &Access,
+        under: Option<&str>,
+    ) -> Result<Vec<TagCount>> {
+        // `?3` and the tags under it: they sort from `?3/` up to `?3` + "0"
+        // ("0" follows "/"), so the tag index finds them.
         Ok(sqlx::query_as(concat!(
             "SELECT tag, SUM(kind = 0) AS questions, SUM(kind = 1) AS open_questions,
                     SUM(kind = 2) AS docs,
@@ -153,19 +176,26 @@ impl App {
              FROM (
                SELECT t.tag, 0 AS kind FROM card_tags t JOIN cards c ON c.id = t.card_id
                WHERE c.user_id = ?1 AND ",
+            under!("t.tag", "3"),
+            " AND ",
             card_in!("c.id", "2"),
             " UNION ALL
                SELECT t.tag, 1 FROM open_question_tags t JOIN open_questions o ON o.id = t.open_question_id
                WHERE o.user_id = ?1 AND ",
+            under!("t.tag", "3"),
+            " AND ",
             open_in!("o.id", "2"),
             " UNION ALL
                SELECT t.tag, 2 FROM doc_tags t JOIN docs d ON d.id = t.doc_id
                WHERE d.user_id = ?1 AND ",
+            under!("t.tag", "3"),
+            " AND ",
             doc_in!("d.id", "2"),
             ") AS all_tags GROUP BY tag ORDER BY tag"
         ))
         .bind(access.user_id())
         .bind(access.scope_json())
+        .bind(under)
         .fetch_all(&self.db)
         .await?)
     }

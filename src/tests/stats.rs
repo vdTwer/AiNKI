@@ -419,3 +419,48 @@ async fn a_new_learner_who_studied_every_day_gets_no_spread_tip() {
     assert_eq!((w.days_studied, w.days_known), (2, 7));
     assert_eq!(w.tip, crate::insight::Tip::Spread);
 }
+
+#[tokio::test]
+async fn a_tags_recall_matches_the_stats_for_it() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let tag = "bio";
+    let learned = app
+        .create_card(&a, NewCard::new("q", "a").tagged("bio/cells"))
+        .await
+        .unwrap();
+    app.create_card(&a, NewCard::new("new", "a").tagged(tag)).await.unwrap();
+    app.create_card(&a, NewCard::new("other", "a").tagged("chem"))
+        .await
+        .unwrap();
+    assert_eq!(app.recall(&a, tag).await.unwrap(), None);
+    let three_days_ago = crate::now() - 3 * 86_400;
+    sqlx::query("UPDATE cards SET state = 2, stability = 10.0, last_review = ? WHERE id = ?")
+        .bind(three_days_ago)
+        .bind(learned.id)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    let recall = app.recall(&a, tag).await.unwrap().unwrap();
+    let stats = app.stats(&a, Some(tag)).await.unwrap();
+    assert!((recall - stats.average_retrievability.unwrap()).abs() < 1e-9);
+    assert!(recall > 0.5 && recall < 1.0, "{recall}");
+}
+
+#[tokio::test]
+async fn a_tag_and_the_tags_under_it_and_nothing_else() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    for tag in ["bio", "bio/cells", "bio-x", "biology", "bio/cells/atp"] {
+        app.create_card(&a, NewCard::new("q", "a").tagged(tag)).await.unwrap();
+    }
+    let under: Vec<String> = app
+        .tags_under(&a, "bio")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|t| t.tag)
+        .collect();
+    assert_eq!(under, ["bio", "bio/cells", "bio/cells/atp"]);
+    assert_eq!(app.tags(&a).await.unwrap().len(), 5);
+}
