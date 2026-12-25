@@ -25,12 +25,42 @@ use crate::{
 /// tags in parameter `?n`, or a tag nested under one. `?n` is a JSON array
 /// of tags, or NULL for everything. A literal, so a query using it stays a
 /// fixed string; number the query's other parameters (`?1`, `?2`, ...).
+///
+/// The rows are found once through the `(tag, key)` index, not row by row:
+/// a tag nested under `t` sorts from `t/` up to `t0` (`0` follows `/`).
 macro_rules! in_tags {
     ($table:literal, $key:literal, $id:literal, $n:literal) => {
         concat!(
-            "(?", $n, " IS NULL OR EXISTS (SELECT 1 FROM ", $table, " it_t, json_each(?", $n,
-            ") it_j WHERE it_t.", $key, " = ", $id,
-            " AND (it_t.tag = it_j.value OR substr(it_t.tag, 1, length(it_j.value) + 1) = it_j.value || '/')))"
+            "(?", $n, " IS NULL OR ", $id, " IN (",
+            "SELECT it_t.", $key, " FROM json_each(?", $n, ") it_j CROSS JOIN ", $table,
+            " it_t ON it_t.tag = it_j.value",
+            " UNION ALL SELECT it_t.", $key, " FROM json_each(?", $n, ") it_j CROSS JOIN ", $table,
+            " it_t ON it_t.tag >= it_j.value || '/' AND it_t.tag < it_j.value || '0'))"
+        )
+    };
+}
+
+/// SQL: whether column `col` is the tag in parameter `?n` or one nested
+/// under it, or `?n` is NULL. A nested tag sorts from `?n/` up to `?n0`
+/// (`0` follows `/`), so a tag index finds them.
+macro_rules! under {
+    ($col:literal, $n:literal) => {
+        concat!(
+            "(?",
+            $n,
+            " IS NULL OR ",
+            $col,
+            " = ?",
+            $n,
+            " OR (",
+            $col,
+            " >= ?",
+            $n,
+            " || '/' AND ",
+            $col,
+            " < ?",
+            $n,
+            " || '0'))"
         )
     };
 }
