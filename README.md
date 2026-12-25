@@ -23,7 +23,8 @@ Ready to try it? Jump to the [installation instructions](#installation).
 ### Scheduling and studying
 
 - FSRS-6 schedules every card, starting from parameters fitted on about 10,000 Anki collections. Once you have a few hundred reviews, AiNKI refits them to your own history about once a month and keeps the new ones only if they predict your past reviews better.
-- Five presets cover common situations, from Exam prep at 95% retention to Maintenance at 80%. Each preset's page simulates the next 30, 90 or 365 days at several retentions with your own memory and speed.
+- Each question carries its own recall aim (90% unless you change it), exam date, time limit and typed answer. Set them on the question, or for a whole namespace or doc at once. Settings shows what each aim would cost, simulated over the next 30 days with your own memory and speed.
+- One daily count of new questions for the whole account, 20 unless you change it. A waiting question says when it starts, and **Start learning now** brings it today.
 - Two answer buttons by default, Again and Good. Hard and Easy can be turned on.
 - Optional timed cards, typed answers, a "sure or not?" check, quiet hours, suggested breaks and a catch-up mode after time away. During quiet hours agents don't quiz you either.
 - With JavaScript, studying never reloads the page. Without it, every page still works.
@@ -104,7 +105,7 @@ AiNKI is written in Rust, with plain CSS and a little TypeScript for the desktop
 - [image](https://github.com/image-rs/image) for resizing and dithering, [zip](https://github.com/zip-rs/zip2) and [zstd](https://github.com/gyscos/zstd-rs) for Anki packages
 - [Playwright](https://playwright.dev/) for the browser tests
 
-[docs/code.md](docs/code.md) maps the source files, and [docs/scheduling.md](docs/scheduling.md) explains the presets and study options in detail.
+[docs/code.md](docs/code.md) maps the source files, and [docs/scheduling.md](docs/scheduling.md) explains the scheduling and study options in detail.
 
 To run the server and the tests locally:
 
@@ -229,7 +230,7 @@ A small JSON API for scripts. It only creates and reads; there is no edit or del
 | Method | Path | Body or query |
 | --- | --- | --- |
 | `GET` | `/api/v1/decks` | |
-| `POST` | `/api/v1/decks` | `{ "name", "description"?, "preset_id"? }` |
+| `POST` | `/api/v1/decks` | `{ "name", "description"? }` |
 | `GET` | `/api/v1/decks/{id}` | |
 | `GET` | `/api/v1/decks/{id}/cards` | `?query=&state=&limit=&offset=` |
 | `POST` | `/api/v1/decks/{id}/cards` | `{ "front", "back"?, "front_image_id"?, "back_image_id"? }` (a back that marks parts `{{like this}}` makes a cloze; the older `"multi": "list"`, `"sections"` or `"parts"` still works and marks those for you) |
