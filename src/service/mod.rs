@@ -107,7 +107,7 @@ macro_rules! among {
     };
 }
 
-pub(crate) use {among, card_in, doc_in, in_tags, open_in};
+pub(crate) use {among, card_in, doc_in, in_tags, open_in, under};
 
 /// The cards a count runs over, bound as one parameter for [`among`]:
 /// their ids, or NULL for every card of the account.
