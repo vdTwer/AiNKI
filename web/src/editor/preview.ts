@@ -78,7 +78,9 @@ export function livePreview(renderer: Renderer): Extension {
     };
     for (let i = 0; i + 1 < at.length; i += 2) {
       const from = at[i] ?? 0;
-      const to = at[i + 1] ?? from;
+      // A block ends before the spaces that end its last line, but they
+      // are written in it: a space typed at its end keeps it open.
+      const to = state.doc.lineAt(at[i + 1] ?? from).to;
       gaps(from);
       gapFrom = Math.min(to + 1, state.doc.length);
       if (touches(from, to)) continue;
@@ -108,24 +110,53 @@ export function livePreview(renderer: Renderer): Extension {
         if (!block) return false;
         // Links in a rendered block are followed, not edited.
         if (target?.closest("a[href]")) return true;
-        // Anywhere else in it: the cursor goes to the end of that block.
+        event.preventDefault();
+        // A question's fold folds it, written into the doc as
+        // `[!question]-`, so it stays folded.
+        if (target?.closest(".doc-q-fold")) {
+          const line = view.state.doc.lineAt(view.posAtDOM(block));
+          const change = toggleFold(line.text);
+          if (change) view.dispatch({ changes: { from: line.from + change.at, to: line.from + change.at + change.remove, insert: change.insert }, userEvent: "input.fold" });
+          return true;
+        }
+        // The question itself: the cursor goes to the end of its line.
+        // Anywhere else: to the end of the block.
         const pos = view.posAtDOM(block);
         const line = view.state.doc.lineAt(pos);
-        const end = blockEnd(view.state, line.from);
-        event.preventDefault();
+        const end = target?.closest("summary") ? line.to : blockEnd(view.state, line.from);
         view.focus();
         view.dispatch({ selection: { anchor: end }, scrollIntoView: false });
         return true;
+      },
+      // A click on a question would fold it in the page alone: folding
+      // goes through the text (above).
+      click(event) {
+        const target = event.target instanceof Element ? event.target : null;
+        if (target?.closest(".doc-block summary")) event.preventDefault();
+        return false;
       },
     }),
   ];
 }
 
-/** Where the block that starts at `from` ends. */
+/** Where the block that starts at `from` ends, its last line whole. */
 function blockEnd(state: EditorState, from: number): number {
   const at = blocks(state.doc.toString());
   for (let i = 0; i + 1 < at.length; i += 2) {
-    if ((at[i] ?? -1) === from) return at[i + 1] ?? from;
+    if ((at[i] ?? -1) === from) return state.doc.lineAt(at[i + 1] ?? from).to;
   }
   return from;
+}
+
+/**
+ * The edit that folds or unfolds the question whose first line this is:
+ * `[!question]` (or `+`) gains a `-`, `[!question]-` loses it. Nothing
+ * when the line is no question's.
+ */
+export function toggleFold(line: string): { at: number; remove: number; insert: string } | null {
+  const m = /^\s*>\s*\[!question\]([+-]?)/i.exec(line);
+  if (!m) return null;
+  const sign = m[1] ?? "";
+  const at = m[0].length - sign.length;
+  return { at, remove: sign.length, insert: sign === "-" ? "" : "-" };
 }

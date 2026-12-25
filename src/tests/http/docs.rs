@@ -156,6 +156,47 @@ async fn a_doc_is_made_written_and_saved() {
 }
 
 #[tokio::test]
+async fn questions_keep_their_markup_on_the_doc_page() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let cookie = login_cookie(&app, "kolja").await;
+    let res =
+        submit(&app, &cookie, "/docs/new", "path=Biology%3A%3ALeaves").await;
+    let at = location(&res).trim_end_matches("?new=1").to_string();
+    let id: i64 = at.trim_start_matches("/docs/").parse().unwrap();
+    let body = format!(
+        "title=Biology%3A%3ALeaves&body={}",
+        urlencode(
+            "> [!question] Green?\n> Chlorophyll.\n>\n> More.\n\n> [!question]- Red?\n> Anthocyanins.\n\n> [!question] Why?"
+        )
+    );
+    autosave(&app, &cookie, id, &body).await;
+    let page = text(send(&app, get(&at, &cookie)).await).await;
+    // Without JavaScript too: a question folds, an open one says so.
+    assert!(page.contains(r#"<details class="doc-q" open=""><summary class="doc-q-front"><span class="doc-q-fold"></span><p>Green?</p>"#), "{page}");
+    assert!(
+        page.contains(
+            r#"</summary><div class="doc-q-back"><p>Chlorophyll.</p>"#
+        ),
+        "{page}"
+    );
+    assert!(page.contains(r#"<details class="doc-q"><summary class="doc-q-front"><span class="doc-q-fold"></span><p>Red?</p>"#), "{page}");
+    assert!(
+        page.contains(
+            r#"<div class="doc-q open"><div class="doc-q-front"><p>Why?</p>"#
+        ),
+        "{page}"
+    );
+    assert!(
+        page.contains(
+            r#"</div><p class="doc-q-none">No answer yet.</p></div>"#
+        ),
+        "{page}"
+    );
+}
+
+#[tokio::test]
 async fn other_peoples_docs_stay_out_of_reach() {
     let app = app().await;
     let a = user(&app, "kolja").await;
