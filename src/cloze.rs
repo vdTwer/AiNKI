@@ -601,14 +601,13 @@ impl App {
         }
         let rating = if n_missed > 0 { Rating::Again } else { Rating::Good };
         let log_id: i64 = sqlx::query_scalar(
-            "INSERT INTO review_log (user_id, card_id, deck_id, rating, reviewed_at, state_before,
+            "INSERT INTO review_log (user_id, card_id, rating, reviewed_at, state_before,
                 elapsed_days, scheduled_secs, stability, difficulty, duration_ms, source, prev_card,
                 items_asked, items_recalled, prev_items)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         )
         .bind(access.user_id())
         .bind(card.id)
-        .bind(card.deck_id)
         .bind(rating as i64)
         .bind(clock.now)
         .bind(card.state)

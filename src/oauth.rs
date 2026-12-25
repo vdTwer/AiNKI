@@ -465,12 +465,12 @@ impl App {
         code_challenge: &str,
         can_write: bool,
         can_review: bool,
-        decks: Option<Vec<i64>>,
+        tags: Option<Vec<String>>,
     ) -> Result<String> {
         let code = random_hex(32);
         sqlx::query(
             "INSERT INTO oauth_codes (code_hash, client_id, user_id, redirect_uri, code_challenge,
-                can_write, can_review, decks, expires_at)
+                can_write, can_review, tags, expires_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(sha256_hex(&code))
@@ -480,7 +480,7 @@ impl App {
         .bind(code_challenge)
         .bind(can_write)
         .bind(can_review)
-        .bind(decks.map(sqlx::types::Json))
+        .bind(tags.map(sqlx::types::Json))
         .bind(now() + CODE_SECS)
         .execute(&self.db)
         .await?;
@@ -558,7 +558,7 @@ impl App {
     ///
     /// - `OAuthError` `invalid_client` if the client or its secret is wrong.
     /// - `invalid_grant` if the code is unknown, used, expired, for another client or redirect, or the PKCE
-    ///   verifier doesn't match, or a granted deck is gone.
+    ///   verifier doesn't match, or the granted tags don't make sense.
     /// - `server_error` if the database fails.
     pub async fn exchange_code(
         &self,
@@ -581,8 +581,8 @@ impl App {
             code_challenge: String,
             can_write: bool,
             can_review: bool,
-            /// The decks the user granted; `None` means all of them.
-            decks: Option<sqlx::types::Json<Vec<i64>>>,
+            /// The tags the user granted; `None` means everything.
+            tags: Option<sqlx::types::Json<Vec<String>>>,
             expires_at: i64,
         }
         // Codes are single use: delete on read.
@@ -615,22 +615,25 @@ impl App {
             ));
         }
         // A grant that fails to parse fails the exchange: before, it became
-        // None, which is "all decks".
-        let decks: Option<Vec<i64>> = row.decks.map(|sqlx::types::Json(d)| d);
+        // None, which is "everything".
+        let tags: Option<Vec<String>> = row.tags.map(|sqlx::types::Json(t)| t);
         let grant = self
             .create_grant(
                 row.user_id,
                 &client.name,
                 row.can_write,
                 row.can_review,
-                decks,
+                tags,
                 &random_hex(32),
                 Some(&client.id),
             )
             .await
             .map_err(|e| match e {
                 AppError::NotFound | AppError::BadRequest(_) => {
-                    OAuthError::new("invalid_grant", "decks no longer exist")
+                    OAuthError::new(
+                        "invalid_grant",
+                        "the granted tags are not valid",
+                    )
                 }
                 e => e.into(),
             })?;
@@ -642,7 +645,7 @@ impl App {
     /// # Errors
     ///
     /// - `OAuthError` `invalid_client` if the client or its secret is wrong.
-    /// - `invalid_grant` if the refresh token is unknown, revoked or another client's, or a granted deck is gone.
+    /// - `invalid_grant` if the refresh token is unknown, revoked or another client's.
     /// - `server_error` if the database fails.
     pub async fn refresh_tokens(
         &self,
@@ -956,8 +959,8 @@ pub async fn authorize_page(
             Err(r) => return *r,
         };
     let access = crate::auth::Access::web(user.clone());
-    let decks = match app.decks(&access).await {
-        Ok(d) => d,
+    let tags = match app.tag_names(&access).await {
+        Ok(t) => t,
         Err(e) => return crate::web::WebError::from(e).into_response(),
     };
     let target = redirect_uri
@@ -989,8 +992,8 @@ pub async fn authorize_page(
                 (hidden("state", &p.state))
                 (hidden("scope", &p.scope))
                 (hidden("resource", &p.resource))
-                p { "It can always read your decks and cards. Also allow it to:" }
-                (crate::web::permission_fields(&decks))
+                p { "It can always read your questions and docs. Also allow it to:" }
+                (crate::web::permission_fields(&tags))
                 div.actions {
                     button.btn.primary type="submit" name="decision" value="allow" { "Allow" }
                     button.btn type="submit" name="decision" value="deny" { "Cancel" }
@@ -1028,9 +1031,9 @@ pub struct ConsentForm {
     pub decision: String,
     pub can_write: Option<String>,
     pub can_review: Option<String>,
-    pub deck_scope: Option<String>,
+    pub tag_scope: Option<String>,
     #[serde(default)]
-    pub decks: Vec<i64>,
+    pub tags: Vec<String>,
 }
 
 pub async fn authorize_submit(
@@ -1056,15 +1059,15 @@ pub async fn authorize_submit(
         params.push(("error", "access_denied"));
         params.push(("error_description", "the user declined"));
     }
-    let decks = if f.deck_scope.as_deref() == Some("some") {
-        Some(f.decks.clone())
+    let tags = if f.tag_scope.as_deref() == Some("some") {
+        Some(f.tags.clone())
     } else {
         None
     };
-    if decks.as_ref().is_some_and(std::vec::Vec::is_empty) {
+    if tags.as_ref().is_some_and(std::vec::Vec::is_empty) {
         return authorize_error_page(
             Some(&user),
-            "Pick at least one deck, or allow all decks.",
+            "Pick at least one tag, or allow everything.",
         );
     }
     let code;
@@ -1077,7 +1080,7 @@ pub async fn authorize_submit(
                 f.params.code_challenge.as_deref().unwrap_or(""),
                 f.can_write.is_some(),
                 f.can_review.is_some(),
-                decks,
+                tags,
             )
             .await
         {

@@ -53,11 +53,11 @@ impl App {
 
     /// # Errors
     ///
-    /// - `Forbidden` if the token is read-only or limited to some decks.
+    /// - `Forbidden` if the token is read-only or limited to some tags.
     /// - `Internal` if the database fails.
     pub async fn reset_parameters(&self, access: &Access) -> Result<()> {
         access.require_write()?;
-        access.require_all_decks()?;
+        access.require_all_tags()?;
         sqlx::query("UPDATE users SET fsrs_params = '[]', fsrs_params_updated_at = NULL WHERE id = ?")
             .bind(access.user_id())
             .execute(&self.db)

@@ -17,7 +17,6 @@ pub struct AnswerResult {
 #[derive(Debug, Serialize)]
 pub struct StudyCard {
     pub card: Card,
-    pub deck: Deck,
     /// Interval label per rating, in order Again, Hard, Good, Easy.
     pub previews: Vec<(Rating, String)>,
     pub remaining: i64,
@@ -61,16 +60,9 @@ pub(crate) async fn save_answered_card(
 
 /// Whether the next card should be a new one: new cards and reviews are
 /// interleaved so both progress at the same rate through the day.
-fn prefer_new(summaries: &[DeckSummary]) -> bool {
+fn prefer_new(s: &Summary) -> bool {
     let (new_done, new_left, rev_done, rev_left) =
-        summaries.iter().fold((0, 0, 0, 0), |a, s| {
-            (
-                a.0 + s.new_done_today,
-                a.1 + s.new_today,
-                a.2 + s.review_done_today,
-                a.3 + s.review_due,
-            )
-        });
+        (s.new_done_today, s.new_today, s.review_done_today, s.review_due);
     new_left > 0
         && (rev_left == 0
             || (num::i64_f64(new_done) / num::i64_f64(new_done + new_left))
@@ -116,59 +108,50 @@ pub(crate) fn sched_config_with(
 }
 
 impl App {
-    /// Pick the next card to study, from one deck or all visible decks.
+    /// Pick the next card to study: from everything in reach, or from what
+    /// carries `tag` (or a tag nested under it).
     ///
     /// # Errors
     ///
-    /// - `NotFound` if a deck is given that the access doesn't see.
-    /// - `Internal` if the database fails or the account's steps or parameters are broken.
+    /// `Internal` if the database fails or the account's steps or parameters are broken.
     pub async fn next_card(
         &self,
         access: &Access,
-        deck_id: Option<i64>,
+        tag: Option<&str>,
     ) -> Result<Option<StudyCard>> {
-        let summaries = self.study_summaries(access, deck_id).await?;
-        if let Some(id) = deck_id
-            && summaries.is_empty()
-        {
-            self.deck(access, id).await?;
-        }
-        let remaining: i64 = summaries.iter().map(DeckSummary::due_total).sum();
+        let summary = self.summary(access, tag).await?;
+        let remaining = summary.due_total();
         let n = now();
-        let all_ids: Vec<i64> = summaries.iter().map(|s| s.deck.id).collect();
-        let review_ids: Vec<i64> = summaries
-            .iter()
-            .filter(|s| s.review_due > 0)
-            .map(|s| s.deck.id)
-            .collect();
-        let new_ids: Vec<i64> = summaries
-            .iter()
-            .filter(|s| s.new_today > 0)
-            .map(|s| s.deck.id)
-            .collect();
 
-        let pick = |ids: &[i64], cond: &str, order: &str| {
+        let pick = |wanted: bool, cond: &str, order: &str| {
+            // `?4` is now.
             let sql = format!(
-                "SELECT * FROM cards WHERE user_id = ? AND suspended = 0 AND deck_id IN (SELECT value FROM json_each(?)) AND {cond}
-                 ORDER BY {order} LIMIT 1",
+                concat!(
+                    "SELECT * FROM cards c WHERE user_id = ?1 AND suspended = 0 AND ",
+                    card_in!("c.id", "2"),
+                    " AND ",
+                    card_in!("c.id", "3"),
+                    " AND {} ORDER BY {} LIMIT 1"
+                ),
+                cond, order
             );
-            let ids = ids.to_vec();
             let user_id = access.user_id();
             async move {
-                if ids.is_empty() {
+                if !wanted {
                     return Ok::<Option<Card>, AppError>(None);
                 }
                 // Safe: `cond` and `order` are fixed fragments or the clock.
                 let q = sqlx::query_as::<_, Card>(sqlx::AssertSqlSafe(sql))
                     .bind(user_id)
-                    .bind(id_list(&ids));
+                    .bind(access.scope_json())
+                    .bind(tag.map(tag_json));
                 Ok(q.bind(n).fetch_optional(&self.db).await?)
             }
         };
 
         // Cards looked at once wait like learning ones (see `look_card`).
         let learning =
-            pick(&all_ids, &format!("{LEARNING} AND due <= ?"), "due").await?;
+            pick(true, &format!("{LEARNING} AND due <= ?4"), "due").await?;
         // Catching up, the cards most likely still remembered come first:
         // the least time gone relative to their stability.
         let review_order = if access.user.catch_up {
@@ -176,16 +159,20 @@ impl App {
         } else {
             "due, id".to_string()
         };
-        let review =
-            pick(&review_ids, "state = 2 AND due <= ?", &review_order).await?;
+        let review = pick(
+            summary.review_due > 0,
+            "state = 2 AND due <= ?4",
+            &review_order,
+        )
+        .await?;
         let new = pick(
-            &new_ids,
-            "state = 0 AND first_look_at IS NULL AND ? IS NOT NULL",
+            summary.new_today > 0,
+            "state = 0 AND first_look_at IS NULL AND ?4 IS NOT NULL",
             "start_now DESC, position, id",
         )
         .await?;
 
-        let prefer_new = prefer_new(&summaries);
+        let prefer_new = prefer_new(&summary);
 
         let chosen = match (learning, review, new) {
             (Some(c), _, _) => Some(c),
@@ -194,25 +181,16 @@ impl App {
             (None, None, Some(nw)) => Some(nw),
             (None, None, None) => {
                 let ahead =
-                    format!("{LEARNING} AND due <= ? + {LEARN_AHEAD_SECS}");
-                pick(&all_ids, &ahead, "due").await?
+                    format!("{LEARNING} AND due <= ?4 + {LEARN_AHEAD_SECS}");
+                pick(true, &ahead, "due").await?
             }
         };
         let Some(card) = chosen else {
             return Ok(None);
         };
-        let deck = summaries
-            .into_iter()
-            .find(|s| s.deck.id == card.deck_id)
-            .map(|s| s.deck)
-            .ok_or(AppError::NotFound)?;
+        let card = self.card(access, card.id).await?;
         let previews = Self::previews(access, &card)?;
-        Ok(Some(StudyCard {
-            card,
-            deck,
-            previews,
-            remaining: remaining.max(1),
-        }))
+        Ok(Some(StudyCard { card, previews, remaining: remaining.max(1) }))
     }
 
     /// # Errors
@@ -241,7 +219,7 @@ impl App {
     /// # Errors
     ///
     /// - `Forbidden` if the token may not submit reviews.
-    /// - `NotFound` if the card isn't the user's or lies outside the token's decks.
+    /// - `NotFound` if the card isn't the user's or is out of the token's reach.
     /// - `Conflict` if the card was answered since it was shown (`expected_reps` differs).
     /// - `Internal` if the database fails or the FSRS parameters are broken.
     pub async fn answer_card(
@@ -282,13 +260,12 @@ impl App {
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
         save_answered_card(&mut tx, access, &card, c, clock.now).await?;
         sqlx::query(
-            "INSERT INTO review_log (user_id, card_id, deck_id, rating, reviewed_at, state_before,
+            "INSERT INTO review_log (user_id, card_id, rating, reviewed_at, state_before,
                 elapsed_days, scheduled_secs, stability, difficulty, duration_ms, source, prev_card)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(access.user_id())
         .bind(card.id)
-        .bind(card.deck_id)
         .bind(rating as i64)
         .bind(clock.now)
         .bind(card.state)
@@ -318,7 +295,7 @@ impl App {
     /// # Errors
     ///
     /// - `Forbidden` if the token may not submit reviews.
-    /// - `NotFound` if the card isn't the user's or lies outside the token's decks.
+    /// - `NotFound` if the card isn't the user's or is out of the token's reach.
     /// - `Conflict` if the card had its first look already, or is no longer new.
     /// - `Internal` if the database fails or the account's steps are broken.
     pub async fn look_card(
@@ -357,7 +334,7 @@ impl App {
     /// # Errors
     ///
     /// - `Forbidden` if the token may not submit reviews.
-    /// - `NotFound` if the card isn't the user's or lies outside the token's decks.
+    /// - `NotFound` if the card isn't the user's or is out of the token's reach.
     /// - `BadRequest` if the card is no cloze.
     /// - `Conflict` if the card was answered since it was shown.
     /// - `Internal` if the database fails or the FSRS parameters are broken.
@@ -464,39 +441,34 @@ impl App {
         Ok(Some(self.card(access, card.id).await?))
     }
 
-    /// When the next already-learned card falls due (after now), in the
-    /// given deck or all visible decks.
+    /// When the next already-learned card falls due (after now), among
+    /// everything in reach or what carries `tag`.
     ///
     /// # Errors
     ///
-    /// - `NotFound` if a deck is given that the access doesn't see.
-    /// - `Internal` if the database fails.
+    /// `Internal` if the database fails.
     pub async fn next_review_at(
         &self,
         access: &Access,
-        deck_id: Option<i64>,
+        tag: Option<&str>,
     ) -> Result<Option<i64>> {
-        let deck_ids: Vec<i64> = match deck_id {
-            Some(id) => vec![self.deck(access, id).await?.id],
-            None => {
-                self.decks(access).await?.into_iter().map(|d| d.id).collect()
-            }
-        };
-        if deck_ids.is_empty() {
-            return Ok(None);
-        }
-        let sql = "SELECT MIN(due) FROM cards WHERE user_id = ? AND suspended = 0
-             AND (state != 0 OR first_look_at IS NOT NULL) AND due > ? AND deck_id IN (SELECT value FROM json_each(?))";
-        let q = sqlx::query_scalar::<_, Option<i64>>(sql)
-            .bind(access.user_id())
-            .bind(now())
-            .bind(id_list(&deck_ids));
+        let q = sqlx::query_scalar::<_, Option<i64>>(concat!(
+            "SELECT MIN(due) FROM cards c WHERE user_id = ?1 AND suspended = 0
+             AND (state != 0 OR first_look_at IS NOT NULL) AND due > ?2 AND ",
+            card_in!("c.id", "3"),
+            " AND ",
+            card_in!("c.id", "4"),
+        ))
+        .bind(access.user_id())
+        .bind(now())
+        .bind(access.scope_json())
+        .bind(tag.map(tag_json));
         Ok(q.fetch_one(&self.db).await?)
     }
 
     /// # Errors
     ///
-    /// - `NotFound` if the card isn't the user's or lies outside the token's decks.
+    /// - `NotFound` if the card isn't the user's or is out of the token's reach.
     /// - `Internal` if the database fails.
     pub async fn card_history(
         &self,

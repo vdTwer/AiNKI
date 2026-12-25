@@ -1,5 +1,6 @@
 //! Open questions: asked, not answered yet, and never scheduled until
-//! they are. One lives in a doc (see `question.rs`) or directly in a deck.
+//! they are. One lives in a doc (see `question.rs`) or on its own, and
+//! carries tags of its own; answered, it is a card with those tags.
 //! Answering one makes it a card, written into its doc too; dropping one
 //! takes it out of its doc.
 //!
@@ -27,7 +28,6 @@ pub struct OpenQuestion {
     pub id: i64,
     #[serde(skip)]
     pub user_id: i64,
-    pub deck_id: i64,
     pub doc_id: Option<i64>,
     #[serde(skip)]
     pub doc_pos: Option<i64>,
@@ -35,6 +35,10 @@ pub struct OpenQuestion {
     pub created_at: i64,
     pub updated_at: i64,
     pub offered_at: Option<i64>,
+    /// Sorted, filled in by [`App::with_open_tags`].
+    #[sqlx(skip)]
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 /// A card is solid once FSRS expects it to last this many days.
@@ -188,28 +192,53 @@ impl Memory {
     }
 }
 
-/// How many questions (cards) and open questions a doc or a deck has.
+/// How many questions (cards) and open questions a doc, or what is in no
+/// doc, has.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Counts {
     pub questions: i64,
     pub open: i64,
 }
 
-/// What Library shows besides the docs: counts per doc, and per deck for
-/// what is in no doc.
+/// What Library shows besides the docs: counts per doc, and of what is in
+/// no doc.
 #[derive(Debug, Default)]
 pub struct LibraryCounts {
     pub docs: HashMap<i64, Counts>,
-    pub loose: HashMap<i64, Counts>,
+    pub loose: Counts,
 }
 
 impl App {
+    /// Open questions with their tags filled in.
+    pub(crate) async fn with_open_tags(
+        &self,
+        mut qs: Vec<OpenQuestion>,
+    ) -> Result<Vec<OpenQuestion>> {
+        let ids: Vec<i64> = qs.iter().map(|q| q.id).collect();
+        let rows: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT open_question_id, tag FROM open_question_tags
+             WHERE open_question_id IN (SELECT value FROM json_each(?))
+             ORDER BY tag",
+        )
+        .bind(id_list(&ids))
+        .fetch_all(&self.db)
+        .await?;
+        let mut by_id: HashMap<i64, Vec<String>> = HashMap::new();
+        for (id, tag) in rows {
+            by_id.entry(id).or_default().push(tag);
+        }
+        for q in &mut qs {
+            q.tags = by_id.remove(&q.id).unwrap_or_default();
+        }
+        Ok(qs)
+    }
+
     /// One open question.
     ///
     /// # Errors
     ///
-    /// `NotFound` if it isn't the user's or its deck lies outside the
-    /// token's decks; `Internal` if the database fails.
+    /// `NotFound` if it isn't the user's or is out of the token's reach;
+    /// `Internal` if the database fails.
     pub async fn open_question(
         &self,
         access: &Access,
@@ -222,7 +251,14 @@ impl App {
         .bind(access.user_id())
         .fetch_optional(&self.db)
         .await?;
-        q.filter(|q| access.can_see_deck(q.deck_id)).ok_or(AppError::NotFound)
+        let q = q.ok_or(AppError::NotFound)?;
+        let q = self
+            .with_open_tags(vec![q])
+            .await?
+            .pop()
+            .ok_or(AppError::NotFound)?;
+        access.require_sees(&q.tags)?;
+        Ok(q)
     }
 
     /// Every open question, each with why it is offered or not, best to
@@ -233,19 +269,19 @@ impl App {
     /// `Internal` if the database fails.
     pub async fn offers(&self, access: &Access) -> Result<Vec<Offer>> {
         let uid = access.user_id();
-        let questions: Vec<OpenQuestion> = sqlx::query_as(
-            "SELECT * FROM open_questions WHERE user_id = ? ORDER BY id",
-        )
+        let questions: Vec<OpenQuestion> = sqlx::query_as(concat!(
+            "SELECT * FROM open_questions o WHERE user_id = ?1 AND ",
+            open_in!("o.id", "2"),
+            " ORDER BY id"
+        ))
         .bind(uid)
+        .bind(access.scope_json())
         .fetch_all(&self.db)
         .await?;
-        let questions: Vec<OpenQuestion> = questions
-            .into_iter()
-            .filter(|q| access.can_see_deck(q.deck_id))
-            .collect();
+        let questions = self.with_open_tags(questions).await?;
         let index = self.doc_index(access).await?;
-        let rows: Vec<(i64, i64, String)> = sqlx::query_as(
-            "SELECT docs.id, docs.deck_id, doc_links.target
+        let rows: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT docs.id, doc_links.target
              FROM doc_links JOIN docs ON docs.id = doc_links.doc_id
              WHERE docs.user_id = ?",
         )
@@ -254,8 +290,8 @@ impl App {
         .await?;
         let links: Vec<(i64, i64)> = rows
             .iter()
-            .filter_map(|(doc, deck, target)| {
-                core_doc::resolve(&index, *deck, target).map(|e| (*doc, e.id))
+            .filter_map(|(doc, target)| {
+                core_doc::resolve(&index, target).map(|e| (*doc, e.id))
             })
             .collect();
         let cards: Vec<(i64, Option<f64>)> = sqlx::query_as(
@@ -268,8 +304,8 @@ impl App {
         Ok(rank(questions, &links, &cards, now()))
     }
 
-    /// The next `n` open questions to answer, ready ones only (of one deck,
-    /// if given), marked as offered now.
+    /// The next `n` open questions to answer, ready ones only (carrying
+    /// `tag` or one nested under it, if given), marked as offered now.
     ///
     /// # Errors
     ///
@@ -277,7 +313,7 @@ impl App {
     pub async fn offer_open_questions(
         &self,
         access: &Access,
-        deck: Option<i64>,
+        tag: Option<&str>,
         n: usize,
     ) -> Result<Vec<Offer>> {
         let offers: Vec<Offer> = self
@@ -285,7 +321,14 @@ impl App {
             .await?
             .into_iter()
             .filter(|o| o.readiness.is_ready())
-            .filter(|o| deck.is_none_or(|d| d == o.question.deck_id))
+            .filter(|o| {
+                tag.is_none_or(|t| {
+                    o.question
+                        .tags
+                        .iter()
+                        .any(|q| ainki_core::tag::covers(t, q))
+                })
+            })
             .take(n)
             .collect();
         if access.require_write().is_ok() {
@@ -303,40 +346,42 @@ impl App {
         Ok(offers)
     }
 
-    /// Asks a question in a deck, without a doc and without an answer.
+    /// Asks a question with these tags, without a doc and without an
+    /// answer.
     ///
     /// # Errors
     ///
     /// - `Forbidden` if the token is read-only.
-    /// - `NotFound` if the deck isn't the user's.
-    /// - `BadRequest` if the question is empty or too long.
+    /// - `BadRequest` if the question is empty or too long, or a tag isn't
+    ///   one.
     /// - `Internal` if the database fails.
     pub async fn add_open_question(
         &self,
         access: &Access,
-        deck_id: i64,
         front: &str,
+        tags: &[String],
     ) -> Result<OpenQuestion> {
         access.require_write()?;
-        self.deck(access, deck_id).await?;
+        let tags = access.tags_to_write(checked_tags(tags)?);
         let front = markdown::tidy(front.trim());
         if front.is_empty() {
             return Err(AppError::bad("write the question"));
         }
         check_len("question", &front, MAX_CARD_TEXT)?;
         let t = now();
+        let mut tx = self.db.begin().await?;
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO open_questions
-                (user_id, deck_id, front, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?) RETURNING id",
+            "INSERT INTO open_questions (user_id, front, created_at, updated_at)
+             VALUES (?, ?, ?, ?) RETURNING id",
         )
         .bind(access.user_id())
-        .bind(deck_id)
         .bind(&front)
         .bind(t)
         .bind(t)
-        .fetch_one(&self.db)
+        .fetch_one(&mut *tx)
         .await?;
+        write_tags(&mut tx, Tagged::OpenQuestion, id, &tags).await?;
+        tx.commit().await?;
         self.open_question(access, id).await
     }
 
@@ -353,7 +398,7 @@ impl App {
         at.and_then(|at| open.into_iter().nth(at))
     }
 
-    /// Answers an open question: it becomes a card of its deck, seen
+    /// Answers an open question: it becomes a card with its tags, seen
     /// already (it is first tested a day later). One in a doc gets its
     /// answer written there.
     ///
@@ -404,10 +449,10 @@ impl App {
                 )));
             }
         }
-        // In no doc, or no longer found in it: a card of the deck.
-        let card = self
-            .create_card(access, q.deck_id, NewCard::new(&q.front, &back))
-            .await?;
+        // In no doc, or no longer found in it: a card of its own.
+        let new =
+            NewCard { tags: q.tags.clone(), ..NewCard::new(&q.front, &back) };
+        let card = self.create_card(access, new).await?;
         self.seen_already(card.id).await?;
         sqlx::query("DELETE FROM open_questions WHERE id = ?")
             .bind(id)
@@ -450,8 +495,8 @@ impl App {
         Ok(())
     }
 
-    /// Puts an open question that has no doc into a new doc of its deck:
-    /// the doc starts with the question. It keeps its age.
+    /// Puts an open question that has no doc into a new doc with its
+    /// tags: the doc starts with the question. It keeps its age and tags.
     ///
     /// # Errors
     ///
@@ -467,7 +512,7 @@ impl App {
         if q.doc_id.is_some() {
             return Err(AppError::bad("this question is in a doc already"));
         }
-        let doc = self.create_doc(access, q.deck_id, title, "").await?;
+        let doc = self.create_doc(access, title, "", &q.tags).await?;
         sqlx::query(
             "UPDATE open_questions SET doc_id = ?, doc_pos = 0 WHERE id = ?",
         )
@@ -514,7 +559,7 @@ impl App {
             .collect()
     }
 
-    /// Questions and open questions per doc, and per deck for those in no
+    /// Questions and open questions in reach per doc, and of those in no
     /// doc, for Library.
     ///
     /// # Errors
@@ -525,24 +570,24 @@ impl App {
         access: &Access,
     ) -> Result<LibraryCounts> {
         let uid = access.user_id();
-        let rows: Vec<(i64, i64, Option<i64>, i64)> = sqlx::query_as(
-            "SELECT 0, deck_id, doc_id, COUNT(*) FROM cards
-               WHERE user_id = ?1 GROUP BY deck_id, doc_id
+        let rows: Vec<(i64, Option<i64>, i64)> = sqlx::query_as(concat!(
+            "SELECT 0, doc_id, COUNT(*) FROM cards c WHERE user_id = ?1 AND ",
+            card_in!("c.id", "2"),
+            " GROUP BY doc_id
              UNION ALL
-             SELECT 1, deck_id, doc_id, COUNT(*) FROM open_questions
-               WHERE user_id = ?1 GROUP BY deck_id, doc_id",
-        )
+             SELECT 1, doc_id, COUNT(*) FROM open_questions o WHERE user_id = ?1 AND ",
+            open_in!("o.id", "2"),
+            " GROUP BY doc_id"
+        ))
         .bind(uid)
+        .bind(access.scope_json())
         .fetch_all(&self.db)
         .await?;
         let mut out = LibraryCounts::default();
-        for (open, deck, doc, n) in rows {
-            if !access.can_see_deck(deck) {
-                continue;
-            }
+        for (open, doc, n) in rows {
             let c = match doc {
                 Some(doc) => out.docs.entry(doc).or_default(),
-                None => out.loose.entry(deck).or_default(),
+                None => &mut out.loose,
             };
             if open == 1 {
                 c.open += n;
@@ -565,13 +610,13 @@ mod tests {
         OpenQuestion {
             id,
             user_id: 1,
-            deck_id: 1,
             doc_id: doc,
             doc_pos: Some(0),
             front: format!("Q{id}?"),
             created_at: 100 * DAY - age_days * DAY,
             updated_at: 0,
             offered_at: None,
+            tags: Vec::new(),
         }
     }
 

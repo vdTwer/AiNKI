@@ -28,7 +28,7 @@ use crate::{
     error::{AppError, Result},
     num,
     scheduler::{self, CardSched, CardState, Clock, Rating, SchedConfig},
-    service::{DeckSummary, sched_config_with},
+    service::{Summary, card_in, sched_config_with},
 };
 
 /// Days in the outlook, today included.
@@ -41,17 +41,16 @@ const MIN_MASS: f64 = 1e-4;
 /// Steps a card can take within one day before the forecast gives up on it.
 const MAX_STEPS_PER_DAY: usize = 16;
 
-/// Cards of one deck scheduled alike: the same aim and exam date.
+/// Cards scheduled alike: the same aim and exam date.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Group {
-    deck: i64,
     aim: f64,
     exam: Option<NaiveDate>,
 }
 
-/// One deck, or a part of it scheduled alike: its scheduler, its cards and
-/// the new cards it will start.
-pub struct DeckPlan {
+/// Cards scheduled alike: their scheduler, the cards and the new cards
+/// started with them.
+pub struct Plan {
     pub fsrs: FSRS,
     pub cfg: SchedConfig,
     pub decay: f32,
@@ -92,16 +91,17 @@ impl Outlook {
 }
 
 impl App {
-    /// The coming week for these decks (as the home lists them), if you
-    /// study every day. Paused and archived decks rest, so they add nothing.
+    /// The coming week for the cards in reach, if you study every day:
+    /// `summary` is what Today counts for them. Paused cards rest, so they
+    /// add nothing.
     ///
     /// # Errors
     ///
-    /// `Internal` if the database fails. Also `Internal` if stored FSRS parameters are broken.
+    /// `Internal` if the database fails or stored FSRS parameters are broken.
     pub async fn outlook(
         &self,
         access: &Access,
-        decks: &[DeckSummary],
+        summary: &Summary,
     ) -> Result<Outlook> {
         let clock = access.user.clock();
         let user = &access.user;
@@ -113,49 +113,37 @@ impl App {
         );
         // Read as one JSON array: sqlx hands rows over one by one, which
         // costs more than the query once there are thousands.
-        let Json(rows): Json<Vec<Row>> = sqlx::query_scalar(
-            "SELECT json_group_array(json_array(id, deck_id, state, step, stability, difficulty, due, last_review,
+        let Json(rows): Json<Vec<Row>> = sqlx::query_scalar(concat!(
+            "SELECT json_group_array(json_array(id, state, step, stability, difficulty, due, last_review,
                  reps, lapses, desired_retention, exam_date))
-             FROM cards WHERE user_id = ? AND state != 0 AND suspended = 0 AND due < ?",
-        )
+             FROM cards c WHERE user_id = ?1 AND state != 0 AND suspended = 0 AND due < ?2 AND ",
+            card_in!("c.id", "3"),
+        ))
         .bind(access.user_id())
         .bind(horizon)
+        .bind(access.scope_json())
         .fetch_one(&self.db)
         .await?;
         let mut groups = grouped(rows)?;
-        let active: Vec<&DeckSummary> =
-            decks.iter().filter(|s| s.deck.status.is_active()).collect();
-        let new_by_deck = portion_new(&active, user);
-        let fsrs = || scheduler::fsrs_for(&params);
+        if groups.is_empty() {
+            // New cards start with the aim new questions start with: in a
+            // week their aim hardly shows.
+            groups.push((
+                Group { aim: user.desired_retention, exam: None },
+                Vec::new(),
+            ));
+        }
+        let mut new_cards = Some(portion_new(summary, user));
         let decay = scheduler::decay_for(&params)?;
         let mut plans = Vec::new();
-        for (s, new_cards) in active.iter().zip(new_by_deck) {
-            // New cards go with the deck's first group, or with the aim
-            // new questions start with: in a week their aim hardly shows.
-            let mut new_cards = Some(new_cards);
-            let mine: Vec<(Group, Vec<(i64, CardSched)>)> =
-                groups.extract_if(.., |(g, _)| g.deck == s.deck.id).collect();
-            let mine = if mine.is_empty() {
-                vec![(
-                    Group {
-                        deck: s.deck.id,
-                        aim: user.desired_retention,
-                        exam: None,
-                    },
-                    Vec::new(),
-                )]
-            } else {
-                mine
-            };
-            for (g, cards) in mine {
-                plans.push(DeckPlan {
-                    fsrs: fsrs()?,
-                    cfg: sched_config_with(user, g.aim, g.exam)?,
-                    decay,
-                    cards,
-                    new_cards: new_cards.take().unwrap_or([0; DAYS]),
-                });
-            }
+        for (g, cards) in groups {
+            plans.push(Plan {
+                fsrs: scheduler::fsrs_for(&params)?,
+                cfg: sched_config_with(user, g.aim, g.exam)?,
+                decay,
+                cards,
+                new_cards: new_cards.take().unwrap_or([0; DAYS]),
+            });
         }
         Ok(tokio::task::spawn_blocking(move || forecast(&plans, &clock))
             .await
@@ -163,37 +151,20 @@ impl App {
     }
 }
 
-/// New cards per deck and day. Today's are what the home offers; later
-/// days portion the account's daily count over what is left, deck after
-/// deck (none in catch-up mode).
-fn portion_new(
-    active: &[&DeckSummary],
-    user: &crate::auth::User,
-) -> Vec<[u32; DAYS]> {
-    let mut left: Vec<i64> =
-        active.iter().map(|s| (s.new - s.new_today).max(0)).collect();
-    let mut new_by_deck: Vec<[u32; DAYS]> = active
-        .iter()
-        .map(|s| {
-            let mut days = [0u32; DAYS];
-            days[0] = u32::try_from(s.new_today.max(0)).unwrap_or(0);
-            days
-        })
-        .collect();
+/// New cards per day. Today's are what Today offers; later days take the
+/// account's daily count from what is left (none in catch-up mode).
+fn portion_new(s: &Summary, user: &crate::auth::User) -> [u32; DAYS] {
+    let mut left = (s.new - s.new_today).max(0);
+    let mut days = [0u32; DAYS];
+    days[0] = u32::try_from(s.new_today.max(0)).unwrap_or(0);
     if !user.catch_up {
-        for day in 1..DAYS {
-            let mut budget = user.new_per_day.max(0);
-            for (l, days) in left.iter_mut().zip(&mut new_by_deck) {
-                let today = budget.min(*l);
-                budget -= today;
-                *l -= today;
-                if let Some(n) = days.get_mut(day) {
-                    *n = u32::try_from(today).unwrap_or(0);
-                }
-            }
+        for n in days.iter_mut().skip(1) {
+            let today = user.new_per_day.max(0).min(left);
+            left -= today;
+            *n = u32::try_from(today).unwrap_or(0);
         }
     }
-    new_by_deck
+    days
 }
 
 /// What one card adds: visits per day, and the first two moments of its
@@ -206,7 +177,7 @@ struct Acc {
     floor: f64,
 }
 
-pub fn forecast(plans: &[DeckPlan], clock: &Clock) -> anyhow::Result<Outlook> {
+pub fn forecast(plans: &[Plan], clock: &Clock) -> anyhow::Result<Outlook> {
     let mut total = Acc::default();
     for plan in plans {
         for (id, card) in &plan.cards {
@@ -257,7 +228,7 @@ fn add(total: &mut Acc, one: &Acc, n: f64) {
 /// `k` visits so far after today.
 #[allow(clippy::too_many_arguments)]
 fn walk(
-    plan: &DeckPlan,
+    plan: &Plan,
     clock: &Clock,
     id: i64,
     card: &CardSched,
@@ -314,7 +285,7 @@ fn leaf(acc: &mut Acc, p: f64, k: u32) {
 /// Answers `rating` at `at`, then Good at each step that is still due the
 /// same day, so the card leaves the day the way studying would let it.
 fn settle(
-    plan: &DeckPlan,
+    plan: &Plan,
     clock: &Clock,
     id: i64,
     card: &CardSched,
@@ -354,7 +325,6 @@ type Row = (
     i64,
     i64,
     i64,
-    i64,
     Option<f32>,
     Option<f32>,
     i64,
@@ -368,12 +338,11 @@ type Row = (
 /// Cards grouped by how they are scheduled.
 type Groups = Vec<(Group, Vec<(i64, CardSched)>)>;
 
-/// Cards scheduled alike plan together: one deck, one aim, one exam.
+/// Cards scheduled alike plan together: one aim, one exam.
 fn grouped(rows: Vec<Row>) -> Result<Groups> {
     let mut groups: Groups = Vec::new();
     for (
         id,
-        deck,
         state,
         step,
         stability,
@@ -401,7 +370,7 @@ fn grouped(rows: Vec<Row>) -> Result<Groups> {
             reps,
             lapses,
         };
-        let key = Group { deck, aim, exam };
+        let key = Group { aim, exam };
         match groups.iter_mut().find(|(g, _)| *g == key) {
             Some((_, cards)) => cards.push((id, sched)),
             None => groups.push((key, vec![(id, sched)])),
@@ -421,8 +390,8 @@ mod tests {
         Clock::new(1_760_000_000, chrono_tz::Europe::Berlin, 4)
     }
 
-    fn plan(cards: Vec<(i64, CardSched)>, new_cards: [u32; DAYS]) -> DeckPlan {
-        DeckPlan {
+    fn plan(cards: Vec<(i64, CardSched)>, new_cards: [u32; DAYS]) -> Plan {
+        Plan {
             fsrs: FSRS::default(),
             cfg: SchedConfig {
                 desired_retention: 0.9,

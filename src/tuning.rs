@@ -20,7 +20,7 @@ use crate::{
     error::{AppError, Result},
     now, num,
     scheduler::{self, CardState},
-    service::id_list,
+    service::Reach,
 };
 
 /// Automatic optimization: at most this often...
@@ -403,12 +403,12 @@ impl App {
     ///
     /// # Errors
     ///
-    /// - `Forbidden` if the token is read-only or limited to some decks.
+    /// - `Forbidden` if the token is read-only or limited to some tags.
     /// - `BadRequest` if there is too little review history to fit.
     /// - `Internal` if the database or FSRS fails.
     pub async fn optimize_parameters(&self, access: &Access) -> Result<Value> {
         access.require_write()?;
-        access.require_all_decks()?;
+        access.require_all_tags()?;
         self.optimize_user(&access.user).await
     }
 
@@ -528,12 +528,11 @@ impl App {
         days: usize,
     ) -> Result<Vec<Workload>> {
         let user = &access.user;
-        let deck_ids: Vec<i64> =
-            self.decks(access).await?.into_iter().map(|d| d.id).collect();
+        let reach = self.reach(access, None).await?;
         let params = user.params();
         let (existing, new_cards) =
-            self.simulator_cards(access, &deck_ids).await?;
-        let (habits, pace) = self.answer_habits(access, &deck_ids).await?;
+            self.simulator_cards(access, &reach).await?;
+        let (habits, pace) = self.answer_habits(access, &reach).await?;
         let limit = num::i64_usize(access.user.new_per_day.max(0));
         // The new cards there are wait for the account's daily count; more
         // come at the pace new cards were started lately.
@@ -575,20 +574,20 @@ impl App {
     }
 
     /// How the user answers (see `Habits`), from the last `HABIT_DAYS` of
-    /// answers in every deck; and how many new cards a day these decks
-    /// took on over the last `PACE_DAYS`, or since their first answer if
-    /// that is later. `None` when these decks have no answers yet.
+    /// answers; and how many new cards a day the cards in reach took on
+    /// over the last `PACE_DAYS`, or since their first answer if that is
+    /// later. `None` when they have no answers yet.
     async fn answer_habits(
         &self,
         access: &Access,
-        deck_ids: &[i64],
+        reach: &Reach,
     ) -> Result<(Habits, Option<f64>)> {
         let clock = access.user.clock();
         let today = clock.start_of_today();
-        type Row = (i64, i64, i64, i64, i64, Option<i64>);
+        type Row = (i64, i64, i64, i64, Option<i64>);
         // One JSON array: months of answers are tens of thousands of rows.
         let Json(rows): Json<Vec<Row>> = sqlx::query_scalar(
-            "SELECT json_group_array(json_array(reviewed_at, card_id, deck_id, rating, state_before,
+            "SELECT json_group_array(json_array(reviewed_at, card_id, rating, state_before,
                  CASE WHEN answer_ms IS NOT NULL THEN duration_ms END))
              FROM (SELECT * FROM review_log WHERE user_id = ? AND rating > 0 AND reviewed_at >= ?
                    ORDER BY reviewed_at, id)",
@@ -597,31 +596,25 @@ impl App {
         .bind(today - HABIT_DAYS * 86_400)
         .fetch_one(&self.db)
         .await?;
-        let answers: Vec<_> = rows
-            .iter()
-            .map(|&(at, card, _, rating, state, ms)| {
-                (at, card, rating, state, ms)
-            })
-            .collect();
-        let habits = Habits::of(&answers, today - (HABIT_DAYS + 1) * 86_400);
+        let habits = Habits::of(&rows, today - (HABIT_DAYS + 1) * 86_400);
         let first: Option<i64> = sqlx::query_scalar(
-            "SELECT MIN((SELECT r.reviewed_at FROM review_log r
-                 WHERE r.deck_id = d.value AND r.user_id = ? AND r.rating > 0
-                 ORDER BY r.reviewed_at LIMIT 1))
-             FROM json_each(?) d",
+            "SELECT MIN(reviewed_at) FROM review_log WHERE user_id = ?1 AND rating > 0
+                AND (?2 IS NULL OR card_id IN (SELECT value FROM json_each(?2)))",
         )
         .bind(access.user_id())
-        .bind(id_list(deck_ids))
+        .bind(reach)
         .fetch_one(&self.db)
         .await?;
+        let seen: Option<std::collections::HashSet<i64>> =
+            reach.as_ref().map(|Json(ids)| ids.iter().copied().collect());
         let pace = first.map(|first| {
             let since = (today + 86_400 - PACE_DAYS * 86_400).max(first);
             let started = rows
                 .iter()
-                .filter(|&&(at, _, deck, _, state, _)| {
+                .filter(|&&(at, card, _, state, _)| {
                     at >= since
                         && state == CardState::New as i64
-                        && deck_ids.contains(&deck)
+                        && seen.as_ref().is_none_or(|s| s.contains(&card))
                 })
                 .map(|r| r.1)
                 .collect::<std::collections::HashSet<i64>>()
@@ -632,22 +625,22 @@ impl App {
         Ok((habits, pace))
     }
 
-    /// The learned cards of these decks as the simulator sees them (days
-    /// from today), and how many are still new.
+    /// The learned cards in reach as the simulator sees them (days from
+    /// today), and how many are still new.
     async fn simulator_cards(
         &self,
         access: &Access,
-        deck_ids: &[i64],
+        reach: &Reach,
     ) -> Result<(Vec<SimCard>, usize)> {
         let clock = access.user.clock();
         // state, stability, difficulty, due, last review, lapses
         type Row = (CardState, Option<f64>, Option<f64>, i64, Option<i64>, i64);
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT state, stability, difficulty, due, last_review, lapses FROM cards
-             WHERE user_id = ? AND suspended = 0 AND deck_id IN (SELECT value FROM json_each(?))",
+             WHERE user_id = ?1 AND suspended = 0 AND (?2 IS NULL OR id IN (SELECT value FROM json_each(?2)))",
         )
         .bind(access.user_id())
-        .bind(id_list(deck_ids))
+        .bind(reach)
         .fetch_all(&self.db)
         .await?;
         let mut existing = Vec::new();
@@ -674,39 +667,30 @@ impl App {
     ///
     /// # Errors
     ///
-    /// - `NotFound` if a deck is given that the access doesn't see.
-    /// - `Internal` if the database fails.
+    /// `Internal` if the database fails.
     pub async fn calibration(
         &self,
         access: &Access,
-        deck_id: Option<i64>,
+        tag: Option<&str>,
     ) -> Result<Calibration> {
         let decay = scheduler::decay_for(&access.user.params())?;
-        let deck_ids: Vec<i64> = match deck_id {
-            Some(id) => vec![self.deck(access, id).await?.id],
-            None => {
-                self.decks(access).await?.into_iter().map(|d| d.id).collect()
-            }
-        };
+        let reach = self.reach(access, tag).await?;
         let mut out = Calibration {
             bins: vec![],
             predicted: 0.0,
             actual: 0.0,
             reviews: 0,
         };
-        if deck_ids.is_empty() {
-            return Ok(out);
-        }
         let sql = "SELECT rating, reviewed_at,
                 json_extract(prev_card, '$.stability'), json_extract(prev_card, '$.last_review')
              FROM review_log
-             WHERE user_id = ? AND reviewed_at >= ? AND rating > 0 AND state_before = 2
+             WHERE user_id = ?1 AND reviewed_at >= ?2 AND rating > 0 AND state_before = 2
                AND items_asked IS NULL AND prev_card IS NOT NULL AND source != 'import'
-               AND deck_id IN (SELECT value FROM json_each(?))";
+               AND (?3 IS NULL OR card_id IN (SELECT value FROM json_each(?3)))";
         let q = sqlx::query_as::<_, (i64, i64, Option<f64>, Option<i64>)>(sql)
             .bind(access.user_id())
             .bind(now() - 365 * 86_400)
-            .bind(id_list(&deck_ids));
+            .bind(reach);
         let mut sums = [(0.0f64, 0i64, 0i64); BANDS.len()];
         for (rating, at, s, last) in q.fetch_all(&self.db).await? {
             let (Some(s), Some(last)) = (s, last) else { continue };

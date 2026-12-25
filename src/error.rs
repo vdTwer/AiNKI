@@ -5,13 +5,13 @@ use std::fmt;
 /// everywhere, so the web and MCP layers map each to one status.
 #[derive(Debug)]
 pub enum AppError {
-    /// The thing doesn't exist, isn't the user's, or lies outside a token's
-    /// decks. All three look the same, so ids say nothing about others.
+    /// The thing doesn't exist, isn't the user's, or is out of a token's
+    /// reach. All three look the same, so ids say nothing about others.
     NotFound,
     /// No valid login or token.
     Unauthorized,
     /// The token may not do this: it is read-only, may not submit reviews,
-    /// or is limited to some decks for an account-wide action.
+    /// or is limited to some tags for an account-wide action.
     Forbidden(String),
     /// The input breaks a rule; the message says which, for the user.
     BadRequest(String),

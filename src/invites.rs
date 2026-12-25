@@ -56,7 +56,7 @@ pub struct Account {
     pub created_at: i64,
     pub invited_by: Option<i64>,
     pub is_admin: bool,
-    pub decks: i64,
+    pub docs: i64,
     pub cards: i64,
     pub reviews_30d: i64,
     pub last_review: Option<i64>,
@@ -195,7 +195,7 @@ impl App {
         let since = now() - 30 * 86_400;
         Ok(sqlx::query_as(
             "SELECT u.id, u.username, u.discriminator, u.created_at, u.invited_by, u.is_admin,
-                (SELECT COUNT(*) FROM decks d WHERE d.user_id = u.id) AS decks,
+                (SELECT COUNT(*) FROM docs d WHERE d.user_id = u.id) AS docs,
                 (SELECT COUNT(*) FROM cards c WHERE c.user_id = u.id) AS cards,
                 (SELECT COUNT(*) FROM review_log r WHERE r.user_id = u.id AND r.reviewed_at >= ? AND r.source != 'import') AS reviews_30d,
                 (SELECT MAX(r.reviewed_at) FROM review_log r WHERE r.user_id = u.id AND r.source != 'import') AS last_review,

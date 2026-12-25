@@ -14,9 +14,11 @@ fn aim(a: f64) -> QuestionSettings {
 async fn a_new_question_starts_with_the_accounts_aim() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Facts", "").await.unwrap();
-    let first =
-        app.create_card(&a, deck.id, NewCard::new("q1", "a")).await.unwrap();
+    let deck = "facts";
+    let first = app
+        .create_card(&a, NewCard::new("q1", "a").tagged(deck))
+        .await
+        .unwrap();
     assert!((first.desired_retention - 0.9).abs() < 1e-9);
     assert_eq!(
         (first.exam_date, first.time_limit, first.typed_answers),
@@ -29,8 +31,10 @@ async fn a_new_question_starts_with_the_accounts_aim() {
         (a.user.learning_steps.as_str(), a.user.relearning_steps.as_str()),
         ("5m", "15m")
     );
-    let second =
-        app.create_card(&a, deck.id, NewCard::new("q2", "a")).await.unwrap();
+    let second = app
+        .create_card(&a, NewCard::new("q2", "a").tagged(deck))
+        .await
+        .unwrap();
     assert!((second.desired_retention - 0.85).abs() < 1e-9);
     // The question already there keeps its own.
     let first = app.card(&a, first.id).await.unwrap();
@@ -57,11 +61,14 @@ async fn the_account_refuses_odd_aims_and_steps() {
 async fn a_higher_aim_brings_a_question_back_sooner() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Facts", "").await.unwrap();
+    let deck = "facts";
     let mut due = vec![];
     for target in [0.80, 0.95] {
         let c = app
-            .create_card(&a, deck.id, NewCard::new(&format!("{target}"), "a"))
+            .create_card(
+                &a,
+                NewCard::new(&format!("{target}"), "a").tagged(deck),
+            )
             .await
             .unwrap();
         app.set_question_settings(
@@ -83,14 +90,14 @@ async fn a_higher_aim_brings_a_question_back_sooner() {
 async fn settings_go_to_a_namespace_and_those_under_it() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let lang = app.create_deck(&a, "Languages", "").await.unwrap();
-    let es = app.create_deck(&a, "Languages::Spanish", "").await.unwrap();
-    // A name that only starts the same is no namespace under it.
-    let other = app.create_deck(&a, "Languages2", "").await.unwrap();
+    let lang = "languages";
+    let es = "languages/spanish";
+    // A tag that only starts the same is no tag under it.
+    let other = "languages2";
     let mut ids = vec![];
-    for d in [&lang, &es, &other] {
+    for t in [lang, es, other] {
         ids.push(
-            app.create_card(&a, d.id, NewCard::new(&d.name, "a"))
+            app.create_card(&a, NewCard::new(t, "a").tagged(t))
                 .await
                 .unwrap()
                 .id,
@@ -100,7 +107,7 @@ async fn settings_go_to_a_namespace_and_those_under_it() {
     let n = app
         .set_question_settings(
             &a,
-            &Questions::Namespace(lang.id),
+            &Questions::Tag(lang.into()),
             &QuestionSettings {
                 exam_date: Some(ExamChange::Set(exam)),
                 time_limit: Some(30),
@@ -124,7 +131,7 @@ async fn settings_go_to_a_namespace_and_those_under_it() {
         exam_date: Some(ExamChange::Clear),
         ..Default::default()
     };
-    app.set_question_settings(&a, &Questions::Namespace(es.id), &clear)
+    app.set_question_settings(&a, &Questions::Tag(es.into()), &clear)
         .await
         .unwrap();
     let c = app.card(&a, ids[1]).await.unwrap();
@@ -136,18 +143,13 @@ async fn settings_go_to_a_namespace_and_those_under_it() {
 async fn settings_go_to_the_questions_written_in_a_doc() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Biology", "").await.unwrap();
+    let deck = "biology";
     let doc = app
-        .create_doc(
-            &a,
-            deck.id,
-            "Leaves",
-            "> [!question] Why are leaves green?\n> Chlorophyll.\n\n> [!question] Why red in autumn?\n> Anthocyanins.",
-        )
+        .create_doc(&a, "Leaves", "> [!question] Why are leaves green?\n> Chlorophyll.\n\n> [!question] Why red in autumn?\n> Anthocyanins.", &tags(deck))
         .await
         .unwrap();
     let loose = app
-        .create_card(&a, deck.id, NewCard::new("Loose?", "a"))
+        .create_card(&a, NewCard::new("Loose?", "a").tagged(deck))
         .await
         .unwrap();
     let n = app
@@ -172,8 +174,9 @@ async fn settings_out_of_range_or_of_someone_else_are_refused() {
     let app = app().await;
     let a = user(&app, "kolja").await;
     let b = user(&app, "anna").await;
-    let deck = app.create_deck(&a, "Facts", "").await.unwrap();
-    let c = app.create_card(&a, deck.id, NewCard::new("q", "a")).await.unwrap();
+    let deck = "facts";
+    let c =
+        app.create_card(&a, NewCard::new("q", "a").tagged(deck)).await.unwrap();
     let mine = Questions::These(vec![c.id]);
     for bad in [
         aim(0.5),
@@ -186,19 +189,24 @@ async fn settings_out_of_range_or_of_someone_else_are_refused() {
             Err(AppError::BadRequest(_))
         ));
     }
-    for theirs in [mine, Questions::Namespace(deck.id)] {
-        assert!(matches!(
-            app.set_question_settings(&b, &theirs, &aim(0.8)).await,
-            Err(AppError::NotFound)
-        ));
-    }
+    assert!(matches!(
+        app.set_question_settings(&b, &mine, &aim(0.8)).await,
+        Err(AppError::NotFound)
+    ));
+    // Someone else's tag holds nothing of theirs.
+    assert_eq!(
+        app.set_question_settings(&b, &Questions::Tag(deck.into()), &aim(0.8))
+            .await
+            .unwrap(),
+        0
+    );
     let c = app.card(&a, c.id).await.unwrap();
     assert!((c.desired_retention - 0.9).abs() < 1e-9);
     // Nothing to set changes nothing.
     assert_eq!(
         app.set_question_settings(
             &a,
-            &Questions::Namespace(deck.id),
+            &Questions::Tag(deck.into()),
             &QuestionSettings::default()
         )
         .await
