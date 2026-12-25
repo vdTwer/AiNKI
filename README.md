@@ -41,7 +41,7 @@ Ready to try it? Jump to the [installation instructions](#installation).
 
 ### Agents
 
-- A full MCP server with 46 tools in the app's own words: questions, open questions, docs, namespace paths, studying with repair after a miss, the coach, stats, imports and sharing. It teaches agents the learning loop: a guide tool with five topics and six prompts (start, study, capture, ask, grow, checkup).
+- A full MCP server with 43 tools in the app's own words: questions with their own settings (aim, exam date, time limit, typed answers, also in bulk), open questions, docs, namespace paths, studying with repair after a miss, the coach, stats, imports and sharing. It teaches agents the learning loop: a guide tool with five topics and six prompts (start, study, capture, ask, grow, checkup).
 - A small REST API to create and read decks and cards and upload images, with the same tokens.
 - Connecting Claude takes the server's URL and one click, through the standard OAuth 2.1 flow. Clients without OAuth use a hand-made token.
 - Access is scoped: read-only, studying, or editing, and all decks or only some. Agents can never change your password or settings, and their reviews are labelled so you can leave them out of FSRS optimization.
