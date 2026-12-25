@@ -159,7 +159,7 @@ async fn a_doc_is_made_written_and_saved() {
 async fn questions_keep_their_markup_on_the_doc_page() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    app.create_deck(&a, "Biology", "", None).await.unwrap();
+    app.create_deck(&a, "Biology", "").await.unwrap();
     let cookie = login_cookie(&app, "kolja").await;
     let res =
         submit(&app, &cookie, "/docs/new", "path=Biology%3A%3ALeaves").await;
