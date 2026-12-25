@@ -1,4 +1,4 @@
-//! The REST API: create and read decks and cards with a Bearer token.
+//! The REST API: create and read tagged questions with a Bearer token.
 
 use super::*;
 use serde_json::{Value, json};
@@ -36,47 +36,24 @@ async fn token(app: &Arc<App>, a: &Access, write: bool) -> String {
 }
 
 #[tokio::test]
-async fn create_and_read_decks_and_cards() {
+async fn create_and_read_tagged_questions() {
     let app = app().await;
     let a = user(&app, "kolja").await;
     let t = token(&app, &a, true).await;
     let t = Some(t.as_str());
 
-    let (s, deck) = call(
-        &app,
-        t,
-        "POST",
-        "/api/v1/decks",
-        Some(json!({ "name": "German" })),
-    )
-    .await;
-    assert_eq!(s, StatusCode::CREATED);
-    assert_eq!(deck["name"], "German");
-    let id = deck["id"].as_i64().unwrap();
-
-    let (s, decks) = call(&app, t, "GET", "/api/v1/decks", None).await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(decks.as_array().unwrap().len(), 1);
-    assert_eq!(decks[0]["id"], id);
-    assert_eq!(decks[0]["total"], 0);
-
-    let (s, got) =
-        call(&app, t, "GET", &format!("/api/v1/decks/{id}"), None).await;
-    assert_eq!(s, StatusCode::OK);
-    assert_eq!(got["name"], "German");
-
     let (s, card) = call(
         &app,
         t,
         "POST",
-        &format!("/api/v1/decks/{id}/cards"),
-        Some(json!({ "front": "Hund", "back": "dog" })),
+        "/api/v1/cards",
+        Some(json!({ "front": "Hund", "back": "dog", "tags": ["German/Animals"] })),
     )
     .await;
-    assert_eq!(s, StatusCode::CREATED);
+    assert_eq!(s, StatusCode::CREATED, "{card}");
     assert_eq!(
-        (card["front"].clone(), card["back"].clone(), card["deck_id"].clone()),
-        (json!("Hund"), json!("dog"), json!(id))
+        (card["front"].clone(), card["back"].clone(), card["tags"].clone()),
+        (json!("Hund"), json!("dog"), json!(["german/animals"]))
     );
     let card_id = card["id"].as_i64().unwrap();
 
@@ -84,7 +61,7 @@ async fn create_and_read_decks_and_cards() {
         &app,
         t,
         "POST",
-        &format!("/api/v1/decks/{id}/cards"),
+        "/api/v1/cards",
         Some(
             json!({ "front": "Pets", "back": "- dog\n- cat", "multi": "list" }),
         ),
@@ -95,18 +72,22 @@ async fn create_and_read_decks_and_cards() {
     assert_eq!(multi["back"], "- {{dog}}\n- {{cat}}");
     assert_eq!(multi["cloze"], true);
     assert_eq!(multi["items"].as_array().unwrap().len(), 2);
+    assert_eq!(multi["tags"], json!([]));
 
-    let (s, list) = call(
-        &app,
-        t,
-        "GET",
-        &format!("/api/v1/decks/{id}/cards?limit=1"),
-        None,
-    )
-    .await;
+    let (s, tags) = call(&app, t, "GET", "/api/v1/tags", None).await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(list["total"], 2);
-    assert_eq!(list["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(tags[0]["tag"], "german/animals");
+    assert_eq!(tags[0]["questions"], 1);
+
+    // A tag finds the questions nested under it too.
+    let (s, list) =
+        call(&app, t, "GET", "/api/v1/cards?tag=german&limit=5", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(list["total"], 1);
+    assert_eq!(list["cards"][0]["id"], card_id);
+    let (_, all) = call(&app, t, "GET", "/api/v1/cards?limit=1", None).await;
+    assert_eq!(all["total"], 2);
+    assert_eq!(all["cards"].as_array().unwrap().len(), 1);
 
     let (s, got) =
         call(&app, t, "GET", &format!("/api/v1/cards/{card_id}"), None).await;
@@ -115,13 +96,29 @@ async fn create_and_read_decks_and_cards() {
 }
 
 #[tokio::test]
+async fn decks_are_gone_and_say_where_to_go() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let t = token(&app, &a, true).await;
+    for (method, path) in [
+        ("GET", "/api/v1/decks"),
+        ("POST", "/api/v1/decks"),
+        ("GET", "/api/v1/decks/3"),
+        ("POST", "/api/v1/decks/3/cards"),
+    ] {
+        let (s, e) = call(&app, Some(&t), method, path, None).await;
+        assert_eq!(s, StatusCode::GONE, "{method} {path}");
+        assert!(e["error"].as_str().unwrap().contains("/api/v1/tags"), "{e}");
+    }
+}
+
+#[tokio::test]
 async fn errors_map_to_statuses() {
     let app = app().await;
     let a = user(&app, "kolja").await;
     let b = user(&app, "anna").await;
-    let deck = app.create_deck(&a, "German", "").await.unwrap();
     let card = app
-        .create_card(&a, deck.id, NewCard::new("Hund", "dog"))
+        .create_card(&a, NewCard::new("Hund", "dog").tagged("german"))
         .await
         .unwrap();
     let w = token(&app, &a, true).await;
@@ -133,89 +130,62 @@ async fn errors_map_to_statuses() {
 
     // No or a wrong token.
     assert_eq!(
-        call(&app, None, "GET", "/api/v1/decks", None).await.0,
+        call(&app, None, "GET", "/api/v1/tags", None).await.0,
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
-        call(&app, Some("ainki_nope"), "GET", "/api/v1/decks", None).await.0,
+        call(&app, Some("ainki_nope"), "GET", "/api/v1/tags", None).await.0,
         StatusCode::UNAUTHORIZED
     );
 
     // Someone else's things don't exist.
     assert_eq!(
-        call(&app, anna, "GET", "/api/v1/decks", None).await.1,
+        call(&app, anna, "GET", "/api/v1/tags", None).await.1,
         json!([])
     );
-    for path in [
-        format!("/api/v1/decks/{}", deck.id),
-        format!("/api/v1/decks/{}/cards", deck.id),
-        format!("/api/v1/cards/{}", card.id),
-    ] {
-        assert_eq!(
-            call(&app, anna, "GET", &path, None).await.0,
-            StatusCode::NOT_FOUND,
-            "{path}"
-        );
-    }
-    let new_card = json!({ "front": "a", "back": "b" });
-    let (s, _) = call(
-        &app,
-        anna,
-        "POST",
-        &format!("/api/v1/decks/{}/cards", deck.id),
-        Some(new_card.clone()),
-    )
-    .await;
-    assert_eq!(s, StatusCode::NOT_FOUND);
+    assert_eq!(
+        call(&app, anna, "GET", "/api/v1/cards?tag=german", None).await.1["total"],
+        0
+    );
+    assert_eq!(
+        call(&app, anna, "GET", &format!("/api/v1/cards/{}", card.id), None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
 
     // A read-only token may look, not write.
     assert_eq!(
-        call(&app, ro, "GET", "/api/v1/decks", None).await.0,
+        call(&app, ro, "GET", "/api/v1/tags", None).await.0,
         StatusCode::OK
     );
-    let (s, e) =
-        call(&app, ro, "POST", "/api/v1/decks", Some(json!({ "name": "x" })))
-            .await;
-    assert_eq!(s, StatusCode::FORBIDDEN);
-    assert!(e["error"].as_str().unwrap().contains("forbidden"), "{e}");
-    let (s, _) = call(
+    let (s, e) = call(
         &app,
         ro,
         "POST",
-        &format!("/api/v1/decks/{}/cards", deck.id),
-        Some(new_card),
+        "/api/v1/cards",
+        Some(json!({ "front": "a", "back": "b" })),
     )
     .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
+    assert!(e["error"].as_str().unwrap().contains("forbidden"), "{e}");
 
-    // Bad input and taken names.
-    let (s, e) =
-        call(&app, w, "POST", "/api/v1/decks", Some(json!({ "name": " " })))
+    // Bad input.
+    let (s, _) =
+        call(&app, w, "POST", "/api/v1/cards", Some(json!({ "back": "b" })))
             .await;
-    assert_eq!(
-        (s, e["error"].clone()),
-        (StatusCode::BAD_REQUEST, json!("deck name is empty"))
-    );
-    let (s, _) = call(
-        &app,
-        w,
-        "POST",
-        "/api/v1/decks",
-        Some(json!({ "name": "German" })),
-    )
-    .await;
-    assert_eq!(s, StatusCode::CONFLICT);
-    let (s, _) = call(
-        &app,
-        w,
-        "POST",
-        &format!("/api/v1/decks/{}/cards", deck.id),
-        Some(json!({ "back": "b" })),
-    )
-    .await;
     assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    let (s, e) = call(
+        &app,
+        w,
+        "POST",
+        "/api/v1/cards",
+        Some(json!({ "front": "a", "back": "b", "tags": ["x".repeat(201)] })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{e}");
     assert_eq!(
-        call(&app, w, "GET", "/api/v1/decks/nope", None).await.0,
+        call(&app, w, "GET", "/api/v1/cards/nope", None).await.0,
         StatusCode::BAD_REQUEST
     );
 }
@@ -241,7 +211,6 @@ async fn upload(
 async fn images_upload_and_go_on_new_cards() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Birds", "").await.unwrap();
     let w = token(&app, &a, true).await;
     let ro = token(&app, &a, false).await;
 
@@ -257,7 +226,7 @@ async fn images_upload_and_go_on_new_cards() {
         &app,
         Some(&w),
         "POST",
-        &format!("/api/v1/decks/{}/cards", deck.id),
+        "/api/v1/cards",
         Some(json!({ "front": "", "back": "Robin", "front_image_id": id })),
     )
     .await;
@@ -268,7 +237,7 @@ async fn images_upload_and_go_on_new_cards() {
         &app,
         Some(&w),
         "POST",
-        &format!("/api/v1/decks/{}/cards", deck.id),
+        "/api/v1/cards",
         Some(json!({ "front": "Which bird?", "back_image_id": id })),
     )
     .await;
@@ -298,7 +267,7 @@ async fn images_upload_and_go_on_new_cards() {
         &app,
         Some(&w),
         "POST",
-        &format!("/api/v1/decks/{}/cards", deck.id),
+        "/api/v1/cards",
         Some(json!({ "front": "x", "back_image_id": "0123456789abcdef0123456789abcdef" })),
     )
     .await;

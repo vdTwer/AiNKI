@@ -113,10 +113,11 @@ fn ids(v: &Value) -> Vec<i64> {
 const TOOLS: &[&str] = &[
     "get_overview",
     "guide",
-    "list_namespaces",
-    "update_namespace",
-    "merge_namespaces",
-    "delete_namespace",
+    "list_tags",
+    "rename_tag",
+    "set_tag_paused",
+    "remove_tag",
+    "tag_questions",
     "list_questions",
     "get_question",
     "add_questions",
@@ -148,8 +149,8 @@ const TOOLS: &[&str] = &[
     "optimize_fsrs",
     "import_csv",
     "import_apkg",
-    "export_namespace_csv",
-    "share_namespace",
+    "export_csv",
+    "share_tag",
     "list_shares",
     "accept_share",
     "decline_share",
@@ -174,7 +175,7 @@ async fn every_tool_speaks_the_apps_words() {
         let description = t["description"].as_str().unwrap_or_default();
         assert!(!description.is_empty(), "{name} has no description");
         assert_eq!(t["inputSchema"]["type"], "object", "{name}");
-        for word in ["card", "deck"] {
+        for word in ["card", "deck", "namespace"] {
             assert!(
                 !description.to_lowercase().contains(word),
                 "{name}'s description says {word}: {description}"
@@ -189,10 +190,12 @@ async fn every_tool_speaks_the_apps_words() {
         rpc(&app, &t, "initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "1" } }))
             .await;
     let instructions = info["result"]["instructions"].as_str().unwrap();
-    for must in ["get_overview", "guide", "namespace", "open question", "doc"] {
+    for must in ["get_overview", "guide", "tag", "open question", "doc"] {
         assert!(instructions.contains(must), "instructions lack {must}");
     }
-    assert!(!instructions.contains("deck") && !instructions.contains("card"));
+    for old in ["deck", "card", "namespace", "::"] {
+        assert!(!instructions.contains(old), "instructions say {old}");
+    }
 }
 
 #[tokio::test]
@@ -210,10 +213,9 @@ async fn the_guide_teaches_each_part_of_the_flow() {
         let text = ok(&app, &t, "guide", json!({ "topic": topic })).await;
         let text = text.as_str().unwrap();
         assert!(text.contains(must), "guide {topic} lacks {must}");
-        assert!(
-            !text.contains("deck") && !text.contains(" card"),
-            "guide {topic} uses the old words"
-        );
+        for old in ["deck", " card", "namespace", "::"] {
+            assert!(!text.contains(old), "guide {topic} says {old}");
+        }
     }
     let e = call(&app, &t, "guide", json!({ "topic": "nonsense" }))
         .await
@@ -237,8 +239,13 @@ async fn prompts_start_each_kind_of_work() {
     assert_eq!(names, ["ask", "capture", "checkup", "grow", "start", "study"]);
     for (name, args, must) in [
         ("start", json!({}), "get_overview"),
-        ("study", json!({ "namespace": "Biology" }), "Biology"),
+        ("study", json!({ "tag": "biology" }), "tagged biology"),
         ("capture", json!({ "source": "RFC 9293" }), "RFC 9293"),
+        (
+            "capture",
+            json!({ "tag": "networks" }),
+            "Tag what you write networks.",
+        ),
         (
             "ask",
             json!({ "question": "Why is the sky blue?" }),
@@ -271,15 +278,15 @@ async fn an_agent_can_run_a_whole_session() {
     let t = t.as_str();
 
     let overview = ok(&app, t, "get_overview", json!({})).await;
-    assert_eq!(overview["permissions"]["all_namespaces"], true);
+    assert_eq!(overview["permissions"]["sees"], "everything");
     assert_eq!(overview["questions_due_now"], 0);
     assert!(
         overview["next_steps"].as_array().is_some_and(|s| !s.is_empty()),
         "a new account is told where to begin: {overview}"
     );
 
-    // Questions, an image and a cloze; writing into a path makes the
-    // namespace. A bad question is reported, not fatal.
+    // Questions, an image and a cloze; writing a tag makes it. A bad
+    // question is reported, not fatal.
     let image =
         ok(&app, t, "upload_image", json!({ "data_base64": format!("data:image/png;base64,{}", png_base64()) })).await;
     let image_id = image["image_id"].as_str().unwrap();
@@ -293,8 +300,8 @@ async fn an_agent_can_run_a_whole_session() {
         &app,
         t,
         "add_questions",
-        json!({ "namespace": " Languages :: Spanish ", "questions": [
-            { "front": "hablar", "back": "to speak", "front_image_id": image_id },
+        json!({ "tags": [" Languages/Spanish "], "questions": [
+            { "front": "hablar", "back": "to speak", "front_image_id": image_id, "tags": ["verbs"] },
             { "front": "comer", "back": "to eat" },
             { "front": "Three verbs", "back": "- {{ser}}\n- {{estar}}\n- {{ir}}" },
             { "front": "", "back": "no front" },
@@ -302,7 +309,7 @@ async fn an_agent_can_run_a_whole_session() {
         ] }),
     )
     .await;
-    assert_eq!(made["namespace"], "Languages::Spanish", "the path is tidied");
+    assert_eq!(made["tags"], json!(["languages/spanish"]), "the tag is tidied");
     assert_eq!(made["added"], 3);
     assert_eq!(made["open_question_ids"].as_array().unwrap().len(), 1);
     assert_eq!(made["errors"].as_array().unwrap().len(), 1);
@@ -311,43 +318,34 @@ async fn an_agent_can_run_a_whole_session() {
         &app,
         t,
         "add_questions",
-        json!({ "namespace": "languages::spanish", "questions": [{ "front": "vivir", "back": "to live" }] }),
+        json!({ "tags": ["languages/spanish"], "questions": [{ "front": "vivir", "back": "to live" }] }),
     )
     .await;
+    let listed_tags = ok(&app, t, "list_tags", json!({})).await;
     assert_eq!(
-        again["namespace"], "Languages::Spanish",
-        "the same path finds the same namespace"
+        listed_tags,
+        json!([
+            { "tag": "languages/spanish", "questions": 4, "open_questions": 1, "docs": 0, "paused": false },
+            { "tag": "verbs", "questions": 1, "open_questions": 0, "docs": 0, "paused": false },
+        ])
     );
-    let spaces = ok(&app, t, "list_namespaces", json!({})).await;
-    assert_eq!(spaces.as_array().unwrap().len(), 1);
-    assert_eq!(spaces[0]["namespace"], "Languages::Spanish");
-    assert_eq!(spaces[0]["open_questions"], 1);
-
-    let renamed = ok(
-        &app,
-        t,
-        "update_namespace",
-        json!({ "namespace": "Languages::Spanish", "description": "Verbs I use" }),
-    )
-    .await;
-    assert_eq!(renamed["description"], "Verbs I use");
     assert!(
-        call(&app, t, "update_namespace", json!({ "namespace": "Nowhere" }))
+        call(&app, t, "add_questions", json!({ "tags": ["a#b"], "questions": [{ "front": "x", "back": "y" }] }))
             .await
             .unwrap_err()
-            .contains("Nowhere"),
-        "an unknown path is named back"
+            .contains("a#b"),
+        "a tag that can't be one is named back"
     );
 
     let listed = ok(
         &app,
         t,
         "list_questions",
-        json!({ "namespace": "Languages::Spanish", "query": "comer" }),
+        json!({ "tag": "languages", "query": "comer" }),
     )
     .await;
-    assert_eq!(listed["total"], 1);
-    assert_eq!(listed["questions"][0]["namespace"], "Languages::Spanish");
+    assert_eq!(listed["total"], 1, "a tag finds the tags under it");
+    assert_eq!(listed["questions"][0]["tags"], json!(["languages/spanish"]));
     let cloze =
         ok(&app, t, "get_question", json!({ "question_id": ids[2] })).await;
     assert_eq!(cloze["cloze"], true);
@@ -356,10 +354,34 @@ async fn an_agent_can_run_a_whole_session() {
         &app,
         t,
         "update_question",
-        json!({ "question_id": ids[1], "back": "to eat (lunch)" }),
+        json!({ "question_id": ids[1], "back": "to eat (lunch)", "tags": ["food", "languages/spanish"] }),
     )
     .await;
     assert_eq!(edited["back"], "to eat (lunch)");
+    assert_eq!(edited["tags"], json!(["food", "languages/spanish"]));
+    let tagged = ok(
+        &app,
+        t,
+        "tag_questions",
+        json!({ "tag": "languages/spanish", "add": ["exam"], "remove": ["food"] }),
+    )
+    .await;
+    assert_eq!(tagged["questions"], 4);
+    assert_eq!(
+        ok(&app, t, "get_question", json!({ "question_id": ids[1] })).await["tags"],
+        json!(["exam", "languages/spanish"])
+    );
+    assert!(
+        call(
+            &app,
+            t,
+            "tag_questions",
+            json!({ "question_ids": [ids[1]], "doc_id": 1, "add": ["x"] })
+        )
+        .await
+        .is_err(),
+        "one kind of target only"
+    );
 
     // A study turn with a plain question and a cloze, then undo.
     let next = ok(&app, t, "get_next_question", json!({})).await;
@@ -413,8 +435,7 @@ async fn an_agent_can_run_a_whole_session() {
     );
 
     let stats =
-        ok(&app, t, "get_stats", json!({ "namespace": "Languages::Spanish" }))
-            .await;
+        ok(&app, t, "get_stats", json!({ "tag": "languages/spanish" })).await;
     assert_eq!(stats["reviews_today"], 1);
     ok(&app, t, "get_insights", json!({})).await;
     ok(&app, t, "get_coach_advice", json!({})).await;
@@ -422,7 +443,7 @@ async fn an_agent_can_run_a_whole_session() {
         &app,
         t,
         "list_questions_needing_attention",
-        json!({ "namespace": "Languages::Spanish" }),
+        json!({ "tag": "languages/spanish" }),
     )
     .await;
     assert!(
@@ -493,24 +514,25 @@ async fn an_agent_can_run_a_whole_session() {
     let e = call(&app, t, "optimize_fsrs", json!({})).await.unwrap_err();
     assert!(e.contains("not enough review history"), "{e}");
 
-    // CSV in (into a new path) and out, and an Anki package that isn't one.
+    // CSV in (with a new tag) and out, and an Anki package that isn't one.
     let imported = ok(
         &app,
         t,
         "import_csv",
-        json!({ "namespace": "Languages::Numbers", "csv": "uno,one\ndos,two\n" }),
+        json!({ "tags": ["languages/numbers"], "csv": "uno,one\ndos,two\n" }),
     )
     .await;
     assert_eq!(imported["questions_imported"], 2);
-    let csv = ok(
-        &app,
-        t,
-        "export_namespace_csv",
-        json!({ "namespace": "Languages::Spanish" }),
-    )
-    .await;
+    let csv =
+        ok(&app, t, "export_csv", json!({ "tag": "languages/spanish" })).await;
     let csv = csv.as_str().unwrap();
-    assert!(csv.starts_with("front,back\n") && csv.contains("hablar"), "{csv}");
+    assert!(
+        csv.starts_with("front,back,tags\n") && csv.contains("hablar"),
+        "{csv}"
+    );
+    assert!(!csv.contains("uno"), "{csv}");
+    let all = ok(&app, t, "export_csv", json!({})).await;
+    assert!(all.as_str().unwrap().contains("uno"), "{all}");
     assert!(
         call(&app, t, "import_apkg", json!({ "data_base64": "%%%" }))
             .await
@@ -518,35 +540,50 @@ async fn an_agent_can_run_a_whole_session() {
         "bad base64"
     );
 
-    // Merging two namespaces into a new path.
-    let merged = ok(
+    // Renaming a tag moves the tags under it; pausing one keeps its
+    // questions out of study.
+    let renamed =
+        ok(&app, t, "rename_tag", json!({ "tag": "languages", "to": "lang" }))
+            .await;
+    assert_eq!(renamed["renamed"], true);
+    let names: Vec<String> = ok(&app, t, "list_tags", json!({}))
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["tag"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(names, ["exam", "lang/numbers", "lang/spanish", "verbs"]);
+    let paused = ok(
         &app,
         t,
-        "merge_namespaces",
-        json!({ "namespaces": ["Languages::Spanish", "Languages::Numbers"], "into": "Languages::All" }),
+        "set_tag_paused",
+        json!({ "tag": "lang/numbers", "paused": true }),
     )
     .await;
-    assert_eq!(merged["namespace"], "Languages::All");
-    assert!(merged["questions"].as_i64().unwrap() >= 2);
+    assert_eq!(paused["paused"], true);
+    assert_eq!(ok(&app, t, "list_tags", json!({})).await[1]["paused"], true);
+    ok(
+        &app,
+        t,
+        "set_tag_paused",
+        json!({ "tag": "lang/numbers", "paused": false }),
+    )
+    .await;
 
     // Sharing: offer, see it from both sides, take it back; offer again and
     // let the other account decline, then accept.
     let share = ok(
         &app,
         t,
-        "share_namespace",
-        json!({ "namespace": "Languages::Spanish", "user": anna.handle() }),
+        "share_tag",
+        json!({ "tag": "lang/spanish", "user": anna.handle() }),
     )
     .await;
     let share_id = share["id"].as_i64().unwrap();
     assert_eq!(
-        ok(
-            &app,
-            t,
-            "list_shares",
-            json!({ "namespace": "Languages::Spanish" })
-        )
-        .await["outgoing"]
+        ok(&app, t, "list_shares", json!({ "tag": "lang/spanish" }))
+            .await["outgoing"]
             .as_array()
             .unwrap()
             .len(),
@@ -559,14 +596,14 @@ async fn an_agent_can_run_a_whole_session() {
     let share = ok(
         &app,
         t,
-        "share_namespace",
-        json!({ "namespace": "Languages::Spanish", "user": anna.handle() }),
+        "share_tag",
+        json!({ "tag": "lang/spanish", "user": anna.handle() }),
     )
     .await;
     let anna_token = token(&app, &Access::web(anna.clone())).await;
     let incoming = ok(&app, &anna_token, "list_shares", json!({})).await;
     assert_eq!(incoming["incoming"][0]["id"], share["id"]);
-    assert_eq!(incoming["incoming"][0]["namespace_name"], "Languages::Spanish");
+    assert_eq!(incoming["incoming"][0]["tag"], "lang/spanish");
     assert_eq!(
         ok(
             &app,
@@ -580,8 +617,8 @@ async fn an_agent_can_run_a_whole_session() {
     let share = ok(
         &app,
         t,
-        "share_namespace",
-        json!({ "namespace": "Languages::Spanish", "user": anna.handle() }),
+        "share_tag",
+        json!({ "tag": "lang/spanish", "user": anna.handle() }),
     )
     .await;
     let copy = ok(
@@ -591,36 +628,43 @@ async fn an_agent_can_run_a_whole_session() {
         json!({ "share_id": share["id"] }),
     )
     .await;
-    assert_eq!(copy["namespace"], "Languages::Spanish");
+    assert_eq!(copy["tag"], "lang/spanish");
 
-    // Deleting a namespace needs an explicit confirm.
+    // Removing a tag needs an explicit confirm, and keeps the questions.
     assert!(
         call(
             &app,
             t,
-            "delete_namespace",
-            json!({ "namespace": "Languages::Spanish", "confirm": false })
+            "remove_tag",
+            json!({ "tag": "lang/spanish", "confirm": false })
         )
         .await
         .is_err()
     );
+    let before =
+        ok(&app, t, "list_questions", json!({})).await["total"].clone();
     let gone = ok(
         &app,
         t,
-        "delete_namespace",
-        json!({ "namespace": "Languages::Spanish", "confirm": true }),
+        "remove_tag",
+        json!({ "tag": "lang/spanish", "confirm": true }),
     )
     .await;
-    assert_eq!(gone["deleted"], true);
-    // Anna's copy is hers and stays.
+    assert_eq!(gone["removed"], true);
+    assert_eq!(ok(&app, t, "list_questions", json!({})).await["total"], before);
     assert_eq!(
-        ok(&app, &anna_token, "list_namespaces", json!({}))
-            .await
-            .as_array()
-            .unwrap()
-            .len(),
-        1
+        ok(&app, t, "list_questions", json!({ "tag": "lang/spanish" })).await["total"],
+        0
     );
+    // Anna's copy is hers and stays, with every tag its questions had.
+    let theirs: Vec<String> = ok(&app, &anna_token, "list_tags", json!({}))
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["tag"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(theirs, ["exam", "lang/spanish", "verbs"]);
 }
 
 #[tokio::test]
@@ -637,13 +681,19 @@ async fn an_agent_writes_docs_whose_questions_are_studied() {
         &app,
         t,
         "create_doc",
-        json!({ "namespace": "Biology", "title": "Cells", "body": body, "tags": ["bio", "#basics"] }),
+        json!({ "title": "Cells", "body": body, "tags": ["bio", "#basics"] }),
     )
     .await;
     let doc_id = doc["id"].as_i64().unwrap();
-    assert_eq!(doc["namespace"], "Biology");
     assert_eq!(doc["tags"], json!(["basics", "bio"]));
     assert_eq!(doc["questions"].as_array().unwrap().len(), 1);
+    assert!(
+        call(&app, t, "create_doc", json!({ "title": "cells" }))
+            .await
+            .unwrap_err()
+            .contains("Cells 2"),
+        "titles are unique, and the error offers one that is free"
+    );
     assert_eq!(doc["open_questions"].as_array().unwrap().len(), 1);
     assert_eq!(doc["questions"][0]["memory"]["kind"], "new");
 
@@ -651,7 +701,7 @@ async fn an_agent_writes_docs_whose_questions_are_studied() {
         &app,
         t,
         "create_doc",
-        json!({ "namespace": "Biology", "title": "Membranes", "body": "Fat in two layers." }),
+        json!({ "title": "Membranes", "body": "Fat in two layers." }),
     )
     .await;
     let by_title =
@@ -676,6 +726,24 @@ async fn an_agent_writes_docs_whose_questions_are_studied() {
     let q = appended["questions"][0]["question_id"].as_i64().unwrap();
     let got = ok(&app, t, "get_question", json!({ "question_id": q })).await;
     assert_eq!(got["doc"]["title"], "Cells");
+    assert_eq!(got["tags"], json!([]), "a doc's question has its own tags");
+    let tagged = ok(
+        &app,
+        t,
+        "tag_questions",
+        json!({ "doc_id": doc_id, "add": ["cells"] }),
+    )
+    .await;
+    assert_eq!(tagged["questions"], 2);
+    assert_eq!(
+        ok(&app, t, "list_questions", json!({ "tag": "cells" })).await["total"],
+        2
+    );
+    assert_eq!(
+        ok(&app, t, "list_docs", json!({ "tag": "cells" })).await,
+        json!([]),
+        "the doc keeps its own tags"
+    );
 
     // Answering the open question writes its answer into the doc.
     let open = appended["open_questions"][0]["id"].as_i64().unwrap();
@@ -712,18 +780,28 @@ async fn an_agent_writes_docs_whose_questions_are_studied() {
         "{missed}"
     );
 
-    // Moving and renaming; deleting needs a confirm.
+    // Renaming rewrites the links to it; deleting needs a confirm.
+    let renamed = ok(
+        &app,
+        t,
+        "update_doc",
+        json!({ "doc_id": other["id"], "title": "Cell membranes" }),
+    )
+    .await;
+    assert_eq!(renamed["title"], "Cell membranes");
+    let cells = ok(&app, t, "get_doc", json!({ "doc_id": doc_id })).await;
+    assert!(
+        cells["body"].as_str().unwrap().contains("[[Cell membranes]]"),
+        "{cells}"
+    );
     let moved = ok(
         &app,
         t,
         "update_doc",
-        json!({ "doc_id": doc_id, "namespace": "Science::Biology", "title": "The cell", "tags": [] }),
+        json!({ "doc_id": doc_id, "title": "The cell", "tags": [] }),
     )
     .await;
-    assert_eq!(
-        (moved["namespace"].as_str(), moved["title"].as_str()),
-        (Some("Science::Biology"), Some("The cell"))
-    );
+    assert_eq!(moved["title"], "The cell");
     assert_eq!(moved["tags"], json!([]));
     assert!(
         call(
@@ -753,7 +831,7 @@ async fn open_questions_are_asked_answered_dropped_and_offered() {
         &app,
         t,
         "add_questions",
-        json!({ "namespace": "Physics", "questions": [
+        json!({ "tags": ["physics"], "questions": [
             { "front": "Why is the sky blue?" },
             { "front": "Why do magnets attract?", "back": "  " },
         ] }),
@@ -764,7 +842,11 @@ async fn open_questions_are_asked_answered_dropped_and_offered() {
 
     let all = ok(&app, t, "list_open_questions", json!({})).await;
     assert_eq!(all.as_array().unwrap().len(), 2);
-    assert_eq!(all[0]["namespace"], "Physics");
+    assert_eq!(all[0]["tags"], json!(["physics"]));
+    assert_eq!(
+        ok(&app, t, "list_open_questions", json!({ "tag": "chemistry" })).await,
+        json!([])
+    );
     assert_eq!(all[0]["readiness"]["kind"], "alone");
     assert_eq!(
         ok(&app, t, "list_open_questions", json!({ "ready_only": true })).await,
@@ -780,6 +862,7 @@ async fn open_questions_are_asked_answered_dropped_and_offered() {
     )
     .await;
     assert_eq!(q["state"], "new");
+    assert_eq!(q["tags"], json!(["physics"]), "answered, it keeps its tags");
     assert_eq!(
         ok(
             &app,
@@ -795,11 +878,7 @@ async fn open_questions_are_asked_answered_dropped_and_offered() {
     // When nothing is due, ready open questions are offered: one that
     // waited 30 days comes whether ready or not.
     let waiting = app
-        .add_open_question(
-            &a,
-            app.decks(&a).await.unwrap()[0].id,
-            "What is light?",
-        )
+        .add_open_question(&a, "What is light?", &tags("physics"))
         .await
         .unwrap();
     sqlx::query("UPDATE open_questions SET created_at = created_at - 40 * 86400 WHERE id = ?")
@@ -820,14 +899,14 @@ async fn open_questions_are_asked_answered_dropped_and_offered() {
 async fn tokens_only_do_what_they_were_given() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let mine = app.create_deck(&a, "Mine", "").await.unwrap();
-    let other = app.create_deck(&a, "Private", "").await.unwrap();
+    let mine = "mine";
+    let other = "private";
     let card = app
-        .create_card(&a, mine.id, NewCard::new("Hund", "dog"))
+        .create_card(&a, NewCard::new("Hund", "dog").tagged(mine))
         .await
         .unwrap();
     let secret = app
-        .create_card(&a, other.id, NewCard::new("secret", "diary"))
+        .create_card(&a, NewCard::new("secret", "diary").tagged(other))
         .await
         .unwrap();
 
@@ -850,25 +929,24 @@ async fn tokens_only_do_what_they_were_given() {
     for (tool, args) in [
         (
             "add_questions",
-            json!({ "namespace": "Mine", "questions": [{ "front": "a", "back": "b" }] }),
+            json!({ "tags": ["mine"], "questions": [{ "front": "a", "back": "b" }] }),
         ),
         (
             "add_questions",
-            json!({ "namespace": "New", "questions": [{ "front": "a", "back": "b" }] }),
+            json!({ "questions": [{ "front": "a", "back": "b" }] }),
         ),
-        (
-            "merge_namespaces",
-            json!({ "namespaces": ["Mine", "Private"], "into": "x" }),
-        ),
+        ("rename_tag", json!({ "tag": "mine", "to": "x" })),
+        ("tag_questions", json!({ "tag": "mine", "add": ["x"] })),
+        ("set_tag_paused", json!({ "tag": "mine", "paused": true })),
         ("update_question", json!({ "question_id": card.id, "back": "cat" })),
         ("delete_questions", json!({ "question_ids": [card.id] })),
         (
             "answer_question",
             json!({ "question_id": card.id, "rating": "good" }),
         ),
-        ("import_csv", json!({ "namespace": "Mine", "csv": "a,b" })),
-        ("create_doc", json!({ "namespace": "Mine", "title": "x" })),
-        ("delete_namespace", json!({ "namespace": "Mine", "confirm": true })),
+        ("import_csv", json!({ "tags": ["mine"], "csv": "a,b" })),
+        ("create_doc", json!({ "title": "x" })),
+        ("remove_tag", json!({ "tag": "mine", "confirm": true })),
     ] {
         let r = call(&app, ro, tool, args).await;
         let r = match r {
@@ -884,18 +962,26 @@ async fn tokens_only_do_what_they_were_given() {
     }
     assert_eq!(app.card(&a, card.id).await.unwrap().back, "dog");
 
-    // One namespace only: the other and its questions don't exist for it,
-    // and it can't make new ones.
+    // One tag only: what carries none of its tags doesn't exist for it,
+    // what it writes carries its tag, and it can't act on the whole
+    // account.
     let (_, narrow) = app
-        .create_token(a.user_id(), "narrow", true, true, Some(vec![mine.id]))
+        .create_token(
+            a.user_id(),
+            "narrow",
+            true,
+            true,
+            Some(vec![mine.into()]),
+        )
         .await
         .unwrap();
     let narrow = narrow.as_str();
-    let spaces = ok(&app, narrow, "list_namespaces", json!({})).await;
-    assert_eq!(spaces.as_array().unwrap().len(), 1);
+    let tags_seen = ok(&app, narrow, "list_tags", json!({})).await;
+    assert_eq!(tags_seen.as_array().unwrap().len(), 1);
+    assert_eq!(tags_seen[0]["tag"], "mine");
     assert_eq!(
-        ok(&app, narrow, "get_overview", json!({})).await["permissions"]["all_namespaces"],
-        false
+        ok(&app, narrow, "get_overview", json!({})).await["permissions"]["sees"],
+        json!({ "only_tags": ["mine"] })
     );
     assert!(
         call(&app, narrow, "get_question", json!({ "question_id": secret.id }))
@@ -908,35 +994,44 @@ async fn tokens_only_do_what_they_were_given() {
         0
     );
     assert!(
-        call(
-            &app,
-            narrow,
-            "update_question",
-            json!({ "question_id": card.id, "namespace": "Private" })
-        )
-        .await
-        .is_err(),
-        "can't move questions out"
+        !ok(&app, narrow, "export_csv", json!({}))
+            .await
+            .as_str()
+            .unwrap()
+            .contains("diary"),
+        "an export holds only what it sees"
     );
-    let e = call(
+    let made = ok(
         &app,
         narrow,
         "add_questions",
-        json!({ "namespace": "Private", "questions": [{ "front": "a", "back": "b" }] }),
+        json!({ "tags": ["elsewhere"], "questions": [{ "front": "a", "back": "b" }] }),
     )
-    .await
-    .unwrap_err();
-    assert!(e.contains("Private"), "{e}");
-    assert!(
-        call(
-            &app,
-            narrow,
-            "add_questions",
-            json!({ "namespace": "Brand new", "questions": [{ "front": "a", "back": "b" }] }),
-        )
-        .await
-        .is_err()
+    .await;
+    let written = made["question_ids"][0].as_i64().unwrap();
+    assert_eq!(
+        app.card_tags(&a, written).await.unwrap(),
+        ["elsewhere", "mine"],
+        "what it writes stays in its reach"
     );
+    // Taking its own tag off would put the question out of reach: the tag
+    // stays.
+    ok(
+        &app,
+        narrow,
+        "update_question",
+        json!({ "question_id": card.id, "tags": [] }),
+    )
+    .await;
+    assert_eq!(app.card_tags(&a, card.id).await.unwrap(), ["mine"]);
+    for (tool, args) in [
+        ("rename_tag", json!({ "tag": "mine", "to": "x" })),
+        ("share_tag", json!({ "tag": "mine", "user": "kolja#0000" })),
+        ("optimize_fsrs", json!({})),
+    ] {
+        let e = call(&app, narrow, tool, args).await.unwrap_err();
+        assert!(e.contains("limited"), "{tool}: {e}");
+    }
     let next = ok(&app, narrow, "get_next_question", json!({})).await;
     assert_eq!(next["question"]["id"], card.id);
 
@@ -957,89 +1052,63 @@ async fn tokens_only_do_what_they_were_given() {
 }
 
 #[tokio::test]
-async fn an_agent_can_pause_and_resume_a_namespace() {
+async fn an_agent_can_pause_and_resume_a_tag() {
     let app = app().await;
     let a = user(&app, "kolja").await;
     let t = token(&app, &a).await;
     let t = t.as_str();
-    ok(&app, t, "add_questions", json!({ "namespace": "Spanish", "questions": [{ "front": "hablar", "back": "to speak" }] }))
+    ok(&app, t, "add_questions", json!({ "tags": ["languages/spanish"], "questions": [{ "front": "hablar", "back": "to speak" }] }))
         .await;
 
-    let paused = ok(
+    // Pausing a broader tag pauses what is under it.
+    ok(
         &app,
         t,
-        "update_namespace",
-        json!({ "namespace": "Spanish", "status": "paused" }),
+        "set_tag_paused",
+        json!({ "tag": "languages", "paused": true }),
     )
     .await;
-    assert_eq!(paused["status"], "paused");
     let next = ok(&app, t, "get_next_question", json!({})).await;
     assert!(
         next.get("question").is_none_or(Value::is_null),
-        "a paused namespace is not studied: {next}"
+        "a paused tag is not studied: {next}"
     );
-    let listed = ok(&app, t, "list_namespaces", json!({})).await;
-    assert_eq!(listed[0]["status"], "paused");
-
-    let back = ok(
+    ok(
         &app,
         t,
-        "update_namespace",
-        json!({ "namespace": "Spanish", "status": "active", "rename_to": "Languages::Spanish" }),
+        "set_tag_paused",
+        json!({ "tag": "languages", "paused": false }),
     )
     .await;
-    assert_eq!(
-        (back["status"].as_str(), back["namespace"].as_str()),
-        (Some("active"), Some("Languages::Spanish"))
-    );
     let next = ok(&app, t, "get_next_question", json!({})).await;
     assert_eq!(next["question"]["front"], "hablar");
-    assert!(
-        call(
-            &app,
-            t,
-            "update_namespace",
-            json!({ "namespace": "Languages::Spanish", "status": "asleep" })
-        )
-        .await
-        .is_err()
-    );
 }
 
 #[tokio::test]
-async fn empty_namespaces_are_not_listed() {
-    let app = app().await;
-    let a = user(&app, "kolja").await;
-    app.create_deck(&a, "Left empty", "").await.unwrap();
-    let t = token(&app, &a).await;
-    let t = t.as_str();
-    assert_eq!(ok(&app, t, "list_namespaces", json!({})).await, json!([]));
-    assert_eq!(
-        ok(&app, t, "get_overview", json!({})).await["namespaces"],
-        json!([])
-    );
-    // Writing into its path finds it again rather than making another.
-    ok(&app, t, "add_questions", json!({ "namespace": "left empty", "questions": [{ "front": "a", "back": "b" }] }))
-        .await;
-    let listed = ok(&app, t, "list_namespaces", json!({})).await;
-    assert_eq!(listed[0]["namespace"], "Left empty");
-}
-
-#[tokio::test]
-async fn no_path_is_the_top_level() {
+async fn untagged_is_a_filter_of_its_own() {
     let app = app().await;
     let a = user(&app, "kolja").await;
     let t = token(&app, &a).await;
     let t = t.as_str();
-    let made = ok(&app, t, "add_questions", json!({ "namespace": " :: ", "questions": [{ "front": "a", "back": "b" }] }))
-        .await;
-    assert_eq!(made["namespace"], "");
-    let again = ok(&app, t, "add_questions", json!({ "namespace": "", "questions": [{ "front": "c", "back": "d" }] }))
-        .await;
-    assert_eq!(again["added"], 1);
-    let listed =
-        ok(&app, t, "list_questions", json!({ "namespace": "" })).await;
-    assert_eq!(listed["total"], 2, "both went into the one top level");
+    ok(
+        &app,
+        t,
+        "add_questions",
+        json!({ "questions": [{ "front": "a", "back": "b" }] }),
+    )
+    .await;
+    ok(
+        &app,
+        t,
+        "add_questions",
+        json!({ "tags": ["x"], "questions": [{ "front": "c", "back": "d" }] }),
+    )
+    .await;
+    let loose =
+        ok(&app, t, "list_questions", json!({ "untagged": true })).await;
+    assert_eq!(loose["total"], 1);
+    assert_eq!(loose["questions"][0]["front"], "a");
+    assert_eq!(ok(&app, t, "get_overview", json!({})).await["tags_total"], 1);
 }
 
 #[tokio::test]
@@ -1058,7 +1127,7 @@ async fn each_question_carries_its_own_settings() {
         &app,
         t,
         "add_questions",
-        json!({ "namespace": "Law", "questions": [
+        json!({ "tags": ["law"], "questions": [
             { "front": "Article 1?", "back": "Dignity.", "aim": 0.95, "exam_date": "2099-06-30", "time_limit": 20, "typed_answers": true },
             { "front": "Article 2?", "back": "Freedom." },
         ] }),
@@ -1076,7 +1145,7 @@ async fn each_question_carries_its_own_settings() {
     assert_eq!(plain["settings"]["aim"], 0.9, "the default aim");
     assert!(plain["settings"]["exam_date"].is_null());
 
-    // One question, then in bulk: by ids, a doc, a namespace.
+    // One question, then in bulk: by ids, a doc, a tag.
     let one = ok(
         &app,
         t,
@@ -1089,7 +1158,7 @@ async fn each_question_carries_its_own_settings() {
         &app,
         t,
         "create_doc",
-        json!({ "namespace": "Law", "title": "Basic law", "body": "> [!question] Article 3?\n> Equality." }),
+        json!({ "title": "Basic law", "tags": ["law"], "body": "> [!question] Article 3?\n> Equality." }),
     )
     .await;
     let in_doc = doc["questions"][0]["question_id"].as_i64().unwrap();
@@ -1105,10 +1174,10 @@ async fn each_question_carries_its_own_settings() {
         &app,
         t,
         "set_question_settings",
-        json!({ "namespace": "Law", "typed_answers": false, "time_limit": 0 }),
+        json!({ "tag": "law", "typed_answers": false, "time_limit": 0 }),
     )
     .await;
-    assert_eq!(r["updated"], 3);
+    assert_eq!(r["updated"], 2, "the doc's tag is not its question's");
     let r = ok(
         &app,
         t,
@@ -1130,11 +1199,11 @@ async fn each_question_carries_its_own_settings() {
 
     // Bad values and unclear targets are refused.
     for args in [
-        json!({ "namespace": "Law", "aim": 1.5 }),
-        json!({ "namespace": "Law", "exam_date": "soon" }),
+        json!({ "tag": "law", "aim": 1.5 }),
+        json!({ "tag": "law", "exam_date": "soon" }),
         json!({ "aim": 0.9 }),
-        json!({ "namespace": "Law", "doc_id": doc["id"], "aim": 0.9 }),
-        json!({ "namespace": "Law" }),
+        json!({ "tag": "law", "doc_id": doc["id"], "aim": 0.9 }),
+        json!({ "tag": "law" }),
     ] {
         assert!(
             call(&app, t, "set_question_settings", args.clone()).await.is_err(),
