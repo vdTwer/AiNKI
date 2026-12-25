@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     merge::MergeInput,
-    service::{CardInput, DocEdit, Patch},
+    service::{CardFilter, CardInput, DocEdit, Patch, PresetInput},
 };
 
 async fn write(app: &App, a: &Access, id: i64, body: &str) {
@@ -160,6 +160,59 @@ async fn an_answered_open_question_becomes_a_card() {
 }
 
 #[tokio::test]
+async fn an_answer_rewritten_while_saving_keeps_its_card() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let doc = app
+        .create_doc(&a, bio.id, "Cells", "> [!question] Q?\n> > answer")
+        .await
+        .unwrap();
+    let card = app.doc_cards(&a, doc.id).await.unwrap().remove(0);
+    // The answer cleared to write it again, saved on its own in between:
+    // still the card, no open question, nothing left behind.
+    write(&app, &a, doc.id, "> [!question] Q?\n> ").await;
+    assert_eq!(
+        held(&app, &a, doc.id).await,
+        (pairs(&[("Q?", "> answer")]), vec![])
+    );
+    write(&app, &a, doc.id, "> [!question] Q?\n> answer").await;
+    let cards = app.doc_cards(&a, doc.id).await.unwrap();
+    assert_eq!(
+        cards.iter().map(|c| (c.id, c.back.as_str())).collect::<Vec<_>>(),
+        [(card.id, "answer")]
+    );
+    let (_, total) = app.list_cards(&a, &CardFilter::default()).await.unwrap();
+    assert_eq!(total, 1);
+}
+
+#[tokio::test]
+async fn a_card_without_its_answer_in_the_doc_writes_back_in_place() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let doc = app
+        .create_doc(
+            &a,
+            bio.id,
+            "Cells",
+            "> [!question] Q?\n> A\n\n> [!question] R?\n> B",
+        )
+        .await
+        .unwrap();
+    let q = app.doc_cards(&a, doc.id).await.unwrap().remove(0);
+    write(&app, &a, doc.id, "> [!question] Q?\n\n> [!question] R?\n> B").await;
+    // Edited in the app, it lands on its own question, not on R.
+    let input =
+        CardInput { back: Some("A again".into()), ..CardInput::default() };
+    app.update_card(&a, q.id, input).await.unwrap();
+    assert_eq!(
+        app.doc(&a, doc.id).await.unwrap().body,
+        "> [!question] Q?\n> A again\n\n> [!question] R?\n> B"
+    );
+}
+
+#[tokio::test]
 async fn a_question_taken_out_leaves_its_card() {
     let app = app().await;
     let a = user(&app, "kolja").await;
@@ -277,4 +330,74 @@ async fn merging_decks_keeps_questions_in_their_docs() {
         app.doc_open_questions(&a, doc.id).await.unwrap()[0].deck_id,
         deck.id
     );
+}
+
+#[tokio::test]
+async fn a_question_written_today_leaves_the_day_as_it_was() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let preset = app
+        .create_preset(
+            &a,
+            Some("standard"),
+            PresetInput { new_per_day: Some(1), ..Default::default() },
+        )
+        .await
+        .unwrap();
+    let bio =
+        app.create_deck(&a, "Biology", "", Some(preset.id)).await.unwrap();
+    let plain = app
+        .create_card(&a, bio.id, NewCard::new("Plain?", "Yes"))
+        .await
+        .unwrap();
+    let doc = app
+        .create_doc(&a, bio.id, "Cells", "> [!question] Q?\n> A")
+        .await
+        .unwrap();
+    let open = app.add_open_question(&a, bio.id, "Why?").await.unwrap();
+    app.answer_open_question(&a, open.id, "Because.").await.unwrap();
+    // Written by the learner, so no first look; not a new one introduced
+    // today either: the day's new question and the count stay.
+    let s = &app.deck_summaries(&a).await.unwrap()[0];
+    assert_eq!((s.new_today, s.due_total()), (1, 1));
+    assert_eq!(app.session_progress(&a, None).await.unwrap(), (0, 1));
+    let next = app.next_card(&a, None).await.unwrap().unwrap();
+    assert_eq!((next.card.id, next.remaining), (plain.id, 1));
+    // Tested from tomorrow, like any card being learned.
+    let doc_card = app.doc_cards(&a, doc.id).await.unwrap().remove(0);
+    assert!(!doc_card.first_look());
+    assert!(doc_card.due > now() + 80_000);
+}
+
+#[tokio::test]
+async fn questions_written_before_leave_today_as_well() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let doc = app
+        .create_doc(&a, bio.id, "Cells", "> [!question] Q?\n> A")
+        .await
+        .unwrap();
+    let written = app.doc_cards(&a, doc.id).await.unwrap().remove(0);
+    let looked =
+        app.create_card(&a, bio.id, NewCard::new("L?", "x")).await.unwrap();
+    app.look_card(&a, looked.id, None).await.unwrap();
+    // As the old code marked a written question: looked at when made.
+    sqlx::query(
+        "UPDATE cards SET first_look_at = created_at, due = created_at + 86400 WHERE id = ?",
+    )
+    .bind(written.id)
+    .execute(&app.db)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!("../../migrations/0031_written_questions.sql"))
+        .execute(&app.db)
+        .await
+        .unwrap();
+    let w = app.card(&a, written.id).await.unwrap();
+    assert_eq!(w.first_look_at, Some(0));
+    assert_eq!(w.due, w.created_at + 86_400);
+    // A first look in studying stays as it was.
+    let l = app.card(&a, looked.id).await.unwrap();
+    assert!(l.first_look_at.is_some_and(|t| t > 0));
 }
