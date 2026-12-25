@@ -8,7 +8,8 @@
 //!   namespace asked.
 //! - Paused and archived namespaces pause their tag; a token limited to
 //!   namespaces is limited to their tags (and revoked when none is left);
-//!   an offer to share a namespace offers its tag.
+//!   an offer to share a namespace offers its tag; a namespace's
+//!   description becomes its tag's.
 //! - A doc title is unique among a person's docs from now on: where two
 //!   namespaces held the same title, the oldest doc keeps it and the others
 //!   are named after their tag, `Cells (chemistry)`. Every link that named
@@ -21,6 +22,14 @@ use ainki_core::{doc as core_doc, tag};
 use sqlx::types::Json;
 
 use crate::{error::Result, now};
+
+/// The table of tags' descriptions, as migration 0037 makes it.
+const TAG_NOTES: &str = "CREATE TABLE IF NOT EXISTS tag_notes (
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    tag         TEXT    NOT NULL,
+    description TEXT    NOT NULL,
+    PRIMARY KEY (user_id, tag)
+) WITHOUT ROWID";
 
 /// A namespace's tag: its path in lower case with `/` between the parts,
 /// each part's characters that a tag can't hold made `-`. `None` for the
@@ -124,15 +133,19 @@ pub async fn from_namespaces(db: &sqlx::SqlitePool) -> Result<()> {
         return Ok(());
     }
     let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
-    let decks: Vec<(i64, i64, String, String)> =
-        sqlx::query_as("SELECT id, user_id, name, status FROM decks")
-            .fetch_all(&mut *tx)
-            .await?;
+    // Migration 0037 makes this table too; it is made here first so the
+    // namespaces' descriptions survive the step (v3.3.0 dropped them).
+    sqlx::query(TAG_NOTES).execute(&mut *tx).await?;
+    let decks: Vec<(i64, i64, String, String, String)> = sqlx::query_as(
+        "SELECT id, user_id, name, status, description FROM decks ORDER BY id",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
     let tag_of: HashMap<i64, Option<String>> = decks
         .iter()
-        .map(|(id, _, name, _)| (*id, of_namespace(name)))
+        .map(|(id, _, name, ..)| (*id, of_namespace(name)))
         .collect();
-    for (id, user_id, _, status) in &decks {
+    for (id, user_id, _, status, description) in &decks {
         let Some(Some(t)) = tag_of.get(id) else { continue };
         for sql in [
             "INSERT OR IGNORE INTO card_tags (card_id, tag) SELECT id, ?1 FROM cards WHERE deck_id = ?2",
@@ -141,6 +154,17 @@ pub async fn from_namespaces(db: &sqlx::SqlitePool) -> Result<()> {
             "INSERT OR IGNORE INTO api_token_tags (token_id, tag) SELECT token_id, ?1 FROM api_token_decks WHERE deck_id = ?2",
         ] {
             sqlx::query(sql).bind(t).bind(id).execute(&mut *tx).await?;
+        }
+        if !description.trim().is_empty() {
+            // Two namespaces that make one tag: the older one's stays.
+            sqlx::query(
+                "INSERT OR IGNORE INTO tag_notes (user_id, tag, description) VALUES (?, ?, ?)",
+            )
+            .bind(user_id)
+            .bind(t)
+            .bind(description.trim())
+            .execute(&mut *tx)
+            .await?;
         }
         if status != "active" {
             sqlx::query("INSERT OR IGNORE INTO paused_tags (user_id, tag) VALUES (?, ?)")
@@ -321,4 +345,92 @@ mod tests {
         assert_eq!(of_namespace(""), None);
         assert_eq!(of_namespace("!!"), None);
     }
+}
+
+/// What [`restore_descriptions`] did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Restored {
+    /// Descriptions written to a tag that had none.
+    pub written: usize,
+    /// Tags that have a description already, which stays.
+    pub kept: usize,
+    /// Rows with no description, of the top level, or of an unknown user.
+    pub skipped: usize,
+    /// A user's tag found with different descriptions, each listed; none
+    /// is written, since nothing says which is the latest.
+    pub conflicts: Vec<(i64, String, Vec<String>)>,
+}
+
+/// Gives tags back the descriptions of the namespaces they came from, as
+/// found in an old database by `recover_descriptions.py`: one JSON object
+/// per line with `user_id`, `name` and `description`. A tag that has a
+/// description keeps it.
+///
+/// # Errors
+///
+/// - `BadRequest` naming the line that isn't such an object.
+/// - `Internal` if the database fails.
+pub async fn restore_descriptions(
+    db: &sqlx::SqlitePool,
+    lines: &str,
+) -> Result<Restored> {
+    #[derive(serde::Deserialize)]
+    struct Line {
+        user_id: i64,
+        name: String,
+        description: String,
+    }
+    let mut done = Restored::default();
+    let mut found: std::collections::BTreeMap<(i64, String), Vec<String>> =
+        std::collections::BTreeMap::new();
+    for (n, line) in
+        lines.lines().enumerate().filter(|(_, l)| !l.trim().is_empty())
+    {
+        let l: Line = serde_json::from_str(line).map_err(|e| {
+            crate::error::AppError::bad(format!("line {}: {e}", n + 1))
+        })?;
+        let description = l.description.trim();
+        match of_namespace(&l.name) {
+            Some(t) if !description.is_empty() => {
+                let seen = found.entry((l.user_id, t)).or_default();
+                if !seen.iter().any(|d| d == description) {
+                    seen.push(description.to_string());
+                }
+            }
+            _ => done.skipped += 1,
+        }
+    }
+    let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+    for ((user_id, t), descriptions) in found {
+        if let [description] = descriptions.as_slice() {
+            let user: bool = sqlx::query_scalar(
+                "SELECT COUNT(*) > 0 FROM users WHERE id = ?",
+            )
+            .bind(user_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !user {
+                done.skipped += 1;
+                continue;
+            }
+            let wrote = sqlx::query(
+                "INSERT OR IGNORE INTO tag_notes (user_id, tag, description) VALUES (?, ?, ?)",
+            )
+            .bind(user_id)
+            .bind(&t)
+            .bind(description)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            if wrote == 1 {
+                done.written += 1;
+            } else {
+                done.kept += 1;
+            }
+        } else {
+            done.conflicts.push((user_id, t, descriptions));
+        }
+    }
+    tx.commit().await?;
+    Ok(done)
 }

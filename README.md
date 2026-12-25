@@ -12,7 +12,7 @@ Ready to try it? Jump to the [installation instructions](#installation).
 
 - Cards are a front and a back. Each side is Markdown plus one optional image, with no note types or templates to learn.
 - Clozes turn a back with several things to recall into separate parts: mark each one `{{like this}}` (or select it and press Ctrl M), whether a few words in a sentence, a list item, or a whole paragraph or section. After the reveal you tap what you remembered, every part gets its own schedule, and the next round asks only for what you missed.
-- Questions and docs carry tags, as many as fit (up to 32), and tags nest with a slash: `languages/spanish` is found under `languages` too. A question in a doc keeps its own tags and doesn't take the doc's. Tag a question where you add it or on its own page; the tags field on Add starts empty each time. A tag's page studies, pauses, renames, shares, exports or removes it, and sets how all its questions are asked. Pausing rests its questions with their progress until you resume it; questions you suspended by hand stay suspended. Renaming onto a tag that exists joins the two.
+- Questions and docs carry tags, as many as fit (up to 32), and tags nest with a slash: `languages/spanish` is found under `languages` too. A question in a doc keeps its own tags and doesn't take the doc's. Tag a question where you add it or on its own page; the tags field on Add starts empty each time. A tag's page shows its description (what its questions should teach), studies, pauses, renames, shares, exports or removes it, and sets how all its questions are asked. Pausing rests its questions with their progress until you resume it; questions you suspended by hand stay suspended. Renaming onto a tag that exists joins the two.
 - A tag can be shared by handle (`name#1234`). The other person gets their own copy of its questions and docs, with fresh progress.
 - Docs are Markdown notes with a title of their own, one title per account. New doc opens one at once. They link to each other with `[[Title]]` (`[[Title#Heading]]` for a heading), carry a set of tags under their title, and show what links to them. Renaming a doc rewrites the links to it. A question in a doc (`> [!question] Why are leaves green?`, Alt+Q makes one) is a question when it has an answer under it and an open question until then; editing either the question or the doc changes the other. The editor renders every block except the one you are writing, completes titles after `[[`, and saves as you type.
 - Open questions are questions you want to be able to answer but can't yet: add one with the answer left empty, ask one in Library, or write one in a doc. They are never scheduled. Library lists every doc, by tag if you like, and, under Open, every open question to answer in place, drop, or start a doc with; the ones ready first are those whose neighbors in linked docs you already know well.
@@ -40,7 +40,7 @@ Ready to try it? Jump to the [installation instructions](#installation).
 
 ### Agents
 
-- A full MCP server with 44 tools in the app's own words: questions with their own settings (aim, exam date, time limit, typed answers, also in bulk), open questions, docs, tags, studying with repair after a miss, the coach, stats, imports and sharing. It teaches agents the learning loop: a guide tool with five topics and six prompts (start, study, capture, ask, grow, checkup).
+- A full MCP server with 45 tools in the app's own words: questions with their own settings (aim, exam date, time limit, typed answers, also in bulk), open questions, docs, tags, studying with repair after a miss, the coach, stats, imports and sharing. It teaches agents the learning loop: a guide tool with five topics and six prompts (start, study, capture, ask, grow, checkup).
 - A small REST API to create and read questions, list tags and upload images, with the same tokens.
 - Connecting Claude takes the server's URL and one click, through the standard OAuth 2.1 flow. Clients without OAuth use a hand-made token.
 - Access is scoped: read-only, studying, or editing, and everything or only some tags. Agents can never change your password or settings, and their reviews are labelled so you can leave them out of FSRS optimization.
@@ -196,6 +196,8 @@ Everything is in the volume: `ainki.db` (SQLite) and `media/`. To make a consist
 docker compose stop && docker run --rm -v ainki_ainki-data:/data -v "$PWD":/backup debian:trixie-slim tar czf /backup/ainki-backup.tgz -C /data . && docker compose start
 ```
 
+v3.3.0 dropped namespace descriptions in its upgrade; later versions turn them into tag descriptions. If you ran v3.3.0, a copy of the database from before it, or a raw copy taken soon after (the dropped rows linger in free pages for a while), can bring them back: `python3 tools/recover_descriptions.py ainki.db ainki.db-wal > found.jsonl` finds them and writes JSON lines, and `ainki restore-tag-descriptions <file>` gives each tag its old namespace's description, never replacing one you wrote since.
+
 ### Connect Claude (or any MCP client)
 
 AiNKI must be reachable on a public HTTPS address (set `AINKI_PUBLIC_URL`). Then:
@@ -228,7 +230,7 @@ A small JSON API for scripts. It only creates and reads; there is no edit or del
 
 | Method | Path | Body or query |
 | --- | --- | --- |
-| `GET` | `/api/v1/tags` | answers `[{ "tag", "questions", "open_questions", "docs", "paused" }]` |
+| `GET` | `/api/v1/tags` | answers `[{ "tag", "questions", "open_questions", "docs", "paused", "description" }]` |
 | `GET` | `/api/v1/cards` | `?tag=&query=&state=&limit=&offset=` (a tag finds the tags nested under it too) |
 | `POST` | `/api/v1/cards` | `{ "front", "back"?, "tags"?, "front_image_id"?, "back_image_id"? }` (a back that marks parts `{{like this}}` makes a cloze; the older `"multi": "list"`, `"sections"` or `"parts"` still works and marks those for you) |
 | `GET` | `/api/v1/cards/{id}` | |

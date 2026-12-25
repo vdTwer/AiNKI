@@ -383,6 +383,16 @@ async fn a_v1_database_upgrades_without_losing_anything() {
     .await
     .unwrap();
 
+    // A namespace's description becomes its tag's.
+    let golden = "Golden questions:\n- How do I order food in Spanish?";
+    sqlx::query(
+        "UPDATE decks SET description = ? WHERE name = 'Languages::Spanish'",
+    )
+    .bind(golden)
+    .execute(&db)
+    .await
+    .unwrap();
+
     // What production does on the first v2 start.
     crate::migrate(&db).await.unwrap();
     let app = Arc::new(App::new(db.clone(), config()));
@@ -411,6 +421,12 @@ async fn a_v1_database_upgrades_without_losing_anything() {
         .collect();
     assert_eq!(tags_after, expected);
     assert!(expected.iter().any(|(_, t)| t == "languages/spanish"));
+    let notes: Vec<(String, String)> =
+        sqlx::query_as("SELECT tag, description FROM tag_notes ORDER BY tag")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    assert_eq!(notes, [("languages/spanish".to_string(), golden.to_string())]);
     assert_eq!(
         count("SELECT COUNT(*) FROM sqlite_master WHERE name = 'decks'").await,
         0

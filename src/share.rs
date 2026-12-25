@@ -430,6 +430,26 @@ impl App {
         for (front, Json(open_tags)) in opens {
             self.add_open_question(access, &front, &open_tags).await?;
         }
+        self.copy_shared_descriptions(access, share).await
+    }
+
+    /// The descriptions of the shared tag and those under it, where the
+    /// recipient has none of their own.
+    async fn copy_shared_descriptions(
+        &self,
+        access: &Access,
+        share: &IncomingShare,
+    ) -> Result<()> {
+        sqlx::query(concat!(
+            "INSERT OR IGNORE INTO tag_notes (user_id, tag, description)
+             SELECT ?1, tag, description FROM tag_notes WHERE user_id = ?2 AND ",
+            crate::service::under!("tag", "3")
+        ))
+        .bind(access.user_id())
+        .bind(share.from_user)
+        .bind(&share.tag)
+        .execute(&self.db)
+        .await?;
         Ok(())
     }
 

@@ -408,6 +408,14 @@ pub struct RenameTagParams {
 }
 
 #[derive(Deserialize, JsonSchema)]
+pub struct DescribeTagParams {
+    pub tag: String,
+    /// What its questions should teach, such as the questions a learner
+    /// should be able to answer in the end. Empty clears it.
+    pub description: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
 pub struct PauseTagParams {
     pub tag: String,
     /// true: none of its questions are studied until it is resumed. false
@@ -838,7 +846,7 @@ impl AinkiMcp {
     }
 
     #[tool(
-        description = "List the tags in use, each with how many questions, open questions and docs carry it, and whether it is paused. Tags nest with / (science/biology is under science); a filter by a tag takes in the tags under it."
+        description = "List the tags in use, each with how many questions, open questions and docs carry it, whether it is paused, and its description (what its questions should teach; empty if none). Tags nest with / (science/biology is under science); a filter by a tag takes in the tags under it."
     )]
     async fn list_tags(
         &self,
@@ -859,6 +867,24 @@ impl AinkiMcp {
         let a = access(&parts)?;
         self.app.rename_tag(&a, &p.tag, &p.to).await.map_err(err)?;
         text(json!({ "renamed": true, "tag": p.to.trim() }))
+    }
+
+    #[tool(
+        description = "Write what a tag's questions should teach, shown under the tag's name; an empty description clears it. Markdown, at most 2,000 characters."
+    )]
+    async fn describe_tag(
+        &self,
+        Parameters(p): Parameters<DescribeTagParams>,
+        Extension(parts): Extension<Parts>,
+    ) -> ToolResult {
+        let a = access(&parts)?;
+        self.app
+            .set_tag_description(&a, &p.tag, &p.description)
+            .await
+            .map_err(err)?;
+        text(
+            json!({ "tag": p.tag.trim(), "description": p.description.trim() }),
+        )
     }
 
     #[tool(
