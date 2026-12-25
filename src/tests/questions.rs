@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     merge::MergeInput,
-    service::{CardInput, DocEdit, Patch},
+    service::{CardFilter, CardInput, DocEdit, Patch},
 };
 
 async fn write(app: &App, a: &Access, id: i64, body: &str) {
@@ -157,6 +157,59 @@ async fn an_answered_open_question_becomes_a_card() {
     // Gone from the text, gone.
     write(&app, &a, doc.id, "> [!question] Why divide?\n> V.").await;
     assert_eq!(held(&app, &a, doc.id).await.1, [] as [String; 0]);
+}
+
+#[tokio::test]
+async fn an_answer_rewritten_while_saving_keeps_its_card() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let doc = app
+        .create_doc(&a, bio.id, "Cells", "> [!question] Q?\n> > answer")
+        .await
+        .unwrap();
+    let card = app.doc_cards(&a, doc.id).await.unwrap().remove(0);
+    // The answer cleared to write it again, saved on its own in between:
+    // still the card, no open question, nothing left behind.
+    write(&app, &a, doc.id, "> [!question] Q?\n> ").await;
+    assert_eq!(
+        held(&app, &a, doc.id).await,
+        (pairs(&[("Q?", "> answer")]), vec![])
+    );
+    write(&app, &a, doc.id, "> [!question] Q?\n> answer").await;
+    let cards = app.doc_cards(&a, doc.id).await.unwrap();
+    assert_eq!(
+        cards.iter().map(|c| (c.id, c.back.as_str())).collect::<Vec<_>>(),
+        [(card.id, "answer")]
+    );
+    let (_, total) = app.list_cards(&a, &CardFilter::default()).await.unwrap();
+    assert_eq!(total, 1);
+}
+
+#[tokio::test]
+async fn a_card_without_its_answer_in_the_doc_writes_back_in_place() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let doc = app
+        .create_doc(
+            &a,
+            bio.id,
+            "Cells",
+            "> [!question] Q?\n> A\n\n> [!question] R?\n> B",
+        )
+        .await
+        .unwrap();
+    let q = app.doc_cards(&a, doc.id).await.unwrap().remove(0);
+    write(&app, &a, doc.id, "> [!question] Q?\n\n> [!question] R?\n> B").await;
+    // Edited in the app, it lands on its own question, not on R.
+    let input =
+        CardInput { back: Some("A again".into()), ..CardInput::default() };
+    app.update_card(&a, q.id, input).await.unwrap();
+    assert_eq!(
+        app.doc(&a, doc.id).await.unwrap().body,
+        "> [!question] Q?\n> A again\n\n> [!question] R?\n> B"
+    );
 }
 
 #[tokio::test]

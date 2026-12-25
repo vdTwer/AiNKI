@@ -4,7 +4,8 @@
 //! answer is a card of the doc's deck; one without is an open question,
 //! which is never scheduled. Saving a doc matches its questions to the
 //! cards and open questions it had: by the same question, then by the
-//! same answer, then by place. So rewording one keeps its memory. A
+//! same answer, then by place. So rewording one keeps its memory, and so
+//! does clearing an answer to write it again (the card waits as it was). A
 //! question gone from the doc leaves its card behind, no longer tied to
 //! the doc, with its reviews; an open question gone from the doc is gone.
 //! Editing, moving or deleting such a card changes the doc in turn.
@@ -45,19 +46,32 @@ pub(crate) fn cut_block(body: &mut String, range: std::ops::Range<usize>) {
 }
 
 /// The question a card of a doc is there: the one with its question and
-/// answer, else its question, else its answer, else the one at its place.
+/// answer, else its question (also with the answer cleared), else its
+/// answer, else the answered one at its place.
 pub fn card_block(body: &str, card: &Card) -> Option<Question> {
-    let qs: Vec<Question> = core_doc::questions(body)
-        .into_iter()
-        .filter(|q| !q.is_open())
-        .collect();
+    let qs = core_doc::questions(body);
     let tidied: Vec<(String, String)> = qs.iter().map(tidy).collect();
+    let answered: Vec<usize> = qs
+        .iter()
+        .enumerate()
+        .filter(|(_, q)| !q.is_open())
+        .map(|(i, _)| i)
+        .collect();
     let at = tidied
         .iter()
         .position(|(f, b)| *f == card.front && *b == card.back)
         .or_else(|| tidied.iter().position(|(f, _)| *f == card.front))
-        .or_else(|| tidied.iter().position(|(_, b)| *b == card.back))
-        .or_else(|| card.doc_pos.and_then(|p| usize::try_from(p).ok()));
+        .or_else(|| {
+            tidied
+                .iter()
+                .zip(&qs)
+                .position(|((_, b), q)| !q.is_open() && *b == card.back)
+        })
+        .or_else(|| {
+            card.doc_pos
+                .and_then(|p| usize::try_from(p).ok())
+                .and_then(|p| answered.get(p).copied())
+        });
     at.and_then(|at| qs.into_iter().nth(at))
 }
 
@@ -99,7 +113,8 @@ fn take_rest(slots: &mut [Slot], held: &mut [Held], make: fn(i64) -> Slot) {
 
 /// Pairs the doc's questions with what it had. Answered ones: the same
 /// card, an open question now answered, a card with the same answer (its
-/// question reworded), then by place. Open ones: the same, then by place.
+/// question reworded), then by place. Open ones: the same, a card with the
+/// same question (its answer cleared), then by place.
 fn plan(
     answered: &[(String, String)],
     open: &[String],
@@ -113,6 +128,9 @@ fn plan(
     take_rest(&mut a, cards, Slot::Card);
     let mut o = vec![Slot::Free; open.len()];
     take(open, &mut o, opens, |w, h| *w == h.front, Slot::Open);
+    // A card whose answer is being written again: autosave catches the
+    // answer empty for a moment, and the card must not go.
+    take(open, &mut o, cards, |w, h| *w == h.front, Slot::Card);
     take_rest(&mut o, opens, Slot::Open);
     (a, o)
 }
@@ -267,6 +285,11 @@ impl App {
         slot: Slot,
     ) -> Result<()> {
         let t = now();
+        if let Slot::Card(_) = slot {
+            // Its answer cleared: the card stays as it was, in the doc,
+            // until the answer is written again.
+            return Ok(());
+        }
         if let Slot::Open(id) = slot {
             sqlx::query(
                 "UPDATE open_questions SET doc_pos = ?, deck_id = ?, front = ?,
@@ -436,5 +459,15 @@ mod tests {
         );
         assert_eq!(o, [Slot::Open(8)]);
         assert!(cards.iter().all(|h| h.taken));
+    }
+
+    #[test]
+    fn a_card_with_its_answer_cleared_stays_paired() {
+        let mut cards = vec![held(1, "A?", "1")];
+        let mut opens = vec![held(7, "B?", "")];
+        let (a, o) =
+            plan(&[], &["B?".into(), "A?".into()], &mut cards, &mut opens);
+        assert_eq!(a, []);
+        assert_eq!(o, [Slot::Open(7), Slot::Card(1)]);
     }
 }
