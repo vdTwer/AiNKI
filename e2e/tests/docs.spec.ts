@@ -55,11 +55,17 @@ test('a doc is written, linked and saved as you type', async ({ page, seed, acco
   // Away from the editor every block is rendered; the link leads to ATP.
   await page.reload();
   await expect(page.locator('.doc-block h1')).toHaveText('Cells');
-  // A question folds at its chevron, without opening for writing.
+  // A question folds at its chevron, without opening for writing, and
+  // stays folded: the fold is written into the doc.
   const question = page.locator('.doc-block details.doc-q');
   await question.locator('.doc-q-fold').click();
   await expect(question).not.toHaveAttribute('open');
   await expect(page.locator('.cm-line', { hasText: '[!question]' })).toHaveCount(0);
+  await expect.poll(() => sql('SELECT body FROM docs WHERE user_id = ? AND title = ?', account.id, 'Cells')).toEqual([
+    { body: '# Cells\n\nEnergy comes from [[ATP]]\n\n> [!question]- Why ATP?\n> It carries energy. ' },
+  ]);
+  await page.reload();
+  await expect(question).not.toHaveAttribute('open');
   await page.locator('.doc-block a.doc-link', { hasText: 'ATP' }).click();
   await expect(page.locator('input[name=title]')).toHaveValue('Biology::ATP');
   await page.getByText('More', { exact: true }).click();
