@@ -114,3 +114,52 @@ async fn a_share_brings_the_description_when_the_friend_has_none() {
         [("spanish", "Order food in Spanish")]
     );
 }
+
+#[tokio::test]
+async fn found_descriptions_come_back_to_their_tags() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    for tag in ["networking/tcp", "spanish", "history"] {
+        app.create_card(&a, NewCard::new("q", "a").tagged(tag)).await.unwrap();
+    }
+    app.set_tag_description(&a, "history", "Mine").await.unwrap();
+    let u = a.user_id();
+    let lines = format!(
+        r#"{{"user_id": {u}, "name": "Networking::TCP", "description": "Golden questions:\n- How?", "source": "ainki.db@1"}}
+{{"user_id": {u}, "name": "Networking::TCP", "description": "Golden questions:\n- How?", "source": "ainki.db@2"}}
+{{"user_id": {u}, "name": "History", "description": "Old", "source": "ainki.db@3"}}
+{{"user_id": {u}, "name": "Spanish", "description": "One", "source": "ainki.db@4"}}
+{{"user_id": {u}, "name": "Spanish", "description": "Two", "source": "ainki.db@5"}}
+{{"user_id": {u}, "name": "Empty", "description": " ", "source": "ainki.db@6"}}
+{{"user_id": 999, "name": "Ghost", "description": "Boo", "source": "ainki.db@7"}}
+
+"#
+    );
+    let done =
+        crate::tags::restore_descriptions(&app.db, &lines).await.unwrap();
+    assert_eq!(
+        done,
+        crate::tags::Restored {
+            written: 1,
+            kept: 1,
+            skipped: 2,
+            conflicts: vec![(
+                u,
+                "spanish".into(),
+                vec!["One".into(), "Two".into()]
+            )],
+        }
+    );
+    assert_eq!(
+        described(&app.tags(&a).await.unwrap()),
+        [
+            ("history", "Mine"),
+            ("networking/tcp", "Golden questions:\n- How?"),
+            ("spanish", "")
+        ]
+    );
+    let bad = crate::tags::restore_descriptions(&app.db, "{}\n").await;
+    assert!(
+        matches!(bad, Err(AppError::BadRequest(m)) if m.starts_with("line 1:"))
+    );
+}

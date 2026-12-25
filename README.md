@@ -196,6 +196,7 @@ Everything is in the volume: `ainki.db` (SQLite) and `media/`. To make a consist
 docker compose stop && docker run --rm -v ainki_ainki-data:/data -v "$PWD":/backup debian:trixie-slim tar czf /backup/ainki-backup.tgz -C /data . && docker compose start
 ```
 
+v3.3.0 dropped namespace descriptions in its upgrade; later versions turn them into tag descriptions. If you ran v3.3.0, a copy of the database from before it, or a raw copy taken soon after (the dropped rows linger in free pages for a while), can bring them back: `python3 tools/recover_descriptions.py ainki.db ainki.db-wal > found.jsonl` finds them and writes JSON lines, and `ainki restore-tag-descriptions <file>` gives each tag its old namespace's description, never replacing one you wrote since.
 
 ### Connect Claude (or any MCP client)
 

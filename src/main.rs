@@ -250,6 +250,31 @@ pub(crate) async fn migrate(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Gives tags the namespace descriptions found by
+/// `tools/recover_descriptions.py` in `path`, and says what it did.
+async fn restore_tag_descriptions(app: &App, path: &str) -> anyhow::Result<()> {
+    let lines = std::fs::read_to_string(path)
+        .with_context(|| format!("reading {path}"))?;
+    let done = tags::restore_descriptions(&app.db, &lines)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    println!(
+        "{} written, {} kept (the tag has one), {} skipped",
+        done.written, done.kept, done.skipped
+    );
+    for (user_id, tag, found) in &done.conflicts {
+        println!(
+            "user {user_id}, tag {tag}: {} different descriptions, none written; \
+             keep the right one in the file and run again:",
+            found.len()
+        );
+        for d in found {
+            println!("  - {d:?}");
+        }
+    }
+    Ok(())
+}
+
 /// Used by the Docker HEALTHCHECK; the slim image has no curl.
 fn healthcheck(config: &Config) -> anyhow::Result<()> {
     use std::io::{Read, Write};
@@ -336,6 +361,9 @@ async fn main() -> anyhow::Result<()> {
                 .await?;
             println!("password updated for {}", user.handle());
             Ok(())
+        }
+        ["restore-tag-descriptions", path] => {
+            restore_tag_descriptions(&app, path).await
         }
         ["list-users"] => {
             let users: Vec<auth::User> =
