@@ -1244,20 +1244,36 @@
     & a { text-decoration: underline; text-decoration-color: var(--edge); text-underline-offset: 3px; &:hover { text-decoration-color: currentColor; } }
     & a.doc-link.new { color: var(--muted); text-decoration-style: dashed; }
   }
-  /* A question in a doc: its mark hangs left of it, the question in the
-     interface face, the answer in the text's. An open one says it has no
-     answer yet. */
+  /* A question in a doc: its mark hangs left of it, a hairline runs down
+     from the question through its whole answer, so where one ends is
+     plain, the question in the interface face, the answer in the text's.
+     One with an answer folds at the faint chevron on its right (the whole
+     question, without the editor). An open one says it has no answer yet. */
   .doc-text .doc-q {
-    position: relative; margin: 0 0 .75em;
+    position: relative; margin: 0 0 .75em; padding-left: .875rem; border-left: 2px solid var(--line);
     &::before {
-      content: ""; position: absolute; left: -1.6em; top: .28em; width: var(--mark-q-w); height: 1em;
+      content: ""; position: absolute; left: calc(-1.6em - 2px); top: .28em; width: var(--mark-q-w); height: 1em;
       background: var(--muted); mask: var(--mark-q) center / contain no-repeat;
     }
     &.open::before { width: var(--mark-open-w); mask-image: var(--mark-open); }
-    & .doc-q-front { font: 500 1.0625rem/1.5 var(--sans); letter-spacing: -.01em; & > * { margin: 0; } }
-    & .doc-q-back > :last-child { margin-bottom: 0; }
-    & .doc-q-none { margin: 0; font-style: italic; color: var(--muted); }
-    @media (width < 760px) { padding-left: 1.4em; &::before { left: 0; } }
+    & .doc-q-front { font: 500 1.0625rem/1.5 var(--sans); letter-spacing: -.01em; & > :not(.doc-q-fold) { margin: 0; } }
+    & summary.doc-q-front {
+      position: relative; display: block; min-height: 0; padding-right: 2rem; color: var(--ink); list-style: none; cursor: pointer;
+      &::-webkit-details-marker { display: none; }
+      &:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    }
+    & .doc-q-fold {
+      position: absolute; top: 0; right: 0; width: 1.5rem; height: 1.5em; cursor: pointer; color: var(--faint);
+      &::after {
+        content: ""; position: absolute; top: .55em; left: .55rem; width: .35rem; height: .35rem;
+        border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+      }
+      &:hover { color: var(--ink); }
+    }
+    &:not([open]) .doc-q-fold::after { top: .45em; transform: rotate(-45deg); }
+    & .doc-q-back { margin-top: .35em; & > :last-child { margin-bottom: 0; } }
+    & .doc-q-none { margin: .35em 0 0; font-style: italic; color: var(--muted); }
+    @media (width < 760px) { padding-left: 2.2em; &::before { left: .6em; } }
   }
   /* In the editor every block is its own: the gaps are the blank lines. */
   .doc-block.doc-text {
