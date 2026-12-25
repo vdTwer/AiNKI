@@ -236,10 +236,33 @@ fn questions_render_with_their_answer_or_none() {
         "> [!question] Why [[Cells]]?\n> Because **so**.\n\n> [!question] Open?",
         cx(&ix),
     );
-    assert!(html.contains(r#"<div class="doc-q"><div class="doc-q-front"><p>Why <a class="doc-link" href="/docs/1">Cells</a>?</p>"#), "{html}");
-    assert!(html.contains("<strong>so</strong>"), "{html}");
-    assert!(html.contains(r#"<div class="doc-q open">"#), "{html}");
+    assert!(html.contains(r#"<details class="doc-q" open><summary class="doc-q-front"><span class="doc-q-fold"></span><p>Why <a class="doc-link" href="/docs/1">Cells</a>?</p>"#), "{html}");
+    assert!(
+        html.contains(
+            r#"<div class="doc-q-back"><p>Because <strong>so</strong>.</p>"#
+        ),
+        "{html}"
+    );
+    // An open question has nothing to fold.
+    assert!(
+        html.contains(
+            r#"<div class="doc-q open"><div class="doc-q-front"><p>Open?</p>"#
+        ),
+        "{html}"
+    );
     assert!(html.contains("No answer yet."), "{html}");
+}
+
+#[test]
+fn a_question_written_folded_starts_closed() {
+    let ix = index();
+    let closed = render("> [!question]- Why?\n> Because.", cx(&ix));
+    assert!(
+        closed.starts_with(r#"<details class="doc-q"><summary"#),
+        "{closed}"
+    );
+    let open = render("> [!QUESTION]+ Why?\n> Because.", cx(&ix));
+    assert!(open.starts_with(r#"<details class="doc-q" open>"#), "{open}");
 }
 
 #[test]
