@@ -2,13 +2,10 @@
 //! link to each other with `[[Title]]` and carry a set of tags.
 //!
 //! - A link names a doc by its title: `[[Title]]`, `[[Title|shown text]]`,
-//!   `[[Title#Heading]]`, or `[[#Heading]]` within the same doc. Titles are
-//!   looked up in the doc's own deck first; `[[Deck/Title]]` names another
-//!   deck (nested decks as `[[Languages/Spanish/Title]]`); a title that only
-//!   one doc in any deck has is found from everywhere.
-//! - Tags belong to the doc as a whole, kept beside its text, never in it
-//!   (a place in a doc is a heading). A tag is compared in lower case and
-//!   may hold letters, digits, `_`, `-` and `/`, but not only digits.
+//!   `[[Title#Heading]]`, or `[[#Heading]]` within the same doc. A title is
+//!   unique among a person's docs, so a link names one doc at most.
+//! - Tags (see [`crate::tag`]) belong to the doc as a whole, kept beside its
+//!   text, never in it (a place in a doc is a heading).
 //! - A question is a callout, `> [!question] Why are leaves green?`, with
 //!   its answer on the quoted lines under it. One without an answer is an
 //!   open question. Each is a card (or an open question) of its own, kept
@@ -70,8 +67,8 @@ pub fn check_title(title: &str) -> Result<(), String> {
 /// One `[[...]]` in a doc.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Link {
-    /// The doc it names, as written (maybe `Deck/Title`); empty for a link
-    /// to a heading of the same doc.
+    /// The doc it names, as written; empty for a link to a heading of the
+    /// same doc.
     pub target: String,
     /// The heading after `#`, if any.
     pub heading: Option<String>,
@@ -129,48 +126,6 @@ pub fn rewrite_links(
     }
     out.push_str(&src[done..]);
     out
-}
-
-/// The most tags a doc can carry.
-pub const TAGS_MAX: usize = 32;
-
-/// A tag as stored and compared: lower case, without `#`, or `None` when
-/// the word isn't a tag.
-#[must_use]
-pub fn tag(word: &str) -> Option<String> {
-    let t = word.trim().trim_start_matches('#').trim_end_matches('/');
-    let ok = !t.is_empty()
-        && t.chars().all(|c| c.is_alphanumeric() || "_-/".contains(c))
-        && !t.chars().all(|c| c.is_ascii_digit());
-    ok.then(|| t.to_lowercase())
-}
-
-/// A doc's tags from what was typed (words split by spaces or commas, a
-/// leading `#` allowed), sorted and without repeats; or the first word
-/// that isn't a tag.
-///
-/// # Errors
-///
-/// The word that isn't a tag, or a note that there are too many.
-pub fn tag_set(input: &str) -> Result<Vec<String>, String> {
-    let mut tags = input
-        .split([' ', ',', '\n', '\t', '\r'])
-        .filter(|w| !w.trim().is_empty())
-        .map(|w| {
-            tag(w).ok_or_else(|| {
-                format!(
-                    "“{}” isn't a tag: use letters, digits, _, - and /",
-                    w.trim()
-                )
-            })
-        })
-        .collect::<Result<Vec<String>, String>>()?;
-    tags.sort();
-    tags.dedup();
-    if tags.len() > TAGS_MAX {
-        return Err(format!("a doc can have at most {TAGS_MAX} tags"));
-    }
-    Ok(tags)
 }
 
 /// A question in a doc: what it asks, its answer (empty while it is
@@ -357,73 +312,31 @@ pub fn blocks(src: &str) -> Vec<Range<usize>> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub id: i64,
-    pub deck_id: i64,
-    /// The deck's stored name; nested decks as `Languages::Spanish`.
-    pub deck: String,
     pub title: String,
 }
 
-/// Titles and deck names are compared trimmed and in lower case: two docs
-/// of a deck can't have titles with the same key.
+/// Titles are compared trimmed and in lower case: two docs can't have
+/// titles with the same key.
 #[must_use]
 pub fn title_key(s: &str) -> String {
-    key(s)
-}
-
-fn key(s: &str) -> String {
     s.trim().to_lowercase()
 }
 
-/// A deck name as written in a link: `Languages::Spanish` is
-/// `languages/spanish`.
-fn deck_key(name: &str) -> String {
-    name.split("::").map(key).collect::<Vec<_>>().join("/")
-}
-
-/// How a link from another deck names a doc: `Languages/Spanish/Verbs`.
+/// The doc a link target names, if any.
 #[must_use]
-pub fn qualified(deck: &str, title: &str) -> String {
-    let path: Vec<&str> = deck.split("::").map(str::trim).collect();
-    format!("{}/{}", path.join("/"), title.trim())
-}
-
-/// The doc a link target names, seen from a doc in deck `from`: a title in
-/// the same deck, else `Deck/Title`, else the only doc with that title.
-#[must_use]
-pub fn resolve<'a>(
-    index: &'a [Entry],
-    from: i64,
-    target: &str,
-) -> Option<&'a Entry> {
-    let k = key(target);
+pub fn resolve<'a>(index: &'a [Entry], target: &str) -> Option<&'a Entry> {
+    let k = title_key(target);
     if k.is_empty() {
         return None;
     }
-    if let Some(e) =
-        index.iter().find(|e| e.deck_id == from && key(&e.title) == k)
-    {
-        return Some(e);
-    }
-    if let Some((deck, title)) = k.rsplit_once('/') {
-        let (deck, title) = (deck_key(deck), key(title));
-        if let Some(e) = index
-            .iter()
-            .find(|e| key(&e.title) == title && deck_key(&e.deck) == deck)
-        {
-            return Some(e);
-        }
-    }
-    let mut same = index.iter().filter(|e| key(&e.title) == k);
-    let first = same.next()?;
-    same.next().is_none().then_some(first)
+    index.iter().find(|e| title_key(&e.title) == k)
 }
 
 /// What rendering a doc needs besides its text: the docs links can point
-/// to, the doc's deck, and the doc itself (none while it is being made).
+/// to, and the doc itself (none while it is being made).
 #[derive(Debug, Clone, Copy)]
 pub struct Context<'a> {
     pub index: &'a [Entry],
-    pub deck: i64,
     pub doc: Option<i64>,
 }
 
@@ -487,12 +400,9 @@ fn link_href(
         let at = cx.doc.map_or_else(String::new, |d| format!("/docs/{d}"));
         return (format!("{at}{anchor}"), true);
     }
-    match resolve(cx.index, cx.deck, target) {
+    match resolve(cx.index, target) {
         Some(e) => (format!("/docs/{}{anchor}", e.id), true),
-        None => (
-            format!("/docs/new?deck={}&title={}", cx.deck, urlenc(target)),
-            false,
-        ),
+        None => (format!("/docs/new?title={}", urlenc(target)), false),
     }
 }
 

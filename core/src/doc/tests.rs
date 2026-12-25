@@ -1,20 +1,15 @@
 use super::*;
 
-fn entry(id: i64, deck_id: i64, deck: &str, title: &str) -> Entry {
-    Entry { id, deck_id, deck: deck.into(), title: title.into() }
+fn entry(id: i64, title: &str) -> Entry {
+    Entry { id, title: title.into() }
 }
 
 fn index() -> Vec<Entry> {
-    vec![
-        entry(1, 10, "Biology", "Cells"),
-        entry(2, 10, "Biology", "ATP"),
-        entry(3, 20, "Languages::Spanish", "Verbs"),
-        entry(4, 30, "Chemistry", "ATP"),
-    ]
+    vec![entry(1, "Cells"), entry(2, "ATP"), entry(3, "Verbs")]
 }
 
 fn cx(index: &[Entry]) -> Context<'_> {
-    Context { index, deck: 10, doc: Some(1) }
+    Context { index, doc: Some(1) }
 }
 
 #[test]
@@ -60,37 +55,14 @@ fn rewriting_links_keeps_headings_and_shown_text() {
 }
 
 #[test]
-fn links_resolve_in_the_same_deck_first() {
+fn links_resolve_by_title_alone() {
     let ix = index();
-    // ATP is in Biology and Chemistry: the doc's own deck wins.
-    assert_eq!(resolve(&ix, 10, "ATP").map(|e| e.id), Some(2));
-    assert_eq!(resolve(&ix, 30, "atp").map(|e| e.id), Some(4));
-    // From a third deck it's ambiguous.
-    assert_eq!(resolve(&ix, 20, "ATP"), None);
-    // Unique titles are found from everywhere.
-    assert_eq!(resolve(&ix, 30, "Cells").map(|e| e.id), Some(1));
-    // A deck path names the deck, nested ones with slashes.
-    assert_eq!(resolve(&ix, 20, "Chemistry/ATP").map(|e| e.id), Some(4));
-    assert_eq!(
-        resolve(&ix, 10, "languages/spanish/verbs").map(|e| e.id),
-        Some(3)
-    );
-    assert_eq!(resolve(&ix, 10, "Nope"), None);
-    assert_eq!(resolve(&ix, 10, " "), None);
-}
-
-#[test]
-fn a_tag_set_is_typed_words_sorted_once() {
-    assert_eq!(
-        tag_set("Biology, #cell/parts  biology\nproteins/").unwrap(),
-        ["biology", "cell/parts", "proteins"]
-    );
-    assert_eq!(tag_set(" , ").unwrap(), [] as [String; 0]);
-    assert!(tag_set("bio a#b").unwrap_err().contains("“a#b”"));
-    assert!(tag_set("1066").is_err());
-    let many: Vec<String> = (0..=TAGS_MAX).map(|i| format!("t{i}")).collect();
-    assert!(tag_set(&many.join(" ")).unwrap_err().contains("at most"));
-    assert_eq!(tag("#Zellen"), Some("zellen".into()));
+    assert_eq!(resolve(&ix, "ATP").map(|e| e.id), Some(2));
+    assert_eq!(resolve(&ix, "  cells ").map(|e| e.id), Some(1));
+    // Paths are no part of a title.
+    assert_eq!(resolve(&ix, "Biology/ATP"), None);
+    assert_eq!(resolve(&ix, "Nope"), None);
+    assert_eq!(resolve(&ix, " "), None);
 }
 
 #[test]
@@ -133,7 +105,12 @@ fn renders_links_and_heading_ids() {
         html.contains(r#"<a class="doc-link" href="/docs/1">the cell</a>"#),
         "{html}"
     );
-    assert!(html.contains(r#"<a class="doc-link new" href="/docs/new?deck=10&amp;title=Nope">Nope</a>"#), "{html}");
+    assert!(
+        html.contains(
+            r#"<a class="doc-link new" href="/docs/new?title=Nope">Nope</a>"#
+        ),
+        "{html}"
+    );
     assert!(html.contains(r#"href="/docs/1#h-making-atp""#), "{html}");
     // Tags belong to the doc, not its text: a #word is a word.
     assert!(html.contains("</a>. #bio</p>"), "{html}");

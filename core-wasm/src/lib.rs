@@ -12,58 +12,46 @@ use wasm_bindgen::prelude::wasm_bindgen;
 #[derive(Deserialize)]
 struct Doc {
     id: i64,
-    deck_id: i64,
-    deck: String,
     title: String,
 }
 
-/// Renders the blocks of one doc: the docs its links can point to, its
-/// deck and its id stay the same while it is open.
+/// Renders the blocks of one doc: the docs its links can point to and its
+/// id stay the same while it is open.
 #[wasm_bindgen]
 pub struct Renderer {
     index: Vec<Entry>,
-    deck: i64,
     doc: Option<i64>,
 }
 
 #[wasm_bindgen]
 impl Renderer {
-    /// `index` is a JSON array of `{id, deck_id, deck, title}`.
+    /// `index` is a JSON array of `{id, title}`.
     ///
     /// # Errors
     ///
     /// When `index` is not such an array.
     #[wasm_bindgen(constructor)]
-    pub fn new(
-        index: &str,
-        deck: i64,
-        doc: Option<i64>,
-    ) -> Result<Self, String> {
+    pub fn new(index: &str, doc: Option<i64>) -> Result<Self, String> {
         let docs: Vec<Doc> = serde_json::from_str(index)
             .map_err(|e| format!("doc index: {e}"))?;
         let index = docs
             .into_iter()
-            .map(|d| Entry {
-                id: d.id,
-                deck_id: d.deck_id,
-                deck: d.deck,
-                title: d.title,
-            })
+            .map(|d| Entry { id: d.id, title: d.title })
             .collect();
-        Ok(Self { index, deck, doc })
+        Ok(Self { index, doc })
     }
 
     /// One block as HTML.
     #[must_use]
     pub fn render(&self, block: &str) -> String {
-        let cx = Context { index: &self.index, deck: self.deck, doc: self.doc };
+        let cx = Context { index: &self.index, doc: self.doc };
         doc::render_block(block, cx)
     }
 
     /// Whether a link target names a doc.
     #[must_use]
     pub fn exists(&self, target: &str) -> bool {
-        doc::resolve(&self.index, self.deck, target).is_some()
+        doc::resolve(&self.index, target).is_some()
     }
 }
 
