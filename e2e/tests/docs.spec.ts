@@ -43,7 +43,9 @@ test('a doc is written, linked and saved as you type', async ({ page, seed, acco
   await page.keyboard.press('Control+End');
   await page.keyboard.type('\n\nWhy ATP?');
   await page.keyboard.press('Alt+q');
-  await page.keyboard.type('It carries energy.');
+  // A space at the end of a line keeps its block open for writing.
+  await page.keyboard.type('It carries energy. ');
+  await expect(page.locator('.doc-block .doc-q')).toHaveCount(0);
   await expect(page.locator('.doc-status')).toHaveText('Saved');
   await expect.poll(() => sql('SELECT front, back FROM cards WHERE user_id = ?', account.id)).toEqual([
     { front: 'Why ATP?', back: 'It carries energy.' },

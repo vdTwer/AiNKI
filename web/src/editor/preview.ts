@@ -78,7 +78,9 @@ export function livePreview(renderer: Renderer): Extension {
     };
     for (let i = 0; i + 1 < at.length; i += 2) {
       const from = at[i] ?? 0;
-      const to = at[i + 1] ?? from;
+      // A block ends before the spaces that end its last line, but they
+      // are written in it: a space typed at its end keeps it open.
+      const to = state.doc.lineAt(at[i + 1] ?? from).to;
       gaps(from);
       gapFrom = Math.min(to + 1, state.doc.length);
       if (touches(from, to)) continue;
@@ -121,11 +123,11 @@ export function livePreview(renderer: Renderer): Extension {
   ];
 }
 
-/** Where the block that starts at `from` ends. */
+/** Where the block that starts at `from` ends, its last line whole. */
 function blockEnd(state: EditorState, from: number): number {
   const at = blocks(state.doc.toString());
   for (let i = 0; i + 1 < at.length; i += 2) {
-    if ((at[i] ?? -1) === from) return at[i + 1] ?? from;
+    if ((at[i] ?? -1) === from) return state.doc.lineAt(at[i + 1] ?? from).to;
   }
   return from;
 }
