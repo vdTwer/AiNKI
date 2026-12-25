@@ -18,6 +18,10 @@ use ainki_core::doc::{self as core_doc, Question};
 )]
 use super::*;
 
+/// The first look of a card the learner wrote the answer to: none, as
+/// the start of time, before any day's first looks.
+const WRITTEN: i64 = 0;
+
 /// A card or open question a doc had, as it was.
 #[derive(sqlx::FromRow)]
 struct Held {
@@ -259,15 +263,16 @@ impl App {
     }
 
     /// A card the learner wrote the answer to has been seen: no first
-    /// look. Its first test comes a day later.
+    /// look. Its first test comes a day later. Its first look is marked at
+    /// [`WRITTEN`], not today, so it is no new card introduced today: it
+    /// neither uses up the day's new ones nor counts in today's session.
     pub(crate) async fn seen_already(&self, card_id: i64) -> Result<()> {
-        let t = now();
         sqlx::query(
             "UPDATE cards SET first_look_at = ?, due = ?
              WHERE id = ? AND state = 0 AND first_look_at IS NULL",
         )
-        .bind(t)
-        .bind(t + 86_400)
+        .bind(WRITTEN)
+        .bind(now() + 86_400)
         .bind(card_id)
         .execute(&self.db)
         .await?;
