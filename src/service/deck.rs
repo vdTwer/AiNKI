@@ -69,6 +69,9 @@ pub struct DeckSummary {
     /// namespaces together.
     #[serde(skip)]
     pub new_left_today: i64,
+    /// New cards asked to start now, which come past the count.
+    #[serde(skip)]
+    pub started_today: i64,
     #[serde(skip)]
     pub new_done_today: i64,
     #[serde(skip)]
@@ -123,6 +126,7 @@ impl DeckSummary {
             review_due: 0,
             new_today: 0,
             new_left_today: 0,
+            started_today: 0,
             new_done_today: 0,
             review_done_today: 0,
         };
@@ -279,10 +283,11 @@ impl App {
         let done: Vec<DoneToday> = sqlx::query_as(
             "SELECT deck_id, state_before, COUNT(DISTINCT card_id) AS cnt FROM review_log
              WHERE user_id = ? AND reviewed_at >= ? AND rating > 0 AND source != 'import'
+               AND (state_before != 0 OR card_id NOT IN (SELECT id FROM cards WHERE start_now = 1))
              GROUP BY deck_id, state_before
              UNION ALL
              SELECT deck_id, 0, COUNT(*) FROM cards
-             WHERE user_id = ? AND state = 0 AND first_look_at >= ?
+             WHERE user_id = ? AND state = 0 AND first_look_at >= ? AND start_now = 0
              GROUP BY deck_id",
         )
         .bind(access.user_id())
@@ -312,12 +317,18 @@ impl App {
             (user.new_per_day - new_done).max(0)
         };
         let ids: Vec<i64> = out.iter().map(|s| s.deck.id).collect();
-        let shares: Vec<(i64, i64)> = sqlx::query_as(
-            "SELECT deck_id, COUNT(*) FROM (
-                SELECT deck_id FROM cards
-                WHERE user_id = ? AND suspended = 0 AND state = 0 AND first_look_at IS NULL
-                  AND deck_id IN (SELECT value FROM json_each(?))
-                ORDER BY position, id LIMIT ?)
+        // Those asked to start now come on top of the count.
+        let shares: Vec<(i64, i64, i64)> = sqlx::query_as(
+            "SELECT deck_id, SUM(start_now = 0), SUM(start_now) FROM (
+                SELECT deck_id, 1 AS start_now FROM cards
+                WHERE user_id = ?1 AND suspended = 0 AND state = 0 AND first_look_at IS NULL
+                  AND start_now = 1 AND deck_id IN (SELECT value FROM json_each(?2))
+                UNION ALL
+                SELECT deck_id, 0 FROM (
+                  SELECT deck_id FROM cards
+                  WHERE user_id = ?1 AND suspended = 0 AND state = 0 AND first_look_at IS NULL
+                    AND start_now = 0 AND deck_id IN (SELECT value FROM json_each(?2))
+                  ORDER BY position, id LIMIT ?3))
              GROUP BY deck_id",
         )
         .bind(access.user_id())
@@ -326,11 +337,13 @@ impl App {
         .fetch_all(&self.db)
         .await?;
         for s in &mut out {
-            s.new_left_today = left;
-            s.new_today = shares
+            let (counted, started) = shares
                 .iter()
-                .find(|(id, _)| *id == s.deck.id)
-                .map_or(0, |(_, n)| *n);
+                .find(|(id, ..)| *id == s.deck.id)
+                .map_or((0, 0), |(_, c, n)| (*c, *n));
+            s.new_left_today = left;
+            s.started_today = started;
+            s.new_today = counted + s.started_today;
         }
         // Catch-up mode: no new cards, and one review budget for all decks.
         if user.catch_up {
@@ -364,10 +377,88 @@ impl App {
             .into_iter()
             .filter(|s| s.deck.id == id)
             .map(|mut s| {
-                s.new_today = s.new.min(s.new_left_today);
+                s.new_today = (s.new - s.started_today).min(s.new_left_today)
+                    + s.started_today;
                 s
             })
             .collect())
+    }
+
+    /// When a new card would first come up, in days from today (0 is
+    /// today), going by the account's daily count and the cards written
+    /// before it; one asked to start now starts today. `None` when it isn't
+    /// waiting (not new, looked at already, resting) or no new cards come at
+    /// all.
+    ///
+    /// # Errors
+    ///
+    /// `Internal` if the database fails.
+    pub async fn start_day(
+        &self,
+        access: &Access,
+        card: &Card,
+    ) -> Result<Option<i64>> {
+        if card.card_state() != CardState::New
+            || card.first_look_at.is_some()
+            || card.suspended
+        {
+            return Ok(None);
+        }
+        if card.start_now {
+            return Ok(Some(0));
+        }
+        let summaries = self.deck_summaries(access).await?;
+        let left = summaries.first().map_or(0, |s| s.new_left_today);
+        let ids: Vec<i64> = summaries.iter().map(|s| s.deck.id).collect();
+        let ahead: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM cards
+             WHERE user_id = ? AND suspended = 0 AND state = 0 AND first_look_at IS NULL
+               AND start_now = 0 AND deck_id IN (SELECT value FROM json_each(?))
+               AND (position < ? OR (position = ? AND id < ?))",
+        )
+        .bind(access.user_id())
+        .bind(id_list(&ids))
+        .bind(card.position)
+        .bind(card.position)
+        .bind(card.id)
+        .fetch_one(&self.db)
+        .await?;
+        let per_day = access.user.new_per_day;
+        Ok(if ahead < left {
+            Some(0)
+        } else if per_day <= 0 || access.user.catch_up {
+            None
+        } else {
+            Some(1 + (ahead - left) / per_day)
+        })
+    }
+
+    /// Start a new card today, past the daily count: it comes first among
+    /// the new ones and uses none of the count.
+    ///
+    /// # Errors
+    ///
+    /// - `Forbidden` if the token is read-only.
+    /// - `NotFound` if the card isn't the user's or lies outside the token's decks.
+    /// - `BadRequest` if it isn't new any more.
+    /// - `Internal` if the database fails.
+    pub async fn start_now(&self, access: &Access, id: i64) -> Result<()> {
+        access.require_write()?;
+        let card = self.card(access, id).await?;
+        if card.card_state() != CardState::New || card.first_look_at.is_some() {
+            return Err(AppError::bad(
+                "this question is being learned already",
+            ));
+        }
+        sqlx::query(
+            "UPDATE cards SET start_now = 1, updated_at = ? WHERE id = ? AND user_id = ?",
+        )
+        .bind(now())
+        .bind(id)
+        .bind(access.user_id())
+        .execute(&self.db)
+        .await?;
+        Ok(())
     }
 
     /// How far into today's session, in half cards: (done, total cards).

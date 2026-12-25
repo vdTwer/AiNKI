@@ -376,6 +376,46 @@ async fn the_daily_count_is_one_for_all_namespaces() {
 }
 
 #[tokio::test]
+async fn a_waiting_question_says_when_it_starts_and_can_start_now() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    app.set_new_per_day(a.user_id(), 2).await.unwrap();
+    let a = reload(&app, "kolja").await;
+    let deck = app.create_deck(&a, "Words", "", None).await.unwrap();
+    let mut cards = Vec::new();
+    for f in ["a", "b", "c", "d", "e", "f"] {
+        cards.push(
+            app.create_card(&a, deck.id, NewCard::new(f, "x")).await.unwrap(),
+        );
+    }
+    let day = |i: usize| {
+        let (app, a, c) = (&app, &a, cards[i].clone());
+        async move { app.start_day(a, &c).await.unwrap() }
+    };
+    // Two a day: a and b today, c and d tomorrow, e and f the day after.
+    assert_eq!(
+        [day(0).await, day(1).await, day(2).await, day(4).await],
+        [Some(0), Some(0), Some(1), Some(2)]
+    );
+    app.start_now(&a, cards[5].id).await.unwrap();
+    let f = app.card(&a, cards[5].id).await.unwrap();
+    assert_eq!(app.start_day(&a, &f).await.unwrap(), Some(0));
+    // It comes on top of the count, and first.
+    let s = &app.deck_summaries(&a).await.unwrap()[0];
+    assert_eq!(s.new_today, 3);
+    let sc = app.next_card(&a, None).await.unwrap().unwrap();
+    assert_eq!(sc.card.id, f.id);
+    app.answer_card(&a, f.id, Rating::Good, None, None).await.unwrap();
+    // Learning it used none of the count: a and b are still to come.
+    let s = &app.deck_summaries(&a).await.unwrap()[0];
+    assert_eq!(s.new_today, 2);
+    // Only a new question can start now.
+    assert!(app.start_now(&a, f.id).await.is_err());
+    let learned = app.card(&a, f.id).await.unwrap();
+    assert_eq!(app.start_day(&a, &learned).await.unwrap(), None);
+}
+
+#[tokio::test]
 async fn token_permissions() {
     let app = app().await;
     let a = user(&app, "kolja").await;
@@ -1570,6 +1610,51 @@ mod http {
             .await
             .unwrap();
         assert_eq!(duration(card.id).await.unwrap(), Some(2000));
+    }
+
+    #[tokio::test]
+    async fn a_question_page_offers_to_start_it_now() {
+        let app = app().await;
+        let a = user(&app, "kolja").await;
+        app.set_new_per_day(a.user_id(), 1).await.unwrap();
+        let deck = app.create_deck(&a, "Words", "", None).await.unwrap();
+        app.create_card(&a, deck.id, NewCard::new("first", "x")).await.unwrap();
+        let later = app
+            .create_card(&a, deck.id, NewCard::new("second", "x"))
+            .await
+            .unwrap();
+        let cookie = login_cookie(&app, "kolja").await;
+        let page = |c: String| {
+            let app = app.clone();
+            async move {
+                text(
+                    send(
+                        &app,
+                        Request::get(format!("/cards/{}", later.id))
+                            .header(header::COOKIE, c)
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await,
+                )
+                .await
+            }
+        };
+        let waiting = page(cookie.clone()).await;
+        assert!(waiting.contains("<dt>Starts</dt>"), "{waiting}");
+        assert!(
+            waiting.contains("tomorrow")
+                && waiting.contains("Start learning now")
+        );
+        let res =
+            submit(&app, &cookie, &format!("/cards/{}/start", later.id), "")
+                .await;
+        assert_eq!(location(&res), format!("/cards/{}", later.id));
+        let started = page(cookie.clone()).await;
+        assert!(
+            started.contains("today")
+                && !started.contains("Start learning now")
+        );
     }
 
     #[tokio::test]

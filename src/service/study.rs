@@ -156,7 +156,7 @@ impl App {
         let new = pick(
             &new_ids,
             "state = 0 AND first_look_at IS NULL AND ? IS NOT NULL",
-            "position, id",
+            "start_now DESC, position, id",
         )
         .await?;
 

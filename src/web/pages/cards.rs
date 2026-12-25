@@ -467,6 +467,7 @@ pub(crate) async fn card_view(
             Some(d) => Some(app.preset(&access, d.preset_id).await?),
             None => None,
         };
+        let start_day = app.start_day(&access, &card).await?;
         return Ok(card_detail(
             user,
             &card,
@@ -477,6 +478,7 @@ pub(crate) async fn card_view(
                 flags: &flags,
                 history: &history,
                 decay,
+                start_day,
             },
             msg,
         ));
@@ -511,6 +513,8 @@ struct CardDetail<'a> {
     flags: &'a [coach::Flag],
     history: &'a [serde_json::Value],
     decay: f32,
+    /// When it would first come up, while it waits (see `App::start_day`).
+    start_day: Option<i64>,
 }
 
 /// The card to read: its two sides in the card's serif, what you can do
@@ -555,6 +559,11 @@ fn card_detail(
                                 button.link type="submit" title="Make it new again. Its history stays." { "Forget progress" }
                             }
                         }
+                        @if waiting(card) && d.start_day != Some(0) {
+                            form.inline method="post" action=(format!("/cards/{id}/start")) {
+                                button.link type="submit" title="Learn it today, past your daily count of new questions" { "Start learning now" }
+                            }
+                        }
                         form.inline method="post" action=(format!("/cards/{id}/delete")) {
                             button.link.danger type="submit" title="Remove the question and its history" { "Delete" }
                         }
@@ -570,6 +579,8 @@ fn card_detail(
                     dl.kv {
                         @if card.suspended {
                             dt { "State" } dd { "Suspended" }
+                        } @else if waiting(card) {
+                            dt { "Starts" } dd title="An estimate: it moves as you write questions or change the daily count of new ones." { (start_words(user, d.start_day)) }
                         } @else if card.card_state() == CardState::New {
                             dt { "State" } dd { "New" }
                         } @else {
@@ -602,6 +613,24 @@ fn card_detail(
             }
         },
     )
+}
+
+/// New and not yet looked at: it waits its turn among the new questions.
+const fn waiting(card: &Card) -> bool {
+    matches!(card.state, CardState::New)
+        && card.first_look_at.is_none()
+        && !card.suspended
+}
+
+/// When a waiting question starts: "today", "tomorrow", "in about 4 days".
+fn start_words(user: &User, day: Option<i64>) -> String {
+    match day {
+        Some(0) => "today".into(),
+        Some(1) => "tomorrow".into(),
+        Some(n) => format!("in about {}", format::count(n, "day")),
+        None if user.catch_up => "after catch-up mode".into(),
+        None => "when new questions come again".into(),
+    }
 }
 
 /// "today", "3d", "2.1mo": when a card comes back, short, as on the deck.
@@ -949,6 +978,10 @@ pub(crate) async fn card_action(
                 "forget" => {
                     app.reset_card(&access, id).await?;
                     "Progress forgotten; the question is new again."
+                }
+                "start" => {
+                    app.start_now(&access, id).await?;
+                    "It starts today, past your daily count."
                 }
                 "delete" => {
                     let card = app.card(&access, id).await?;

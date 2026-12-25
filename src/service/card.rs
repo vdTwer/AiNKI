@@ -46,6 +46,10 @@ pub struct Card {
     /// Its place among that doc's questions (for keeping them in step).
     #[serde(default, skip_serializing)]
     pub doc_pos: Option<i64>,
+    /// New and asked to start today, past the daily count of new cards
+    /// (see `App::start_now`).
+    #[serde(default, deserialize_with = "stored_bool")]
+    pub start_now: bool,
 }
 
 /// Every column of a card as one JSON object, for reading many cards in one
@@ -57,7 +61,7 @@ pub(crate) const CARD_JSON: &str = "json_object('id', id, 'user_id', user_id, 'd
     'stability', stability, 'difficulty', difficulty, 'due', due, 'last_review', last_review, 'reps', reps,
     'lapses', lapses, 'suspended', suspended, 'position', position, 'created_by', created_by,
     'created_at', created_at, 'updated_at', updated_at, 'cloze', cloze,
-    'first_look_at', first_look_at, 'doc_id', doc_id, 'doc_pos', doc_pos)";
+    'first_look_at', first_look_at, 'doc_id', doc_id, 'doc_pos', doc_pos, 'start_now', start_now)";
 
 /// A card state as stored, a number (the API writes it as a word).
 fn stored_state<'de, D: serde::Deserializer<'de>>(
@@ -474,7 +478,7 @@ impl App {
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
         sqlx::query(
             "UPDATE cards SET state = 0, step = 0, stability = NULL, difficulty = NULL, due = 0, first_look_at = NULL,
-                last_review = NULL, reps = 0, lapses = 0, updated_at = ? WHERE id = ? AND user_id = ?",
+                last_review = NULL, reps = 0, lapses = 0, start_now = 0, updated_at = ? WHERE id = ? AND user_id = ?",
         )
         .bind(now())
         .bind(id)
