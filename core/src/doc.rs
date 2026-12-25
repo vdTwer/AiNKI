@@ -572,6 +572,10 @@ fn link_start(
 /// One block of a doc (or any run of blocks) as HTML; a question as its
 /// question and its answer (or a note that it has none yet).
 ///
+/// A question with an answer folds: it is a `<details>` whose summary is
+/// the question (and `.doc-q-fold`, the place to click to fold it in the
+/// editor), open unless written `[!question]-` (as in Obsidian).
+///
 /// Safe as it is: raw HTML in the text is shown as text, links go only
 /// where [`safe_url`] allows, and pictures are left out. (The server
 /// sanitizes it once more.)
@@ -580,18 +584,23 @@ pub fn render_block(src: &str, cx: Context<'_>) -> String {
     let Some((front, back)) = as_question(src) else {
         return render_plain(src, cx);
     };
-    let (class, answer) = if back.is_empty() {
-        (
-            "doc-q open",
-            "<p class=\"doc-q-none\">No answer yet.</p>\n".to_string(),
-        )
-    } else {
-        ("doc-q", render_plain(&back, cx))
-    };
+    let front = render_plain(&front, cx);
+    if back.is_empty() {
+        return format!(
+            "<div class=\"doc-q open\"><div class=\"doc-q-front\">{front}</div><p class=\"doc-q-none\">No answer yet.</p></div>\n"
+        );
+    }
+    let open = if folded(src) { "" } else { " open" };
     format!(
-        "<div class=\"{class}\"><div class=\"doc-q-front\">{}</div><div class=\"doc-q-back\">{answer}</div></div>\n",
-        render_plain(&front, cx)
+        "<details class=\"doc-q\"{open}><summary class=\"doc-q-front\"><span class=\"doc-q-fold\"></span>{front}</summary><div class=\"doc-q-back\">{}</div></details>\n",
+        render_plain(&back, cx)
     )
+}
+
+/// Whether a question's block is written folded: `[!question]-`.
+fn folded(block: &str) -> bool {
+    let first = block.trim_start().trim_start_matches('>').trim_start();
+    first.get(QUESTION.len()..).is_some_and(|rest| rest.starts_with('-'))
 }
 
 /// A block as HTML, as Markdown and nothing more.
