@@ -9,99 +9,60 @@ use crate::web::*;
 
 #[derive(Deserialize)]
 pub(crate) struct StatsQuery {
-    pub(crate) deck: Option<i64>,
+    /// Only questions with this tag, or one nested under it.
+    pub(crate) tag: Option<String>,
     /// "week" (the default), "month" or "year".
     pub(crate) range: Option<String>,
 }
 
-/// Everything the Stats page shows, for all decks or one.
+/// Everything the Stats page shows, for all questions or one tag's.
 pub(crate) struct StatsPage {
-    pub(crate) deck: Option<Deck>,
     pub(crate) s: Stats,
     pub(crate) cal: crate::tuning::Calibration,
     pub(crate) sure: study::Confidence,
-    pub(crate) retention: Vec<insight::DeckRetention>,
+    pub(crate) retention: Vec<insight::TagRetention>,
     /// The week ahead, with the cards that come back after you study them.
     pub(crate) outlook: Outlook,
     /// What studying asks for today, as on Home.
     pub(crate) total_due: i64,
     /// The answers of the chosen stretch, against the one before.
     pub(crate) period: crate::service::Period,
-    /// The decks shown, with their aims.
-    pub(crate) decks: Vec<(Deck, f64)>,
 }
 
 impl StatsPage {
     async fn load(
         app: &App,
         access: &Access,
-        deck: Option<i64>,
+        tag: Option<&str>,
         days: i64,
     ) -> Result<Self, AppError> {
-        let the_deck = async {
-            match deck {
-                Some(id) => app.deck(access, id).await.map(Some),
-                None => Ok(None),
-            }
-        };
-        let active: Vec<_> = app
-            .deck_summaries(access)
-            .await?
-            .into_iter()
-            .filter(|d| {
-                d.deck.status != DeckStatus::Archived
-                    && deck.is_none_or(|id| id == d.deck.id)
-            })
-            .collect();
+        let summary = app.summary(access, tag).await?;
         // The forecast is mostly arithmetic on its own thread, so it reads
         // first and then runs while the other reads wait on the database.
-        let (outlook, the_deck, s, cal, sure, retention, period) = tokio::try_join!(
-            app.outlook(access, &active),
-            the_deck,
-            app.stats(access, deck),
-            app.calibration(access, deck),
-            app.confidence(access, deck),
-            app.deck_retention(access),
-            app.period(access, deck, days),
+        let (outlook, s, cal, sure, retention, period) = tokio::try_join!(
+            app.outlook(access, &summary),
+            app.stats(access, tag),
+            app.calibration(access, tag),
+            app.confidence(access, tag),
+            app.tag_retention(access),
+            app.period(access, tag, days),
         )?;
-        let total_due =
-            active.iter().map(crate::service::DeckSummary::due_total).sum();
+        // One tag's page shows it and the tags under it.
         let retention = retention
             .into_iter()
-            .filter(|d| d.reviews > 0 && deck.is_none_or(|id| id == d.deck_id))
+            .filter(|d| {
+                d.reviews > 0
+                    && tag.is_none_or(|t| ainki_core::tag::covers(t, &d.tag))
+            })
             .collect();
-        let decks = active.iter().map(|d| (d.deck.clone(), d.aim)).collect();
         Ok(Self {
-            deck: the_deck,
             s,
             cal,
             sure,
             retention,
             outlook,
-            total_due,
+            total_due: summary.due_total(),
             period,
-            decks,
-        })
-    }
-
-    /// A deck's aim (desired retention).
-    fn aim_of(&self, deck_id: i64) -> f64 {
-        self.decks
-            .iter()
-            .find(|(d, _)| d.id == deck_id)
-            .map_or(0.9, |(_, aim)| *aim)
-    }
-
-    /// The aim the stretch's recall answers to: each deck's aim, weighted
-    /// by its answers when due.
-    fn aim(&self) -> Option<f64> {
-        let due = &self.period.due;
-        let n: i64 = due.iter().map(|d| d.reviews).sum();
-        (n > 0).then(|| {
-            due.iter()
-                .map(|d| self.aim_of(d.deck_id) * num::i64_f64(d.reviews))
-                .sum::<f64>()
-                / num::i64_f64(n)
         })
     }
 }
@@ -122,23 +83,24 @@ pub(crate) async fn stats_page(
         "year" => 364,
         _ => 7,
     };
-    let d = StatsPage::load(&app, &user.access(), q.deck, days).await?;
+    let tag = q.tag.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    let d = StatsPage::load(&app, &user.access(), tag, days).await?;
     let u = &user.0;
-    let deck_q = q.deck.map_or_else(String::new, |id| format!("deck={id}&"));
+    let tag_q = tag.map_or_else(String::new, |t| format!("tag={}&", urlenc(t)));
     let body = html! {
         (flash(msg.as_deref()))
-        @if let Some(deck) = &d.deck { p.crumb { a href=(format!("/decks/{}", deck.id)) { (deck_plain(&deck.name)) } " /" } }
+        @if let Some(t) = tag { p.crumb { (tag_crumb(t)) " /" } }
         div.stats-head {
             h1 { "Stats" }
             nav.ranges aria-label="Stretch" {
                 @for (v, l) in [("week", "Week"), ("month", "Month"), ("year", "Year")] {
-                    a href=(format!("/stats?{deck_q}range={v}")) aria-current=[(range == v).then_some("page")] { (l) }
+                    a href=(format!("/stats?{tag_q}range={v}")) aria-current=[(range == v).then_some("page")] { (l) }
                 }
             }
         }
         (stats_facts(&d, range))
         div.stats-grid {
-            (reviews_chart(u, &d)) (week_chart(u, &d)) (recall_by_deck(&d)) (sure_chart(&d)) (time_chart(&d)) (cards_chart(&d))
+            (reviews_chart(u, &d)) (week_chart(u, &d)) (recall_by_tag(&d, tag)) (sure_chart(&d)) (time_chart(&d)) (cards_chart(&d))
         }
         // The exact numbers, folded under the charts.
         details.numbers {
@@ -192,8 +154,8 @@ fn stats_facts(d: &StatsPage, range: &str) -> Markup {
         Some(s) => format!("{time_note} {s}"),
         None => time_note,
     };
-    let recall = p.recall();
-    let aim = d.aim();
+    let recall = p.recall;
+    let aim = recall.aim;
     html! {
         dl.facts4 {
             div.recall {
@@ -301,26 +263,22 @@ fn week_chart(user: &User, d: &StatsPage) -> Markup {
     }
 }
 
-fn recall_by_deck(d: &StatsPage) -> Markup {
-    // Decks with answers when due, in the order of the deck list.
-    let rows: Vec<(&Deck, crate::service::DeckRecall, f64)> = d
-        .decks
+/// Recall when due for each tag, or for each tag under the one picked.
+fn recall_by_tag(d: &StatsPage, tag: Option<&str>) -> Markup {
+    let rows: Vec<&(String, crate::service::Recall)> = d
+        .period
+        .by_tag
         .iter()
-        .filter_map(|(deck, aim)| {
-            d.period
-                .due
-                .iter()
-                .find(|r| r.deck_id == deck.id)
-                .map(|r| (deck, *r, *aim))
-        })
+        .filter(|(t, _)| tag.is_none_or(|p| ainki_core::tag::covers(p, t)))
         .collect();
-    let few = |r: &crate::service::DeckRecall| r.reviews < insight::MIN_SAMPLE;
-    let below: Vec<String> = rows
+    let aim = |r: &crate::service::Recall| r.aim.unwrap_or(0.9);
+    let few = |r: &crate::service::Recall| r.reviews < insight::MIN_SAMPLE;
+    let below: Vec<&str> = rows
         .iter()
-        .filter(|(_, r, a)| !few(r) && r.share().is_some_and(|s| s < *a))
-        .map(|(dk, ..)| deck_plain(&dk.name))
+        .filter(|(_, r)| !few(r) && r.share().is_some_and(|s| s < aim(r)))
+        .map(|(t, _)| t.as_str())
         .collect();
-    let aims: Vec<f64> = rows.iter().map(|(_, _, a)| *a).collect();
+    let aims: Vec<f64> = rows.iter().map(|(_, r)| aim(r)).collect();
     let one_aim = aims
         .first()
         .filter(|a| aims.iter().all(|b| (*b - **a).abs() < 1e-9))
@@ -328,15 +286,16 @@ fn recall_by_deck(d: &StatsPage) -> Markup {
     html! {
         @if !rows.is_empty() {
             section.chart {
-                div.chart-head { h2 data-tip="Of the learned questions that came due in each namespace, the share you remembered." { "Recall by namespace" } }
+                div.chart-head { h2 data-tip="Of the learned questions that came due with each tag, the share you remembered. A question with two tags counts under both." { "Recall by tag" } }
                 div.rows {
-                    @for (deck, r, aim) in &rows {
+                    @for (t, r) in &rows {
                         @let share = r.share().unwrap_or(0.0);
-                        a.row.low[!few(r) && share < *aim].grey[few(r)] href=(format!("/decks/{}", deck.id)) {
-                            span.name data-tip=(deck_plain(&deck.name)) { (deck_parts(&deck.name).last().copied().unwrap_or(&deck.name)) }
-                            span.track data-tip=(format!("Remembered {} of {} when due, aim {}{}", r.recalled, r.reviews, format::percent(Some(*aim)), if few(r) { ". Too few to say much." } else { "." })) {
+                        @let a = aim(r);
+                        a.row.low[!few(r) && share < a].grey[few(r)] href=(tag_href(t)) {
+                            span.name data-tip=(t) { (t) }
+                            span.track data-tip=(format!("Remembered {} of {} when due, aim {}{}", r.recalled, r.reviews, format::percent(Some(a)), if few(r) { ". Too few to say much." } else { "." })) {
                                 span.fill style=(format!("width: {:.0}%", share * 100.0)) {}
-                                span.tick style=(format!("left: {:.0}%", aim * 100.0)) {}
+                                span.tick style=(format!("left: {:.0}%", a * 100.0)) {}
                             }
                             span.num { (format::percent(Some(share))) }
                         }
@@ -344,13 +303,13 @@ fn recall_by_deck(d: &StatsPage) -> Markup {
                 }
                 p.note {
                     "Blue tick = "
-                    @if let Some(a) = one_aim { "your " (format::percent(Some(a))) " aim." } @else { "each namespace's aim." }
+                    @if let Some(a) = one_aim { "your " (format::percent(Some(a))) " aim." } @else { "what its questions aim for." }
                     @match below.as_slice() {
-                        [] => " No namespace is clearly below it.",
+                        [] => " No tag is clearly below it.",
                         [one] => { " " (one) " is below it." },
-                        _ => { " " (below.len()) " namespaces are below it." },
+                        _ => { " " (below.len()) " tags are below it." },
                     }
-                    @if rows.iter().any(|(_, r, _)| few(r)) { " Grey namespaces had fewer than " (insight::MIN_SAMPLE) " questions due." }
+                    @if rows.iter().any(|(_, r)| few(r)) { " Grey tags had fewer than " (insight::MIN_SAMPLE) " questions due." }
                 }
             }
         }
@@ -483,11 +442,11 @@ fn numbers_retention(d: &StatsPage) -> Markup {
     @if !retention.is_empty() {
         div.fit {
             table.retention {
-                thead { tr { th { "Namespace" } th.num { "Aim" } th.num { "Remembered" } th.num { "Reviews" } } }
+                thead { tr { th { "Tag" } th.num { "Aim" } th.num { "Remembered" } th.num { "Reviews" } } }
                 tbody {
                     @for d in retention {
                         tr.short[d.short()] {
-                            th scope="row" { a href=(format!("/decks/{}", d.deck_id)) { (deck_plain(&d.deck_name)) } }
+                            th scope="row" { a href=(tag_href(&d.tag)) { (d.tag) } }
                             td.num { (format::percent(Some(d.target))) }
                             td.num { (format::percent(d.actual)) }
                             td.num { (format::number(d.reviews)) }

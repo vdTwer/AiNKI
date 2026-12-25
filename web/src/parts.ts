@@ -174,8 +174,129 @@ class AinkiBreak extends HTMLElement {
   }
 }
 
+/** A tag as the server keeps it, or null: the same rule as ainki-core. */
+function tagOf(word: string): string | null {
+  const t = word.trim().replace(/^#+/, '').replace(/\/+$/, '');
+  if (!t || [...t].length > 200 || !/^[\p{L}\p{N}_\-/]+$/u.test(t) || /^[0-9]+$/.test(t) || t.split('/').includes('')) return null;
+  return t.toLowerCase();
+}
+
+/**
+ * `<ainki-tags>`: a tag set, wherever tags are written (Add, a question's
+ * page, a doc). The server sends one plain text field (`name="tags"`,
+ * words split by spaces) that works without JavaScript; this turns it
+ * into chips, each a link to Library with that tag and a button that
+ * takes it off, plus a field to add one. Completion comes from the
+ * field's datalist of the tags in use. The plain field stays in the form,
+ * hidden and kept in step, so the form still says what is sent; it fires
+ * `change` whenever the set changes. The server checks every tag again.
+ */
+class AinkiTags extends HTMLElement {
+  field: HTMLInputElement | null = null;
+  add: HTMLInputElement | null = null;
+  list: HTMLUListElement | null = null;
+  tags: string[] = [];
+
+  connectedCallback(): void {
+    const field = this.querySelector<HTMLInputElement>('input[name=tags]');
+    if (!field || this.field) return;
+    this.field = field;
+    this.tags = [...new Set(field.value.split(/[\s,]+/).map(tagOf).filter((t): t is string => t !== null))].sort();
+    const list = document.createElement('ul');
+    list.className = 'tag-chips';
+    const add = document.createElement('input');
+    add.type = 'text';
+    add.className = 'tag-add';
+    add.placeholder = field.placeholder.startsWith('Tags') ? 'Add a tag' : field.placeholder;
+    add.setAttribute('aria-label', 'Add a tag');
+    add.autocomplete = 'off';
+    add.spellcheck = false;
+    add.setAttribute('autocapitalize', 'none');
+    const options = field.getAttribute('list');
+    if (options) add.setAttribute('list', options);
+    field.hidden = true;
+    field.removeAttribute('list');
+    this.list = list;
+    this.add = add;
+    this.append(list, add);
+
+    add.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ',' || (e.key === ' ' && add.value.trim())) {
+        // Enter never sends the form from here: a pick from the list may
+        // have just taken the word.
+        e.preventDefault();
+        this.commit();
+      } else if (e.key === 'Backspace' && add.value === '' && this.tags.length > 0) {
+        e.preventDefault();
+        this.set(this.tags.slice(0, -1));
+      } else if (e.key === 'Escape' && add.value) {
+        e.stopPropagation();
+        add.value = '';
+        add.classList.remove('bad');
+      }
+    });
+    add.addEventListener('input', () => {
+      add.classList.remove('bad');
+      // A pick from the list comes as one change: take it at once.
+      if (options && [...document.querySelectorAll<HTMLOptionElement>(`#${CSS.escape(options)} option`)].some((o) => o.value === add.value)) this.commit();
+    });
+    add.addEventListener('blur', () => void this.commit());
+    // Sending the form takes what is still typed.
+    field.form?.addEventListener('submit', () => void this.commit(), { capture: true });
+    this.show();
+  }
+
+  show(): void {
+    this.list?.replaceChildren(...this.tags.map((t) => {
+      const li = document.createElement('li');
+      const a = document.createElement('a');
+      a.className = 'tag';
+      a.href = `/library?tag=${encodeURIComponent(t)}`;
+      a.textContent = t;
+      const x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'tag-off';
+      x.setAttribute('aria-label', `Remove the tag ${t}`);
+      x.textContent = '×';
+      x.addEventListener('click', () => {
+        this.set(this.tags.filter((o) => o !== t));
+        this.add?.focus();
+      });
+      li.append(a, x);
+      return li;
+    }));
+  }
+
+  set(next: string[]): void {
+    this.tags = [...new Set(next)].sort();
+    if (this.field) {
+      this.field.value = this.tags.join(' ');
+      this.field.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    this.show();
+  }
+
+  /** Adds what was typed; a word that isn't a tag stays, marked. */
+  commit(): boolean {
+    const add = this.add;
+    if (!add) return false;
+    const words = add.value.split(/[\s,]+/).filter((w) => w.trim());
+    if (words.length === 0) return false;
+    const good = words.map(tagOf);
+    if (good.some((t) => t === null)) {
+      add.classList.add('bad');
+      return true;
+    }
+    add.value = '';
+    add.classList.remove('bad');
+    this.set([...this.tags, ...good as string[]]);
+    return true;
+  }
+}
+
 customElements.define('ainki-find', AinkiFind);
 customElements.define('ainki-break', AinkiBreak);
+customElements.define('ainki-tags', AinkiTags);
 
 // The ? key shows or hides the key sheet (a popover the ? hint opens too).
 document.addEventListener('keydown', (e) => {

@@ -183,30 +183,30 @@ impl App {
             .await?)
     }
 
-    /// An image as seen through `access`: tokens limited to some decks only
-    /// see images on cards in those decks.
+    /// An image as seen through `access`: tokens limited to some tags only
+    /// see images on cards in their reach.
     ///
     /// # Errors
     ///
-    /// - `NotFound` if the image isn't the user's, or no visible card uses it for a token limited to some decks.
+    /// - `NotFound` if the image isn't the user's, or no card in reach uses it for a token limited to some tags.
     /// - `Internal` if the database or the data folder fails.
     pub async fn media_for(
         &self,
         access: &Access,
         id: &str,
     ) -> Result<(Media, Vec<u8>)> {
-        if let crate::auth::Actor::Agent { decks: Some(decks), .. } =
-            &access.actor
-        {
-            let deck_ids: Vec<i64> = sqlx::query_scalar(
-                "SELECT deck_id FROM cards WHERE user_id = ? AND (front_image = ? OR back_image = ?)",
-            )
+        if access.scope().is_some() {
+            let seen: bool = sqlx::query_scalar(concat!(
+                "SELECT EXISTS (SELECT 1 FROM cards c WHERE user_id = ?1 AND (front_image = ?2 OR back_image = ?2) AND ",
+                crate::service::card_in!("c.id", "3"),
+                ")"
+            ))
             .bind(access.user_id())
             .bind(id)
-            .bind(id)
-            .fetch_all(&self.db)
+            .bind(access.scope_json())
+            .fetch_one(&self.db)
             .await?;
-            if !deck_ids.iter().any(|d| decks.contains(d)) {
+            if !seen {
                 return Err(AppError::NotFound);
             }
         }

@@ -478,18 +478,16 @@ impl App {
     ///
     /// `Internal` if the database fails.
     pub async fn overdue(&self, access: &Access) -> Result<i64> {
-        let ids: Vec<i64> =
-            self.decks(access).await?.into_iter().map(|d| d.id).collect();
-        if ids.is_empty() {
-            return Ok(0);
-        }
-        let sql = "SELECT COUNT(*) FROM cards WHERE user_id = ? AND suspended = 0 AND state = 2 AND due <= ?
-             AND deck_id IN (SELECT value FROM json_each(?))";
-        let mut q = sqlx::query_scalar(sql)
+        let sql = concat!(
+            "SELECT COUNT(*) FROM cards c WHERE user_id = ?1 AND suspended = 0 AND state = 2 AND due <= ?2 AND ",
+            crate::service::card_in!("c.id", "3")
+        );
+        Ok(sqlx::query_scalar(sql)
             .bind(access.user_id())
-            .bind(now() - OVERDUE_SECS);
-        q = q.bind(crate::service::id_list(&ids));
-        Ok(q.fetch_one(&self.db).await?)
+            .bind(now() - OVERDUE_SECS)
+            .bind(access.scope_json())
+            .fetch_one(&self.db)
+            .await?)
     }
 
     /// How often you remembered when you felt sure, and when you didn't,
@@ -501,7 +499,7 @@ impl App {
     pub async fn confidence(
         &self,
         access: &Access,
-        deck_id: Option<i64>,
+        tag: Option<&str>,
     ) -> Result<Confidence> {
         #[derive(sqlx::FromRow)]
         struct Row {
@@ -509,16 +507,16 @@ impl App {
             n: i64,
             recalled: i64,
         }
-        let rows: Vec<Row> = sqlx::query_as(
+        let reach = self.reach(access, tag).await?;
+        let rows: Vec<Row> = sqlx::query_as(concat!(
             "SELECT confidence, COUNT(*) AS n, SUM(rating > 1) AS recalled FROM review_log
-             WHERE user_id = ? AND confidence IS NOT NULL AND reviewed_at >= ?
-               AND (? IS NULL OR deck_id = ?)
-             GROUP BY confidence",
-        )
+             WHERE user_id = ?1 AND confidence IS NOT NULL AND reviewed_at >= ?2 AND ",
+            crate::service::among!("card_id", "3"),
+            " GROUP BY confidence"
+        ))
         .bind(access.user_id())
         .bind(now() - 365 * 86400)
-        .bind(deck_id)
-        .bind(deck_id)
+        .bind(reach)
         .fetch_all(&self.db)
         .await?;
         let mut c = Confidence::default();

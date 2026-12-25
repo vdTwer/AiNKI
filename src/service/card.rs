@@ -1,4 +1,4 @@
-//! Cards: adding, editing, listing and moving them.
+//! Cards: adding, editing and listing them.
 
 #[allow(
     clippy::wildcard_imports,
@@ -17,7 +17,6 @@ pub struct Card {
     pub id: i64,
     #[serde(skip_serializing)]
     pub user_id: i64,
-    pub deck_id: i64,
     pub front: String,
     pub back: String,
     pub front_image: Option<String>,
@@ -63,20 +62,26 @@ pub struct Card {
     /// Type the answer before it is shown.
     #[serde(deserialize_with = "stored_bool")]
     pub typed_answers: bool,
+    /// Its own tags, sorted. Read with [`CARD_JSON`], or filled in by
+    /// [`App::card`]; empty where a card is read on its own row otherwise.
+    #[sqlx(skip)]
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 /// Every column of a card as one JSON object, for reading many cards in one
 /// row: `SELECT json_group_array({CARD_JSON}) FROM cards WHERE ...` decodes
 /// as `Json<Vec<Card>>`. sqlx hands rows over one at a time, which costs
 /// about 30 µs per card; this costs about 1.
-pub(crate) const CARD_JSON: &str = "json_object('id', id, 'user_id', user_id, 'deck_id', deck_id, 'front', front,
+pub(crate) const CARD_JSON: &str = "json_object('id', id, 'user_id', user_id, 'front', front,
     'back', back, 'front_image', front_image, 'back_image', back_image, 'state', state, 'step', step,
     'stability', stability, 'difficulty', difficulty, 'due', due, 'last_review', last_review, 'reps', reps,
     'lapses', lapses, 'suspended', suspended, 'position', position, 'created_by', created_by,
     'created_at', created_at, 'updated_at', updated_at, 'cloze', cloze,
     'first_look_at', first_look_at, 'doc_id', doc_id, 'doc_pos', doc_pos, 'start_now', start_now,
     'desired_retention', desired_retention, 'exam_date', exam_date, 'time_limit', time_limit,
-    'typed_answers', typed_answers)";
+    'typed_answers', typed_answers,
+    'tags', json((SELECT json_group_array(tag) FROM (SELECT tag FROM card_tags WHERE card_id = cards.id ORDER BY tag))))";
 
 /// A card state as stored, a number (the API writes it as a word).
 fn stored_state<'de, D: serde::Deserializer<'de>>(
@@ -132,7 +137,7 @@ impl Card {
         };
         json!({
             "id": self.id,
-            "deck_id": self.deck_id,
+            "tags": self.tags,
             "front": self.front,
             "back": self.back,
             "front_image": self.front_image,
@@ -171,6 +176,9 @@ pub struct NewCard<'a> {
     pub back: &'a str,
     pub front_image: Option<String>,
     pub back_image: Option<String>,
+    /// Checked by [`App::create_card`]; stored as they are by
+    /// [`App::insert_card`].
+    pub tags: Vec<String>,
 }
 
 impl<'a> NewCard<'a> {
@@ -189,14 +197,19 @@ pub(crate) fn may_mark(back: &str) -> bool {
 #[derive(Debug)]
 pub struct CardText {
     pub id: i64,
-    pub deck_id: i64,
     pub front: String,
     pub back: String,
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default)]
 pub struct CardFilter {
-    pub deck_id: Option<i64>,
+    /// Those carrying this tag, or a tag nested under it.
+    pub tag: Option<String>,
+    /// Only those without tags.
+    pub untagged: bool,
+    /// Only those in no doc.
+    pub free: bool,
     pub query: Option<String>,
     /// new | learning | review | relearning | due | suspended
     pub state: Option<String>,
@@ -207,17 +220,34 @@ pub struct CardFilter {
 impl App {
     /// # Errors
     ///
-    /// - `NotFound` if the card isn't the user's or lies outside the token's decks.
+    /// - `NotFound` if the card isn't the user's or out of the token's reach.
     /// - `Internal` if the database fails.
     pub async fn card(&self, access: &Access, id: i64) -> Result<Card> {
-        let card: Card =
+        let mut card: Card =
             sqlx::query_as("SELECT * FROM cards WHERE id = ? AND user_id = ?")
                 .bind(id)
                 .bind(access.user_id())
                 .fetch_one(&self.db)
                 .await?;
-        access.require_deck(card.deck_id)?;
+        let mut db = self.db.acquire().await?;
+        card.tags = tags_of(&mut db, Tagged::Card, id).await?;
+        access.require_sees(&card.tags)?;
         Ok(card)
+    }
+
+    /// Cards written today, for "Added 6 today" on the Add page.
+    ///
+    /// # Errors
+    ///
+    /// `Internal` if the database fails.
+    pub async fn cards_added_today(&self, access: &Access) -> Result<i64> {
+        Ok(sqlx::query_scalar(
+            "SELECT COUNT(*) FROM cards WHERE user_id = ? AND created_at >= ?",
+        )
+        .bind(access.user_id())
+        .bind(access.user.clock().start_of_today())
+        .fetch_one(&self.db)
+        .await?)
     }
 
     async fn check_media(
@@ -243,18 +273,16 @@ impl App {
     /// # Errors
     ///
     /// - `Forbidden` if the token is read-only.
-    /// - `NotFound` if the deck isn't the user's or lies outside the token's decks.
-    /// - `BadRequest` if the front has neither text nor an image, a side is too long, or an image id isn't the
-    ///   user's.
+    /// - `BadRequest` if the front has neither text nor an image, a side is too long, an image id isn't the
+    ///   user's, or a tag isn't one.
     /// - `Internal` if the database fails.
     pub async fn create_card(
         &self,
         access: &Access,
-        deck_id: i64,
         new: NewCard<'_>,
     ) -> Result<Card> {
         access.require_write()?;
-        self.deck(access, deck_id).await?;
+        let tags = access.tags_to_write(checked_tags(&new.tags)?);
         if new.front.trim().is_empty() && new.front_image.is_none() {
             return Err(AppError::bad("the front needs text or an image"));
         }
@@ -268,9 +296,8 @@ impl App {
             Actor::Web => "web",
             Actor::Agent { .. } => "agent",
         };
-        let tidy = NewCard { front: &front, back: &back, ..new };
-        let id =
-            self.insert_card(access.user_id(), deck_id, &tidy, source).await?;
+        let tidy = NewCard { front: &front, back: &back, tags, ..new };
+        let id = self.insert_card(access.user_id(), &tidy, source).await?;
         let card = self.card(access, id).await?;
         if may_mark(&card.back) {
             self.sync_items(&card).await?;
@@ -279,12 +306,11 @@ impl App {
         Ok(card)
     }
 
-    /// Stores a card's text and images unchecked, for imports and copies.
-    /// It does not match a cloze's items: the caller syncs them.
+    /// Stores a card's text, images and tags unchecked, for imports and
+    /// copies. It does not match a cloze's items: the caller syncs them.
     pub(crate) async fn insert_card(
         &self,
         user_id: i64,
-        deck_id: i64,
         new: &NewCard<'_>,
         created_by: &str,
     ) -> Result<i64> {
@@ -293,32 +319,34 @@ impl App {
         let cap = |x: &str| -> String {
             x.trim().chars().take(MAX_CARD_TEXT).collect()
         };
-        Ok(sqlx::query_scalar(
-            "INSERT INTO cards (user_id, deck_id, front, back, front_image, back_image, position,
-                created_by, created_at, updated_at, suspended, held, desired_retention)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6,
-                (SELECT COALESCE(MAX(position), 0) + 1 FROM cards WHERE user_id = ?1), ?7, ?8, ?8,
-                (SELECT status != 'active' FROM decks WHERE id = ?2),
-                (SELECT status != 'active' FROM decks WHERE id = ?2),
+        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO cards (user_id, front, back, front_image, back_image, position,
+                created_by, created_at, updated_at, desired_retention)
+             VALUES (?1, ?2, ?3, ?4, ?5,
+                (SELECT COALESCE(MAX(position), 0) + 1 FROM cards WHERE user_id = ?1), ?6, ?7, ?7,
                 (SELECT desired_retention FROM users WHERE id = ?1))
              RETURNING id",
         )
         .bind(user_id)
-        .bind(deck_id)
         .bind(cap(new.front))
         .bind(cap(new.back))
         .bind(&new.front_image)
         .bind(&new.back_image)
         .bind(created_by)
         .bind(t)
-        .fetch_one(&self.db)
-        .await?)
+        .fetch_one(&mut *tx)
+        .await?;
+        // A card with a paused tag rests from the start.
+        write_tags(&mut tx, Tagged::Card, id, &new.tags).await?;
+        tx.commit().await?;
+        Ok(id)
     }
 
     /// # Errors
     ///
     /// - `Forbidden` if the token is read-only.
-    /// - `NotFound` if the card isn't the user's or lies outside the token's decks.
+    /// - `NotFound` if the card isn't the user's or is out of the token's reach.
     /// - `BadRequest` if the front has neither text nor an image, a side is too long, or an image id isn't the
     ///   user's.
     /// - `Internal` if the database fails.
@@ -387,7 +415,7 @@ impl App {
     /// # Errors
     ///
     /// - `Forbidden` if the token is read-only.
-    /// - `NotFound` if the card isn't the user's or lies outside the token's decks.
+    /// - `NotFound` if the card isn't the user's or is out of the token's reach.
     /// - `Internal` if the database fails.
     pub async fn delete_card(&self, access: &Access, id: i64) -> Result<()> {
         access.require_write()?;
@@ -401,61 +429,32 @@ impl App {
         self.write_back(access, &before, None).await
     }
 
+    /// Deletes these questions (those in docs go from their docs too).
+    /// Returns how many went.
+    ///
     /// # Errors
     ///
     /// - `Forbidden` if the token is read-only.
-    /// - `NotFound` if the card isn't the user's or lies outside the token's decks, or the same for the target
-    ///   deck.
+    /// - `NotFound` if a question or doc isn't the user's or is out of the
+    ///   token's reach.
     /// - `Internal` if the database fails.
-    pub async fn move_card(
+    pub async fn delete_questions(
         &self,
         access: &Access,
-        id: i64,
-        deck_id: i64,
-    ) -> Result<Card> {
+        which: &Questions,
+    ) -> Result<u64> {
         access.require_write()?;
-        let before = self.card(access, id).await?;
-        if before.deck_id != deck_id {
-            // Out of its doc's deck, a card leaves the doc: the question
-            // goes from the doc, which lets go of the card.
-            self.deck(access, deck_id).await?;
-            self.write_back(access, &before, None).await?;
+        let ids = self.question_ids(access, which).await?;
+        for &id in &ids {
+            self.delete_card(access, id).await?;
         }
-        self.move_card_only(access, id, deck_id).await
-    }
-
-    /// Moves a card, and not out of its doc.
-    pub(crate) async fn move_card_only(
-        &self,
-        access: &Access,
-        id: i64,
-        deck_id: i64,
-    ) -> Result<Card> {
-        // A card moved into a resting deck rests with it; one the deck held
-        // wakes when it moves to a deck being studied. Suspended by hand
-        // stays suspended.
-        let rests = !self.deck(access, deck_id).await?.status.is_active();
-        sqlx::query(
-            "UPDATE cards SET deck_id = ?, updated_at = ?,
-                suspended = CASE WHEN ? THEN 1 WHEN held = 1 THEN 0 ELSE suspended END,
-                held = CASE WHEN ? THEN (held = 1 OR suspended = 0) ELSE 0 END
-             WHERE id = ? AND user_id = ?",
-        )
-        .bind(deck_id)
-        .bind(now())
-        .bind(rests)
-        .bind(rests)
-        .bind(id)
-        .bind(access.user_id())
-        .execute(&self.db)
-        .await?;
-        self.card(access, id).await
+        Ok(u64::try_from(ids.len()).unwrap_or(u64::MAX))
     }
 
     /// # Errors
     ///
     /// - `Forbidden` if the token is read-only.
-    /// - `NotFound` if the card isn't the user's or lies outside the token's decks.
+    /// - `NotFound` if the card isn't the user's or is out of the token's reach.
     /// - `Internal` if the database fails.
     pub async fn set_suspended(
         &self,
@@ -465,7 +464,7 @@ impl App {
     ) -> Result<Card> {
         access.require_write()?;
         self.card(access, id).await?;
-        // By hand: no longer the deck's to wake.
+        // By hand: no longer a paused tag's to wake.
         sqlx::query("UPDATE cards SET suspended = ?, held = 0, updated_at = ? WHERE id = ? AND user_id = ?")
             .bind(suspended)
             .bind(now())
@@ -482,7 +481,7 @@ impl App {
     /// # Errors
     ///
     /// - `Forbidden` if the token is read-only.
-    /// - `NotFound` if the card isn't the user's or lies outside the token's decks.
+    /// - `NotFound` if the card isn't the user's or is out of the token's reach.
     /// - `Internal` if the database fails.
     pub async fn reset_card(&self, access: &Access, id: i64) -> Result<Card> {
         access.require_write()?;
@@ -505,13 +504,12 @@ impl App {
         .execute(&mut *tx)
         .await?;
         sqlx::query(
-            "INSERT INTO review_log (user_id, card_id, deck_id, rating, reviewed_at, state_before,
+            "INSERT INTO review_log (user_id, card_id, rating, reviewed_at, state_before,
                 elapsed_days, scheduled_secs, source)
-             VALUES (?, ?, ?, 0, ?, ?, 0, 0, 'manual')",
+             VALUES (?, ?, 0, ?, ?, 0, 0, 'manual')",
         )
         .bind(access.user_id())
         .bind(id)
-        .bind(card.deck_id)
         .bind(now())
         .bind(card.state)
         .execute(&mut *tx)
@@ -529,23 +527,21 @@ impl App {
     pub async fn card_texts(&self, access: &Access) -> Result<Vec<CardText>> {
         // One JSON array: quick find reads every card, and sqlx hands rows
         // over one at a time.
-        let Json(all): Json<Vec<(i64, i64, String, String)>> = sqlx::query_scalar(
-            "SELECT json_group_array(json_array(id, deck_id, front, back)) FROM (
-                 SELECT id, deck_id, front, substr(back, 1, 300) AS back FROM cards
-                 WHERE user_id = ? ORDER BY created_at DESC, id DESC)",
-        )
-        .bind(access.user_id())
-        .fetch_one(&self.db)
-        .await?;
+        let Json(all): Json<Vec<(i64, String, String)>> =
+            sqlx::query_scalar(concat!(
+                "SELECT json_group_array(json_array(id, front, back)) FROM (
+                 SELECT id, front, substr(back, 1, 300) AS back FROM cards c
+                 WHERE user_id = ?1 AND ",
+                card_in!("c.id", "2"),
+                " ORDER BY created_at DESC, id DESC)"
+            ))
+            .bind(access.user_id())
+            .bind(access.scope_json())
+            .fetch_one(&self.db)
+            .await?;
         Ok(all
             .into_iter()
-            .filter(|c| access.can_see_deck(c.1))
-            .map(|(id, deck_id, front, back)| CardText {
-                id,
-                deck_id,
-                front,
-                back,
-            })
+            .map(|(id, front, back)| CardText { id, front, back })
             .collect())
     }
 
@@ -554,7 +550,6 @@ impl App {
     ///
     /// # Errors
     ///
-    /// - `NotFound` if the card's deck lies outside the access.
     /// - `Internal` if the database or FSRS fails.
     pub async fn card_json(
         &self,
@@ -605,7 +600,6 @@ impl App {
 
     /// # Errors
     ///
-    /// - `NotFound` if a deck is given that the access doesn't see.
     /// - `BadRequest` if the state filter is no state.
     /// - `Internal` if the database fails.
     pub async fn list_cards(
@@ -613,26 +607,25 @@ impl App {
         access: &Access,
         filter: &CardFilter,
     ) -> Result<(Vec<Card>, i64)> {
-        let deck_ids: Vec<i64> = match filter.deck_id {
-            Some(id) => {
-                self.deck(access, id).await?;
-                vec![id]
-            }
-            None => {
-                self.decks(access).await?.into_iter().map(|d| d.id).collect()
-            }
-        };
-        if deck_ids.is_empty() {
-            return Ok((vec![], 0));
+        let mut cond = String::from(concat!(
+            "user_id = ?1 AND ",
+            card_in!("c.id", "2"),
+            " AND ",
+            card_in!("c.id", "3"),
+        ));
+        if filter.untagged {
+            cond.push_str(
+                " AND NOT EXISTS (SELECT 1 FROM card_tags t WHERE t.card_id = c.id)",
+            );
         }
-        let mut cond = String::from(
-            "user_id = ? AND deck_id IN (SELECT value FROM json_each(?))",
-        );
+        if filter.free {
+            cond.push_str(" AND doc_id IS NULL");
+        }
         let query =
             filter.query.as_deref().map(str::trim).filter(|q| !q.is_empty());
         if query.is_some() {
             cond.push_str(
-                " AND (front LIKE ? ESCAPE '\\' OR back LIKE ? ESCAPE '\\')",
+                " AND (front LIKE ?4 ESCAPE '\\' OR back LIKE ?4 ESCAPE '\\')",
             );
         }
         match filter.state.as_deref().unwrap_or("") {
@@ -644,7 +637,9 @@ impl App {
             "review" => cond.push_str(" AND state = 2 AND suspended = 0"),
             "relearning" => cond.push_str(" AND state = 3 AND suspended = 0"),
             "due" => {
-                cond.push_str(" AND state != 0 AND suspended = 0 AND due <= ?");
+                cond.push_str(
+                    " AND state != 0 AND suspended = 0 AND due <= ?5",
+                );
             }
             "suspended" => cond.push_str(" AND suspended = 1"),
             "slipping" => cond
@@ -661,33 +656,40 @@ impl App {
                 q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
             )
         });
-        let due_bound = filter.state.as_deref() == Some("due");
         let limit = filter.limit.unwrap_or(50).clamp(1, 500);
         let offset = filter.offset.unwrap_or(0).max(0);
 
         // Safe: `cond` holds only fixed fragments; user text is bound.
-        let count_sql = format!("SELECT COUNT(*) FROM cards WHERE {cond}");
+        // Every parameter is numbered (sqlx counts a bare `?` from 1, not
+        // after the numbered ones), and all are bound whether `cond` uses
+        // them or not: ?4 the text, ?5 now, ?6 and ?7 the page.
+        let count_sql = format!("SELECT COUNT(*) FROM cards c WHERE {cond}");
         let list_sql = format!(
-            "SELECT * FROM cards WHERE {cond} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
+            "SELECT COALESCE(json_group_array({CARD_JSON}), '[]') FROM (
+                SELECT * FROM cards c WHERE {cond} ORDER BY created_at DESC, id DESC LIMIT ?6 OFFSET ?7) AS cards"
         );
-        let mut count_q =
+        let tag = filter.tag.as_deref().map(tag_json);
+        let total =
             sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql))
-                .bind(access.user_id());
-        let mut list_q =
-            sqlx::query_as::<_, Card>(sqlx::AssertSqlSafe(list_sql))
-                .bind(access.user_id());
-        count_q = count_q.bind(id_list(&deck_ids));
-        list_q = list_q.bind(id_list(&deck_ids));
-        if let Some(l) = &like {
-            count_q = count_q.bind(l.clone()).bind(l.clone());
-            list_q = list_q.bind(l.clone()).bind(l.clone());
-        }
-        if due_bound {
-            count_q = count_q.bind(now());
-            list_q = list_q.bind(now());
-        }
-        let total = count_q.fetch_one(&self.db).await?;
-        let cards = list_q.bind(limit).bind(offset).fetch_all(&self.db).await?;
+                .bind(access.user_id())
+                .bind(access.scope_json())
+                .bind(tag.clone())
+                .bind(like.clone())
+                .bind(now())
+                .fetch_one(&self.db)
+                .await?;
+        let Json(cards) = sqlx::query_scalar::<_, Json<Vec<Card>>>(
+            sqlx::AssertSqlSafe(list_sql),
+        )
+        .bind(access.user_id())
+        .bind(access.scope_json())
+        .bind(tag)
+        .bind(like)
+        .bind(now())
+        .bind(limit)
+        .bind(offset)
+        .fetch_one(&self.db)
+        .await?;
         Ok((cards, total))
     }
 }
@@ -752,8 +754,8 @@ pub enum Questions {
     These(Vec<i64>),
     /// Those written in a doc.
     Doc(i64),
-    /// Those in a namespace and in the namespaces under it.
-    Namespace(i64),
+    /// Those carrying a tag, or a tag nested under it.
+    Tag(String),
 }
 
 impl App {
@@ -761,8 +763,8 @@ impl App {
     ///
     /// # Errors
     ///
-    /// - `NotFound` if a question, doc or namespace isn't the user's or lies
-    ///   outside the token's decks.
+    /// - `NotFound` if a question or doc isn't the user's or lies
+    ///   out of the token's reach.
     /// - `Internal` if the database fails.
     pub async fn question_ids(
         &self,
@@ -786,24 +788,16 @@ impl App {
                 .fetch_all(&self.db)
                 .await?
             }
-            Questions::Namespace(deck) => {
-                let d = self.deck(access, *deck).await?;
-                let under: Vec<i64> = self
-                    .decks(access)
-                    .await?
-                    .into_iter()
-                    .filter(|o| {
-                        o.id == d.id
-                            || (!d.name.is_empty()
-                                && o.name.starts_with(&format!("{}::", d.name)))
-                    })
-                    .map(|o| o.id)
-                    .collect();
-                sqlx::query_scalar(
-                    "SELECT id FROM cards WHERE user_id = ? AND deck_id IN (SELECT value FROM json_each(?))",
-                )
+            Questions::Tag(tag) => {
+                sqlx::query_scalar(concat!(
+                    "SELECT id FROM cards c WHERE user_id = ?1 AND ",
+                    card_in!("c.id", "2"),
+                    " AND ",
+                    card_in!("c.id", "3"),
+                ))
                 .bind(access.user_id())
-                .bind(id_list(&under))
+                .bind(Some(tag_json(tag)))
+                .bind(access.scope_json())
                 .fetch_all(&self.db)
                 .await?
             }
@@ -817,8 +811,8 @@ impl App {
     /// # Errors
     ///
     /// - `Forbidden` if the token is read-only.
-    /// - `NotFound` if a question, doc or namespace isn't the user's or lies
-    ///   outside the token's decks.
+    /// - `NotFound` if a question or doc isn't the user's or lies
+    ///   out of the token's reach.
     /// - `BadRequest` if a value is out of range.
     /// - `Internal` if the database fails.
     pub async fn set_question_settings(

@@ -5,10 +5,19 @@ import { load } from './state.ts';
 
 const state = load();
 
+/** Tables v1 had that are gone now, and what took their rows over. */
+const BECAME: Record<string, string> = {
+  decks: "SELECT COUNT(DISTINCT tag) AS n FROM card_tags",
+  deck_shares: 'SELECT COUNT(*) AS n FROM tag_shares',
+};
+
 test('rows and memory are exactly as v1 left them', () => {
   for (const [table, n] of Object.entries(state.counts)) {
-    expect(sql<{ n: number }>(`SELECT COUNT(*) AS n FROM ${table}`)[0].n, table).toBe(n);
+    const count = BECAME[table] ?? `SELECT COUNT(*) AS n FROM ${table}`;
+    expect(sql<{ n: number }>(count)[0].n, table).toBe(n);
   }
+  // Every question carries its namespace as a tag.
+  expect(sql<{ n: number }>("SELECT COUNT(*) AS n FROM cards WHERE id NOT IN (SELECT card_id FROM card_tags WHERE tag = 'languages/spanish')")[0].n).toBe(0);
   const [memory] = sql("SELECT stability, difficulty, due, reps FROM cards WHERE user_id = ? AND front = 'el gato'", state.user.id);
   expect(memory).toEqual(state.memory);
   const applied = sql<{ version: number; success: number }>('SELECT version, success FROM _sqlx_migrations ORDER BY version');
@@ -22,7 +31,8 @@ test.describe('logged in from v1', () => {
   test('the v1 session is still logged in and studying goes on', async ({ page }) => {
     await page.goto('/');
     await expect(page).toHaveURL('/');
-    await expect(page.locator('main')).toContainText('Spanish');
+    await page.goto('/library');
+    await expect(page.locator('main')).toContainText('languages/spanish');
     await expect(page.locator('main')).not.toContainText('::');
     await expect(page.locator('link[rel=stylesheet][href^="/style.css"]')).toHaveCount(1);
 
@@ -41,7 +51,7 @@ test.describe('logged in from v1', () => {
   test('every v2 page works on v1 data', async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', (e) => errors.push(e.message));
-    for (const path of ['/', `/decks/${state.deckId}`, `/cards/${state.listCardId}`, `/cards/${state.imageCardId}`, '/stats', '/settings', '/attention', '/invites', '/access', '/import', '/cards/new']) {
+    for (const path of ['/', '/library', '/tags/languages/spanish', `/cards/${state.listCardId}`, `/cards/${state.imageCardId}`, '/stats', '/settings', '/attention', '/invites', '/access', '/import', '/cards/new']) {
       const res = await page.goto(path);
       expect(res?.status(), path).toBe(200);
       await expect(page.locator('main'), path).not.toContainText(/NaN|undefined/);
@@ -94,5 +104,5 @@ test('the share offered in v1 can be accepted in v2', async ({ page }) => {
   await logIn(page.request, state.friend);
   await page.goto('/');
   await page.getByRole('button', { name: 'Accept' }).click();
-  expect(sql('SELECT name FROM decks WHERE user_id = ?', state.friend.id)).toEqual([{ name: 'Languages::Spanish' }]);
+  expect(sql('SELECT DISTINCT t.tag FROM card_tags t JOIN cards c ON c.id = t.card_id WHERE c.user_id = ?', state.friend.id)).toEqual([{ tag: 'languages/spanish' }]);
 });

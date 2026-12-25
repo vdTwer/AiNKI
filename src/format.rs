@@ -135,11 +135,6 @@ pub fn iso(ts: i64, clock: &Clock) -> String {
     })
 }
 
-/// "Tue 20 Oct", for the date over Home.
-pub fn short_date(clock: &Clock) -> String {
-    clock.today().format("%a %-d %b").to_string()
-}
-
 /// A calendar day in words: "today", "tomorrow", "yesterday", or
 /// "Friday, 18 December" (with the year when it isn't this year).
 pub fn day(clock: &Clock, date: chrono::NaiveDate) -> String {
@@ -187,9 +182,47 @@ pub fn when(clock: &Clock, ts: i64) -> String {
     }
 }
 
+/// How long ago, in a few letters, for lists: "just now", "5 min ago",
+/// "2 h ago", "yesterday", "3 d ago", "4 wk ago", then the date. Days
+/// are calendar days in the user's zone.
+pub fn ago(clock: &Clock, ts: i64) -> String {
+    let secs = (clock.now - ts).max(0);
+    let local = |t: i64| {
+        chrono::DateTime::from_timestamp(t, 0)
+            .map(|t| t.with_timezone(&clock.tz).date_naive())
+    };
+    let days = match (local(clock.now), local(ts)) {
+        (Some(now), Some(then)) => (now - then).num_days(),
+        _ => secs / 86_400,
+    };
+    match (secs, days) {
+        (..60, _) => "just now".into(),
+        (..3600, _) => format!("{} min ago", secs / 60),
+        (_, 0) => format!("{} h ago", secs / 3600),
+        (_, 1) => "yesterday".into(),
+        (_, ..=13) => format!("{days} d ago"),
+        (_, ..=59) => format!("{} wk ago", days / 7),
+        _ => local(ts)
+            .map_or_else(String::new, |d| d.format("%-d %b %Y").to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn how_long_ago() {
+        // 2025-10-09 11:33 in Berlin.
+        let c = Clock::new(1_760_000_000, chrono_tz::Europe::Berlin, 4);
+        assert_eq!(ago(&c, c.now - 20), "just now");
+        assert_eq!(ago(&c, c.now - 5 * 60), "5 min ago");
+        assert_eq!(ago(&c, c.now - 2 * 3600), "2 h ago");
+        assert_eq!(ago(&c, c.now - 86_400), "yesterday");
+        assert_eq!(ago(&c, c.now - 3 * 86_400), "3 d ago");
+        assert_eq!(ago(&c, c.now - 30 * 86_400), "4 wk ago");
+        assert_eq!(ago(&c, c.now - 400 * 86_400), "4 Sep 2024");
+    }
 
     #[test]
     fn counts_in_words() {

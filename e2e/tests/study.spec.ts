@@ -12,9 +12,8 @@ const ratings = (user: number) =>
   sql<{ rating: number }>('SELECT rating FROM review_log WHERE user_id = ? ORDER BY id', user).map((r) => r.rating);
 
 async function threeCards(seed: Seed) {
-  const deck = await seed.deck('Spanish');
-  await seed.cards(deck, [['el perro', 'the dog'], ['el gato', 'the cat'], ['la casa', 'the house']]);
-  seed.looked(deck);
+  await seed.cards('spanish', [['el perro', 'the dog'], ['el gato', 'the cat'], ['la casa', 'the house']]);
+  seed.looked('spanish');
 }
 
 /** Mark the window: if the page reloads, the mark is gone. */
@@ -76,9 +75,8 @@ test('keys rate and undo, and the Undo button brings the card back', async ({ pa
 });
 
 test('a cloze: tap what you remembered', async ({ page, seed }) => {
-  const deck = await seed.deck('Lists');
-  const card = await seed.card(deck, 'Primary colours', '- {{red}}\n- {{yellow}}\n- {{blue}}\n\nMixed, they make the rest.');
-  seed.looked(deck);
+  const card = await seed.card('lists', 'Primary colours', '- {{red}}\n- {{yellow}}\n- {{blue}}\n\nMixed, they make the rest.');
+  seed.looked('lists');
   await page.goto('/study');
   await markWindow(page);
   const form = page.locator('main form.list-answer');
@@ -106,8 +104,7 @@ test('a cloze: tap what you remembered', async ({ page, seed }) => {
 });
 
 test('a new card shows its answer first, and Got it rates nothing', async ({ page, seed, account }) => {
-  const deck = await seed.deck('Fresh');
-  await seed.cards(deck, [['el perro', 'the dog'], ['el gato', 'the cat']]);
+  await seed.cards('fresh', [['el perro', 'the dog'], ['el gato', 'the cat']]);
   await page.goto('/study');
   await markWindow(page);
 

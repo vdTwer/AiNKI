@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{Duration, Timelike};
 use serde::Serialize;
+use sqlx::types::Json;
 
 use crate::{
     App,
@@ -22,13 +23,13 @@ use crate::{
     format::{agree, count},
     num,
     scheduler::CardState,
-    service::{Answer, DeckSummary, Stats},
+    service::{Answer, Stats, Summary, card_in},
 };
 
 /// Recall figures need this many reviews of learned cards.
 pub const MIN_RETENTION_SAMPLE: i64 = 50;
-/// A deck's recall needs this many.
-const MIN_DECK_SAMPLE: i64 = 30;
+/// A tag's recall needs this many.
+const MIN_TAG_SAMPLE: i64 = 30;
 /// "Your usual" pace needs this many study days in the last fourteen.
 pub const MIN_PACE_DAYS: i64 = 7;
 /// "Not now" keeps a rule quiet this long.
@@ -48,7 +49,7 @@ pub enum Rule {
     CaughtUp,
     Late,
     Leeches,
-    DeckLags,
+    TagLags,
     BelowTarget,
     Sliding,
     TooSure,
@@ -62,7 +63,7 @@ pub enum Rule {
     NeverFitted,
     AboveTarget,
     OddTarget,
-    ForgottenDeck,
+    ForgottenTag,
 }
 
 impl Rule {
@@ -72,7 +73,7 @@ impl Rule {
         Self::CaughtUp,
         Self::Late,
         Self::Leeches,
-        Self::DeckLags,
+        Self::TagLags,
         Self::BelowTarget,
         Self::Sliding,
         Self::TooSure,
@@ -86,7 +87,7 @@ impl Rule {
         Self::NeverFitted,
         Self::AboveTarget,
         Self::OddTarget,
-        Self::ForgottenDeck,
+        Self::ForgottenTag,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -96,7 +97,7 @@ impl Rule {
             Self::CaughtUp => "caught_up",
             Self::Late => "late",
             Self::Leeches => "leeches",
-            Self::DeckLags => "deck_lags",
+            Self::TagLags => "tag_lags",
             Self::BelowTarget => "below_target",
             Self::Sliding => "sliding",
             Self::TooSure => "too_sure",
@@ -110,7 +111,7 @@ impl Rule {
             Self::NeverFitted => "never_fitted",
             Self::AboveTarget => "above_target",
             Self::OddTarget => "odd_target",
-            Self::ForgottenDeck => "forgotten_deck",
+            Self::ForgottenTag => "forgotten_tag",
         }
     }
 
@@ -138,11 +139,10 @@ impl Recall {
     }
 }
 
-/// One deck as the coach sees it.
+/// One tag as the coach sees it: the questions carrying it (exactly it).
 #[derive(Debug, Clone, Default)]
-pub struct DeckSignal {
-    pub id: i64,
-    pub name: String,
+pub struct TagSignal {
+    pub tag: String,
     /// Recall of learned cards, last 30 days, and what its questions aim
     /// for on average.
     pub recall: Recall,
@@ -159,7 +159,7 @@ pub struct DeckSignal {
     pub has_exam: bool,
     /// Days since any card of it was reviewed; `None` when never.
     pub days_since_review: Option<i64>,
-    /// Cards in it the card coach flagged.
+    /// Questions with it the card coach flagged.
     pub flagged: i64,
 }
 
@@ -229,7 +229,7 @@ pub struct Signals {
     pub optimizable_reviews: i64,
     pub ever_optimized: bool,
     pub auto_optimize: bool,
-    pub decks: Vec<DeckSignal>,
+    pub tags: Vec<TagSignal>,
 }
 
 impl Signals {
@@ -256,7 +256,7 @@ impl Signals {
 
     /// The account's daily count of new questions, while some are left.
     fn new_limit(&self) -> i64 {
-        if self.decks.iter().any(|d| d.new_left > 0) {
+        if self.tags.iter().any(|d| d.new_left > 0) {
             self.new_per_day
         } else {
             0
@@ -327,7 +327,7 @@ pub fn check(rule: Rule, s: &Signals) -> Option<Advice> {
         Rule::CaughtUp => caught_up(s),
         Rule::Late => late(s),
         Rule::Leeches => leeches(s),
-        Rule::DeckLags => deck_lags(s),
+        Rule::TagLags => tag_lags(s),
         Rule::BelowTarget => below_target(s),
         Rule::Sliding => sliding(s),
         Rule::TooSure => too_sure(s),
@@ -341,7 +341,7 @@ pub fn check(rule: Rule, s: &Signals) -> Option<Advice> {
         Rule::NeverFitted => never_fitted(s),
         Rule::AboveTarget => above_target(s),
         Rule::OddTarget => odd_target(s),
-        Rule::ForgottenDeck => forgotten_deck(s),
+        Rule::ForgottenTag => forgotten_tag(s),
     }
 }
 
@@ -350,28 +350,28 @@ pub fn check(rule: Rule, s: &Signals) -> Option<Advice> {
 /// An exam within three weeks, with new cards left. The nearest one counts.
 fn exam_close(s: &Signals) -> Option<Advice> {
     let d = s
-        .decks
+        .tags
         .iter()
         .filter(|d| {
             d.new_left > 0
                 && d.exam_in_days.is_some_and(|n| (0..=21).contains(&n))
         })
-        .min_by_key(|d| (d.exam_in_days, d.id))?;
+        .min_by_key(|d| (d.exam_in_days, &d.tag))?;
     let left = d.exam_in_days.unwrap_or(0);
     let when = match left {
         0 => "today".to_string(),
         1 => "tomorrow".to_string(),
         n => format!("in {n} days"),
     };
-    let href = format!("/decks/{}", d.id);
+    let href = format!("/tags/{}", d.tag);
     if left <= 3 {
         return Some(note(
             Rule::ExamClose,
             format!(
-                "Your {} exam is {when}. Stop new questions now and review what you already know.",
-                d.name
+                "Your exam for {} is {when}. Stop new questions now and review what you already know.",
+                d.tag
             ),
-            link(href, "Open the namespace"),
+            link(href, "Open the tag"),
         ));
     }
     let pace = s.new_per_day;
@@ -385,8 +385,8 @@ fn exam_close(s: &Signals) -> Option<Advice> {
     Some(note(
         Rule::ExamClose,
         format!(
-            "Your {} exam is {when} and {} are still new. That takes {need} new questions a day; you get {pace}.",
-            d.name,
+            "Your exam for {} is {when} and {} are still new. That takes {need} new questions a day; you get {pace}.",
+            d.tag,
             cards(d.new_left)
         ),
         link("/settings#studying", "Change new questions"),
@@ -466,20 +466,20 @@ fn leeches(s: &Signals) -> Option<Advice> {
 // ----- memory ---------------------------------------------------------------
 
 /// The likely reason recall is short, as a sentence, and where to act.
-fn cause(s: &Signals, deck: Option<&DeckSignal>) -> (String, Option<Link>) {
+fn cause(s: &Signals, tag: Option<&TagSignal>) -> (String, Option<Link>) {
     // When the leech note already speaks, flagged cards aren't news here.
     let leech_note = s.leeches > 0 || s.other_flags >= 5;
-    if let Some(d) = deck.filter(|d| d.flagged > 0 && !leech_note) {
+    if let Some(d) = tag.filter(|d| d.flagged > 0 && !leech_note) {
         return (
             format!(
-                "{} in it keep slipping or ask a lot at once.",
+                "{} with it keep slipping or ask a lot at once.",
                 cards(d.flagged)
             ),
             link("/attention", "Have a look"),
         );
     }
     let new_7d =
-        num::i64_f64(deck.map_or(s.new_started_7d, |d| d.new_started_7d));
+        num::i64_f64(tag.map_or(s.new_started_7d, |d| d.new_started_7d));
     let limit = s.new_limit();
     if limit > 0 && new_7d / s.week_days() >= num::i64_f64(limit) * 0.8 {
         return (
@@ -496,31 +496,29 @@ fn cause(s: &Signals, deck: Option<&DeckSignal>) -> (String, Option<Link>) {
     ("Questions that ask less are easier to keep.".into(), None)
 }
 
-/// One deck clearly under its target while the rest is fine.
-fn deck_lags(s: &Signals) -> Option<Advice> {
-    let short = |d: &&DeckSignal| {
-        d.recall
-            .rate_over(MIN_DECK_SAMPLE)
-            .is_some_and(|r| r <= d.target - 0.07)
+/// One tag clearly under its target while the rest is fine.
+fn tag_lags(s: &Signals) -> Option<Advice> {
+    let short = |d: &&TagSignal| {
+        d.recall.rate_over(MIN_TAG_SAMPLE).is_some_and(|r| r <= d.target - 0.07)
     };
-    let lagging: Vec<&DeckSignal> = s.decks.iter().filter(short).collect();
-    // Several decks short is the whole picture; `below_target` speaks then.
+    let lagging: Vec<&TagSignal> = s.tags.iter().filter(short).collect();
+    // Several tags short is the whole picture; `below_target` speaks then.
     let [d] = lagging[..] else { return None };
     let rest = Recall {
         reviews: s.recall_30d.reviews - d.recall.reviews,
         remembered: s.recall_30d.remembered - d.recall.remembered,
     };
-    // Only when the rest is known and fine; with one deck, or all short,
+    // Only when the rest is known and fine; with one tag, or all short,
     // `below_target` speaks instead.
-    if rest.rate_over(MIN_DECK_SAMPLE).is_none_or(|r| r < s.target - 0.05) {
+    if rest.rate_over(MIN_TAG_SAMPLE).is_none_or(|r| r < s.target - 0.05) {
         return None;
     }
     let (why, to) = cause(s, Some(d));
     Some(note(
-        Rule::DeckLags,
+        Rule::TagLags,
         format!(
-            "{}: you remembered {}, you aim for {}. {why}",
-            d.name,
+            "Questions tagged {}: you remembered {}, you aim for {}. {why}",
+            d.tag,
             pct(d.recall.rate().unwrap_or(0.0)),
             pct(d.target)
         ),
@@ -734,49 +732,49 @@ fn above_target(s: &Signals) -> Option<Advice> {
 }
 
 fn odd_target(s: &Signals) -> Option<Advice> {
-    let d = s.decks.iter().find(|d| {
+    let d = s.tags.iter().find(|d| {
         (d.target > 0.95 && !d.has_exam) || (d.target > 0.0 && d.target < 0.80)
     })?;
     let text = if d.target > 0.95 {
         format!(
-            "Questions in {} aim for {}. Above 95% the reviews grow steeply, about twice those of 90%. Worth it before an exam, rarely otherwise.",
-            d.name,
+            "Questions tagged {} aim for {}. Above 95% the reviews grow steeply, about twice those of 90%. Worth it before an exam, rarely otherwise.",
+            d.tag,
             pct(d.target)
         )
     } else {
         format!(
-            "Questions in {} aim for {}. Below 80% you forget so much that relearning costs more than it saves.",
-            d.name,
+            "Questions tagged {} aim for {}. Below 80% you forget so much that relearning costs more than it saves.",
+            d.tag,
             pct(d.target)
         )
     };
     Some(note(
         Rule::OddTarget,
         text,
-        link(format!("/decks/{}#settings", d.id), "Change it"),
+        link(format!("/tags/{}#settings", d.tag), "Change it"),
     ))
 }
 
-/// A deck with cards due that you left alone while studying others.
-fn forgotten_deck(s: &Signals) -> Option<Advice> {
+/// A tag with questions due that you left alone while studying others.
+fn forgotten_tag(s: &Signals) -> Option<Advice> {
     if s.days_since_review.is_none_or(|d| d > 2) {
         return None;
     }
     let d = s
-        .decks
+        .tags
         .iter()
         .filter(|d| d.due >= 10 && d.days_since_review.is_some_and(|n| n >= 14))
-        .max_by_key(|d| (d.due, std::cmp::Reverse(d.id)))?;
+        .max_by_key(|d| (d.due, std::cmp::Reverse(&d.tag)))?;
     let weeks = d.days_since_review.unwrap_or(14) / 7;
     Some(note(
-        Rule::ForgottenDeck,
+        Rule::ForgottenTag,
         format!(
-            "{} waited {}; {} are due.",
-            d.name,
+            "Questions tagged {} waited {}; {} are due.",
+            d.tag,
             count(weeks, "week"),
             crate::format::number(d.due)
         ),
-        link(format!("/decks/{}", d.id), "Open it"),
+        link(format!("/tags/{}", d.tag), "Open it"),
     ))
 }
 
@@ -828,7 +826,8 @@ pub fn session_lengths(answers: &[(i64, i64)]) -> Vec<f64> {
 
 /// What the home page has already looked up, so it isn't fetched twice.
 pub struct Known<'a> {
-    pub decks: &'a [DeckSummary],
+    /// What Today counts over everything in reach.
+    pub summary: &'a Summary,
     pub stats: &'a Stats,
     pub attention: &'a [Attention],
     pub overdue: i64,
@@ -841,12 +840,12 @@ impl App {
     ///
     /// `Internal` if the database fails.
     pub async fn advice(&self, access: &Access) -> Result<Vec<Advice>> {
-        let decks = self.deck_summaries(access).await?;
+        let summary = self.summary(access, None).await?;
         let stats = self.stats(access, None).await?;
         let attention = self.attention(access, None).await?;
         let overdue = self.overdue(access).await?;
         let known = Known {
-            decks: &decks,
+            summary: &summary,
             stats: &stats,
             attention: &attention,
             overdue,
@@ -939,32 +938,8 @@ impl App {
         Ok(signals_with(access, known, self.coach_reads(access).await?))
     }
 
-    /// The rows the coach reads: answers from `since` on, cards due by `now`.
-    /// When each deck was last reviewed, however long ago; decks never
-    /// reviewed are left out.
-    ///
-    /// # Errors
-    ///
-    /// `Internal` if the database fails.
-    pub(crate) async fn last_reviews(
-        &self,
-        access: &Access,
-    ) -> Result<Vec<(i64, i64)>> {
-        // Per deck from the newest end of the (deck_id, reviewed_at) index:
-        // a few rows each, where grouping the whole log read every answer.
-        Ok(sqlx::query_as(
-            "SELECT id, at FROM (
-                 SELECT d.id, (SELECT r.reviewed_at FROM review_log r
-                     WHERE r.deck_id = d.id AND r.user_id = d.user_id AND r.rating > 0 AND r.source != 'import'
-                     ORDER BY r.reviewed_at DESC LIMIT 1) AS at
-                 FROM decks d WHERE d.user_id = ?)
-             WHERE at IS NOT NULL",
-        )
-        .bind(access.user_id())
-        .fetch_all(&self.db)
-        .await?)
-    }
-
+    /// The rows the coach reads: answers from `since` on, and each tag in
+    /// reach with its questions as they are at `now`.
     async fn coach_rows(
         &self,
         access: &Access,
@@ -973,35 +948,56 @@ impl App {
     ) -> Result<Rows> {
         // Six weeks of answers: recall now and before, pace, sessions.
         let answers = self.answers_since(access, since);
-        let last = self.last_reviews(access);
-        // Review cards due today, before catch-up mode holds some back.
-        let uncapped = sqlx::query_as::<_, (i64, i64)>(
-            "SELECT deck_id, COUNT(*) FROM cards WHERE user_id = ? AND suspended = 0 AND state = 2 AND due <= ?
-             GROUP BY deck_id",
-        )
+        let today = access.user.clock().today().format("%Y-%m-%d").to_string();
+        // Per tag: due now (before catch-up mode holds some back), new
+        // left, the nearest exam of those new, aims, the last review. A
+        // tag whose questions all rest (a paused tag) is left out.
+        let tags = sqlx::query_as::<_, TagRow>(concat!(
+            "SELECT t.tag,
+                 COALESCE(SUM(c.suspended = 0 AND c.state != 0 AND c.due <= ?2), 0) AS due,
+                 COALESCE(SUM(c.suspended = 0 AND c.state = 0), 0) AS new_left,
+                 MIN(CASE WHEN c.suspended = 0 AND c.state = 0 AND c.exam_date >= ?3 THEN c.exam_date END) AS exam,
+                 MAX(c.exam_date IS NOT NULL) AS has_exam,
+                 AVG(c.desired_retention) AS target,
+                 MAX((SELECT MAX(r.reviewed_at) FROM review_log r
+                      WHERE r.card_id = c.id AND r.rating > 0 AND r.source != 'import')) AS last
+             FROM card_tags t JOIN cards c ON c.id = t.card_id
+             WHERE c.user_id = ?1 AND ",
+            card_in!("c.id", "4"),
+            " GROUP BY t.tag HAVING SUM(c.suspended = 0) > 0 ORDER BY t.tag"
+        ))
         .bind(access.user_id())
         .bind(now)
+        .bind(today)
+        .bind(access.scope_json())
         .fetch_all(&self.db);
-        // First looks of the last week: time on cards with no answer.
-        let looks = sqlx::query_as::<_, (i64, i64, i64)>(
-            "SELECT deck_id, first_look_at, first_look_ms FROM cards
-             WHERE user_id = ? AND first_look_at >= ? AND first_look_ms IS NOT NULL",
+        let card_tags = sqlx::query_scalar::<_, Json<Vec<(i64, String)>>>(
+            "SELECT json_group_array(json_array(t.card_id, t.tag))
+             FROM card_tags t JOIN cards c ON c.id = t.card_id WHERE c.user_id = ?",
         )
         .bind(access.user_id())
+        .fetch_one(&self.db);
+        // First looks of the last week: time on cards with no answer.
+        let looks = sqlx::query_as::<_, (i64, i64)>(concat!(
+            "SELECT first_look_at, first_look_ms FROM cards c
+             WHERE user_id = ?1 AND first_look_at >= ?2 AND first_look_ms IS NOT NULL AND ",
+            card_in!("c.id", "3")
+        ))
+        .bind(access.user_id())
         .bind(now - 8 * 86_400)
+        .bind(access.scope_json())
         .fetch_all(&self.db);
-        let (answers, last, uncapped, looks) = tokio::try_join!(
+        let (answers, tags, Json(card_tags), looks) = tokio::try_join!(
             answers,
-            last,
-            async { Ok(uncapped.await?) },
+            async { Ok(tags.await?) },
+            async { Ok(card_tags.await?) },
             async { Ok(looks.await?) }
         )?;
-        Ok(Rows {
-            answers,
-            last,
-            uncapped: uncapped.into_iter().collect(),
-            looks,
-        })
+        let mut by_card: HashMap<i64, Vec<String>> = HashMap::new();
+        for (card, tag) in card_tags {
+            by_card.entry(card).or_default().push(tag);
+        }
+        Ok(Rows { answers, tags, card_tags: by_card, looks })
     }
 }
 
@@ -1037,14 +1033,9 @@ fn signals_with(
     let clock = user.clock();
     let today = clock.today();
 
-    let deck_target: HashMap<i64, f64> =
-        known.decks.iter().map(|d| (d.deck.id, d.aim)).collect();
-    let visible: HashSet<i64> = known.decks.iter().map(|d| d.deck.id).collect();
     let ago = |at: i64| (today - clock.date_of(at)).num_days();
 
-    let Rows { answers, last, uncapped, looks } = rows;
-    let last: HashMap<i64, i64> =
-        last.into_iter().filter(|(d, _)| visible.contains(d)).collect();
+    let Rows { answers, tags, card_tags, looks } = rows;
     let mut s = Signals {
         hour: chrono::DateTime::from_timestamp(clock.now, 0)
             .map_or(12, |t| t.with_timezone(&clock.tz).hour()),
@@ -1073,27 +1064,19 @@ fn signals_with(
         ever_optimized: user.optimized_at.is_some()
             || user.fsrs_params_updated_at.is_some(),
         auto_optimize: user.auto_optimize,
-        days_since_review: last.values().max().map(|at| ago(*at)),
+        days_since_review: answers.last().map(|r| ago(r.reviewed_at)),
         ..Default::default()
     };
     s.other_flags = num::usize_i64(known.attention.len()) - s.leeches;
     if let Some(c) = confidence {
         s.sure = Some(Recall { reviews: c.sure, remembered: c.sure_recalled });
     }
-    let visible_answers: Vec<&Answer> =
-        answers.iter().filter(|r| visible.contains(&r.deck_id)).collect();
-    let mut tally = Tally::of(&visible_answers, ago, |deck| {
-        deck_target.get(&deck).copied().unwrap_or(0.9)
-    });
-    tally.add_looks(looks, |deck, at| visible.contains(&deck) && ago(at) < 7);
-    tally.add_to(&mut s, clock.start_of_today(), &deck_target);
-    let per_deck = PerDeck {
-        tally: &tally,
-        target: &deck_target,
-        last: &last,
-        uncapped: &uncapped,
-    };
-    s.decks = per_deck.signals(known, today, ago, &mut s.due_today);
+    let mut tally =
+        Tally::of(&answers, ago, &card_tags, user.desired_retention);
+    tally.add_looks(looks, |at| ago(at) < 7);
+    tally.add_to(&mut s, clock.start_of_today(), user.desired_retention);
+    s.tags = tag_signals(&tags, &tally, known, today, ago);
+    s.due_today = known.summary.due_total();
     s.minutes_due = known.stats.minutes_for(s.due_today);
     s
 }
@@ -1101,12 +1084,25 @@ fn signals_with(
 /// What `App::coach_rows` reads.
 struct Rows {
     answers: Vec<Answer>,
-    /// When each deck was last reviewed.
-    last: Vec<(i64, i64)>,
-    /// Review cards due now per deck, before catch-up mode's cap.
-    uncapped: HashMap<i64, i64>,
-    /// First looks of the last week: deck, when, and their time.
-    looks: Vec<(i64, i64, i64)>,
+    tags: Vec<TagRow>,
+    /// The tags of each card.
+    card_tags: HashMap<i64, Vec<String>>,
+    /// First looks of the last week: when, and their time.
+    looks: Vec<(i64, i64)>,
+}
+
+/// One tag with its questions, as `App::coach_rows` reads it.
+#[derive(sqlx::FromRow)]
+struct TagRow {
+    tag: String,
+    /// Due now, before catch-up mode's cap.
+    due: i64,
+    new_left: i64,
+    /// The nearest exam date of its new questions, today or later.
+    exam: Option<chrono::NaiveDate>,
+    has_exam: bool,
+    target: f64,
+    last: Option<i64>,
 }
 
 /// What six weeks of answers add up to, counted without the database.
@@ -1115,13 +1111,14 @@ struct Tally {
     /// Answers on each of the last 14 days, today first.
     per_day: [i64; 14],
     reviews_7: i64,
-    /// Per deck, the new cards started in the last 7 days.
-    new_7d: HashMap<i64, HashSet<i64>>,
+    /// The new cards started in the last 7 days, in all and per tag.
+    new_7d: HashSet<i64>,
+    new_7d_tag: HashMap<String, HashSet<i64>>,
     recall_30d: Recall,
     recall_recent: Recall,
     recall_before: Recall,
-    recall_deck: HashMap<i64, Recall>,
-    /// The aims of the decks behind each of the 30 days' reviews, summed.
+    recall_tag: HashMap<String, Recall>,
+    /// The aims of the questions behind each of the 30 days' reviews, summed.
     target_sum: f64,
     /// When each answer of the last 7 days came, and how long it took.
     answers_7d: Vec<(i64, i64)>,
@@ -1131,15 +1128,20 @@ struct Tally {
 }
 
 impl Tally {
-    /// `ago` gives an answer's age in days; `target` a deck's aim.
+    /// `ago` gives an answer's age in days; `card_tags` each card's tags;
+    /// `aim` the aim of an answer whose card is gone.
     fn of(
-        answers: &[&Answer],
+        answers: &[Answer],
         ago: impl Fn(i64) -> i64,
-        target: impl Fn(i64) -> f64,
+        card_tags: &HashMap<i64, Vec<String>>,
+        aim: f64,
     ) -> Self {
         let mut t = Self {
             first_ago: answers.first().map(|r| ago(r.reviewed_at)),
             ..Self::default()
+        };
+        let tags_of = |r: &Answer| {
+            card_tags.get(&r.card_id).map_or(&[][..], Vec::as_slice)
         };
         for r in answers {
             let ago = ago(r.reviewed_at);
@@ -1158,7 +1160,13 @@ impl Tally {
                         .push(num::i64_f64(ms.min(MAX_ANSWER_MS)) / 1000.0);
                 }
                 if r.state_before == CardState::New {
-                    t.new_7d.entry(r.deck_id).or_default().insert(r.card_id);
+                    t.new_7d.insert(r.card_id);
+                    for tag in tags_of(r) {
+                        t.new_7d_tag
+                            .entry(tag.clone())
+                            .or_default()
+                            .insert(r.card_id);
+                    }
                 }
             }
             if r.state_before != CardState::Review {
@@ -1171,8 +1179,10 @@ impl Tally {
             };
             if ago < 30 {
                 add(&mut t.recall_30d);
-                add(t.recall_deck.entry(r.deck_id).or_default());
-                t.target_sum += target(r.deck_id);
+                for tag in tags_of(r) {
+                    add(t.recall_tag.entry(tag.clone()).or_default());
+                }
+                t.target_sum += r.aim.unwrap_or(aim);
             }
             add(if ago < 14 {
                 &mut t.recall_recent
@@ -1183,29 +1193,20 @@ impl Tally {
         t
     }
 
-    /// Sessions hold first looks too: (deck, when, time on the card), those
-    /// that `keep` keeps by deck and time.
+    /// Sessions hold first looks too: (when, time on the card), those
+    /// that `keep` keeps by time.
     fn add_looks(
         &mut self,
-        looks: Vec<(i64, i64, i64)>,
-        keep: impl Fn(i64, i64) -> bool,
+        looks: Vec<(i64, i64)>,
+        keep: impl Fn(i64) -> bool,
     ) {
-        self.answers_7d.extend(
-            looks
-                .into_iter()
-                .filter(|&(deck, at, _)| keep(deck, at))
-                .map(|(_, at, ms)| (at, ms)),
-        );
+        self.answers_7d.extend(looks.into_iter().filter(|&(at, _)| keep(at)));
         self.answers_7d.sort_unstable();
     }
 
     /// Fills in the signals that come from the answers alone.
-    fn add_to(
-        &self,
-        s: &mut Signals,
-        start_today: i64,
-        deck_target: &HashMap<i64, f64>,
-    ) {
+    /// `aim` is what new questions aim for, the target before any review.
+    fn add_to(&self, s: &mut Signals, start_today: i64, aim: f64) {
         let study_days: Vec<f64> = self
             .per_day
             .iter()
@@ -1221,8 +1222,7 @@ impl Tally {
         // The six weeks read start 41 days back: an older first answer
         // could lie before them.
         s.first_answer_ago = self.first_ago.filter(|a| *a < 41);
-        s.new_started_7d =
-            self.new_7d.values().map(|c| num::usize_i64(c.len())).sum();
+        s.new_started_7d = num::usize_i64(self.new_7d.len());
         s.answer_seconds = (self.seconds_7d.len() >= 20)
             .then(|| median(self.seconds_7d.clone()))
             .flatten();
@@ -1240,82 +1240,47 @@ impl Tally {
             (self.recall_30d, self.recall_recent, self.recall_before);
         s.target = if s.recall_30d.reviews > 0 {
             self.target_sum / num::i64_f64(s.recall_30d.reviews)
-        } else if deck_target.is_empty() {
-            0.9
         } else {
-            deck_target.values().sum::<f64>()
-                / num::usize_f64(deck_target.len())
+            aim
         };
     }
 }
 
-/// What the coach knows about each deck, gathered for `PerDeck::signals`.
-struct PerDeck<'a> {
-    tally: &'a Tally,
-    target: &'a HashMap<i64, f64>,
-    /// When each deck was last reviewed.
-    last: &'a HashMap<i64, i64>,
-    /// Review cards due today per deck, before catch-up mode's cap.
-    uncapped: &'a HashMap<i64, i64>,
-}
-
-impl PerDeck<'_> {
-    /// One signal per active deck; a deck put to rest was set aside on
-    /// purpose, so the coach leaves it be. Adds up what is due today on
-    /// the way.
-    fn signals(
-        &self,
-        known: &Known<'_>,
-        today: chrono::NaiveDate,
-        ago: impl Fn(i64) -> i64,
-        due_today: &mut i64,
-    ) -> Vec<DeckSignal> {
-        let mut flagged: HashMap<i64, i64> = HashMap::new();
-        for a in known.attention {
-            *flagged.entry(a.card.deck_id).or_default() += 1;
+/// One signal per tag in use; a paused tag was set aside on purpose, so
+/// the coach leaves it be (`App::coach_rows` leaves it out).
+fn tag_signals(
+    rows: &[TagRow],
+    tally: &Tally,
+    known: &Known<'_>,
+    today: chrono::NaiveDate,
+    ago: impl Fn(i64) -> i64,
+) -> Vec<TagSignal> {
+    let mut flagged: HashMap<&str, i64> = HashMap::new();
+    for a in known.attention {
+        for t in &a.card.tags {
+            *flagged.entry(t.as_str()).or_default() += 1;
         }
-        let get =
-            |m: &HashMap<i64, i64>, id: i64| m.get(&id).copied().unwrap_or(0);
-        (known.decks.iter().filter(|d| d.deck.status.is_active()))
-            .map(|d| {
-                let id = d.deck.id;
-                *due_today += d.due_total();
-                DeckSignal {
-                    id,
-                    // A nested deck by its own name: "Spanish", not the path.
-                    name: (d
-                        .deck
-                        .name
-                        .rsplit("::")
-                        .map(str::trim)
-                        .find(|p| !p.is_empty()))
-                    .unwrap_or(&d.deck.name)
-                    .to_string(),
-                    has_exam: d.exam_date.is_some(),
-                    recall: self
-                        .tally
-                        .recall_deck
-                        .get(&id)
-                        .copied()
-                        .unwrap_or_default(),
-                    target: self.target.get(&id).copied().unwrap_or(0.9),
-                    due: d.learning_due + get(self.uncapped, id),
-                    new_left: d.new,
-                    new_started_7d: self
-                        .tally
-                        .new_7d
-                        .get(&id)
-                        .map_or(0, |c| num::usize_i64(c.len())),
-                    exam_in_days: d
-                        .exam_date
-                        .map(|e| (e - today).num_days())
-                        .filter(|n| *n >= 0),
-                    days_since_review: self.last.get(&id).map(|at| ago(*at)),
-                    flagged: get(&flagged, id),
-                }
-            })
-            .collect()
     }
+    rows.iter()
+        .map(|r| TagSignal {
+            tag: r.tag.clone(),
+            has_exam: r.has_exam,
+            recall: tally.recall_tag.get(&r.tag).copied().unwrap_or_default(),
+            target: r.target,
+            due: r.due,
+            new_left: r.new_left,
+            new_started_7d: tally
+                .new_7d_tag
+                .get(&r.tag)
+                .map_or(0, |c| num::usize_i64(c.len())),
+            exam_in_days: r
+                .exam
+                .map(|e| (e - today).num_days())
+                .filter(|n| *n >= 0),
+            days_since_review: r.last.map(&ago),
+            flagged: flagged.get(r.tag.as_str()).copied().unwrap_or(0),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1353,9 +1318,8 @@ mod tests {
             recall_before: Recall { reviews: 1100, remembered: 990 },
             optimizable_reviews: 5000,
             ever_optimized: true,
-            decks: vec![DeckSignal {
-                id: 1,
-                name: "Spanish".into(),
+            tags: vec![TagSignal {
+                tag: "spanish".into(),
                 recall: Recall { reviews: 2000, remembered: 1800 },
                 target: 0.9,
                 due: 100,
@@ -1397,31 +1361,31 @@ mod tests {
     #[test]
     fn exam_needs_more_new_questions_than_the_daily_count_allows() {
         let mut s = steady();
-        s.decks[0].exam_in_days = Some(12);
-        s.decks[0].new_left = 300;
+        s.tags[0].exam_in_days = Some(12);
+        s.tags[0].new_left = 300;
         let a = advise(&s);
         assert_eq!(a[0].rule, Rule::ExamClose);
         assert!(a[0].text.contains("30 new questions a day"), "{}", a[0].text);
         // Enough time at the daily count: nothing to say.
-        s.decks[0].new_left = 100;
+        s.tags[0].new_left = 100;
         assert_eq!(first(&s), None);
         // Far away: nothing either.
-        s.decks[0].new_left = 1000;
-        s.decks[0].exam_in_days = Some(40);
+        s.tags[0].new_left = 1000;
+        s.tags[0].exam_in_days = Some(40);
         assert_eq!(first(&s), None);
     }
 
     #[test]
     fn exam_in_the_last_days_stops_new_cards() {
         let mut s = steady();
-        s.decks[0].exam_in_days = Some(2);
+        s.tags[0].exam_in_days = Some(2);
         let a = advise(&s);
         assert_eq!(a[0].rule, Rule::ExamClose);
         assert!(
             a[0].text.contains("in 2 days")
                 && a[0].text.contains("Stop new questions")
         );
-        s.decks[0].exam_in_days = Some(0);
+        s.tags[0].exam_in_days = Some(0);
         assert!(advise(&s)[0].text.contains("is today"));
     }
 
@@ -1475,56 +1439,55 @@ mod tests {
         assert!(a[0].text.starts_with("1 question is"));
     }
 
-    fn two_decks() -> Signals {
+    fn two_tags() -> Signals {
         let mut s = steady();
-        let mut french = s.decks[0].clone();
-        french.id = 2;
-        french.name = "French".into();
+        let mut french = s.tags[0].clone();
+        french.tag = "french".into();
         french.recall = Recall { reviews: 200, remembered: 160 };
         french.new_started_7d = 0;
-        s.decks.push(french);
+        s.tags.push(french);
         s.recall_30d = Recall { reviews: 2200, remembered: 1960 };
         s
     }
 
     #[test]
-    fn one_lagging_deck_is_named_with_its_cause() {
-        let mut s = two_decks();
-        s.decks[1].flagged = 4;
+    fn one_lagging_tag_is_named_with_its_cause() {
+        let mut s = two_tags();
+        s.tags[1].flagged = 4;
         s.other_flags = 4;
         let a = advise(&s);
-        assert_eq!(a[0].rule, Rule::DeckLags);
+        assert_eq!(a[0].rule, Rule::TagLags);
         assert!(
             a[0].text.starts_with(
-                "French: you remembered 80%, you aim for 90%. 4 questions"
+                "Questions tagged french: you remembered 80%, you aim for 90%. 4 questions"
             ),
             "{}",
             a[0].text
         );
-        // With the leech note above it, the deck note names another cause.
+        // With the leech note above it, the tag note names another cause.
         s.leeches = 1;
         let a = advise(&s);
-        assert_eq!(a[1].rule, Rule::DeckLags);
+        assert_eq!(a[1].rule, Rule::TagLags);
         assert!(!a[1].text.contains("keep slipping"), "{}", a[1].text);
         s.leeches = 0;
-        // Too few reviews in that deck: nothing.
-        s.decks[1].recall = Recall { reviews: 20, remembered: 10 };
+        // Too few reviews with that tag: nothing.
+        s.tags[1].recall = Recall { reviews: 20, remembered: 10 };
         assert_eq!(first(&s), None);
     }
 
     #[test]
-    fn a_single_short_deck_is_below_target() {
+    fn a_single_short_tag_is_below_target() {
         let mut s = steady();
         s.recall_30d = Recall { reviews: 2000, remembered: 1600 };
-        s.decks[0].recall = s.recall_30d;
+        s.tags[0].recall = s.recall_30d;
         s.new_started_7d = 0;
         assert_eq!(first(&s), Some(Rule::BelowTarget));
     }
 
     #[test]
-    fn short_everywhere_is_below_target_not_one_deck() {
-        let mut s = two_decks();
-        s.decks[0].recall = Recall { reviews: 2000, remembered: 1600 };
+    fn short_everywhere_is_below_target_not_one_tag() {
+        let mut s = two_tags();
+        s.tags[0].recall = Recall { reviews: 2000, remembered: 1600 };
         s.recall_30d = Recall { reviews: 2200, remembered: 1760 };
         assert_eq!(first(&s), Some(Rule::BelowTarget));
     }
@@ -1533,7 +1496,7 @@ mod tests {
     fn below_target_names_the_likely_cause() {
         let mut s = steady();
         s.recall_30d = Recall { reviews: 1000, remembered: 800 };
-        s.decks[0].recall = Recall::default();
+        s.tags[0].recall = Recall::default();
         // 35 new cards in 7 days against a limit of 20: not many.
         let a = advise(&s);
         assert_eq!(a[0].rule, Rule::BelowTarget);
@@ -1586,7 +1549,7 @@ mod tests {
         assert!(a[0].text.contains("about 140 reviews a day, 40 more"));
         // Without new cards it is no wave to stop.
         s.new_started_7d = 0;
-        s.decks[0].new_started_7d = 0;
+        s.tags[0].new_started_7d = 0;
         assert_eq!(first(&s), None);
     }
 
@@ -1669,42 +1632,47 @@ mod tests {
 
         let mut s = steady();
         s.recall_30d = Recall { reviews: 1000, remembered: 950 };
-        s.decks[0].recall = s.recall_30d;
+        s.tags[0].recall = s.recall_30d;
         assert_eq!(first(&s), Some(Rule::AboveTarget));
 
-        // A deck's questions aiming oddly high or low, by the deck's
-        // average aim; recall is kept at the aim, so nothing else speaks.
+        // A tag's questions aiming oddly high or low, by their average
+        // aim; recall is kept at the aim, so nothing else speaks.
         let mut s = steady();
-        s.decks[0].target = 0.97;
-        s.decks[0].recall = Recall { reviews: 2000, remembered: 1940 };
-        s.recall_30d = s.decks[0].recall;
+        s.tags[0].target = 0.97;
+        s.tags[0].recall = Recall { reviews: 2000, remembered: 1940 };
+        s.recall_30d = s.tags[0].recall;
         s.target = 0.97;
         assert_eq!(first(&s), Some(Rule::OddTarget));
         assert!(
-            advise(&s)[0].text.starts_with("Questions in Spanish aim for 97%.")
+            advise(&s)[0]
+                .text
+                .starts_with("Questions tagged spanish aim for 97%.")
         );
-        s.decks[0].has_exam = true;
+        s.tags[0].has_exam = true;
         assert_eq!(first(&s), None);
-        s.decks[0].target = 0.75;
+        s.tags[0].target = 0.75;
         s.target = 0.75;
-        s.decks[0].recall = Recall { reviews: 2000, remembered: 1500 };
-        s.recall_30d = s.decks[0].recall;
+        s.tags[0].recall = Recall { reviews: 2000, remembered: 1500 };
+        s.recall_30d = s.tags[0].recall;
         assert_eq!(first(&s), Some(Rule::OddTarget));
     }
 
     #[test]
-    fn a_forgotten_deck() {
-        let mut s = two_decks();
-        s.decks[1].recall = s.decks[0].recall;
+    fn a_forgotten_tag() {
+        let mut s = two_tags();
+        s.tags[1].recall = s.tags[0].recall;
         s.recall_30d = Recall { reviews: 4000, remembered: 3600 };
-        s.decks[1].days_since_review = Some(21);
-        s.decks[1].due = 120;
+        s.tags[1].days_since_review = Some(21);
+        s.tags[1].due = 120;
         let a = advise(&s);
-        assert_eq!(a[0].rule, Rule::ForgottenDeck);
-        assert_eq!(a[0].text, "French waited 3 weeks; 120 are due.");
+        assert_eq!(a[0].rule, Rule::ForgottenTag);
+        assert_eq!(
+            a[0].text,
+            "Questions tagged french waited 3 weeks; 120 are due."
+        );
         // Away from everything: welcome back speaks instead.
         s.days_since_review = Some(5);
-        assert!(!rules(&s).contains(&Rule::ForgottenDeck));
+        assert!(!rules(&s).contains(&Rule::ForgottenTag));
     }
 
     #[test]
@@ -1721,12 +1689,12 @@ mod tests {
 
     #[test]
     fn notes_never_use_dashes() {
-        let mut s = two_decks();
+        let mut s = two_tags();
         s.hour = 23;
         s.overdue = 900;
         s.leeches = 3;
-        s.decks[0].exam_in_days = Some(10);
-        s.decks[1].flagged = 2;
+        s.tags[0].exam_in_days = Some(10);
+        s.tags[1].flagged = 2;
         s.sure = Some(Recall { reviews: 100, remembered: 70 });
         for a in advise(&s) {
             assert!(
@@ -1742,11 +1710,8 @@ mod tests {
             answers_7d: vec![(100, 5_000), (700, 5_000)],
             ..Tally::default()
         };
-        // Deck 2 is hidden, and the look at 50 is too old.
-        t.add_looks(
-            vec![(1, 400, 9_000), (2, 300, 9_000), (1, 50, 1)],
-            |d, at| d == 1 && at >= 100,
-        );
+        // The look at 50 is too old.
+        t.add_looks(vec![(400, 9_000), (50, 1)], |at| at >= 100);
         assert_eq!(t.answers_7d, [(100, 5_000), (400, 9_000), (700, 5_000)]);
     }
 

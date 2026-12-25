@@ -2,10 +2,7 @@
 //! both ways.
 
 use super::*;
-use crate::{
-    merge::MergeInput,
-    service::{CardFilter, CardInput, DocEdit, Patch},
-};
+use crate::service::{CardFilter, CardInput, DocEdit, Patch};
 
 async fn write(app: &App, a: &Access, id: i64, body: &str) {
     let edit = DocEdit { body: Patch::Set(body.into()), ..DocEdit::default() };
@@ -34,14 +31,9 @@ fn pairs(p: &[(&str, &str)]) -> Vec<(String, String)> {
 async fn a_docs_questions_become_cards_and_open_questions() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
+    let bio = "biology";
     let doc = app
-        .create_doc(
-            &a,
-            bio.id,
-            "Leaves",
-            "Text.\n\n> [!question] Why are leaves green?\n> Chlorophyll.\n\n> [!question] Why red in autumn?",
-        )
+        .create_doc(&a, "Leaves", "Text.\n\n> [!question] Why are leaves green?\n> Chlorophyll.\n\n> [!question] Why red in autumn?", &tags(bio))
         .await
         .unwrap();
     assert_eq!(
@@ -52,7 +44,8 @@ async fn a_docs_questions_become_cards_and_open_questions() {
         )
     );
     let card = &app.doc_cards(&a, doc.id).await.unwrap()[0];
-    assert_eq!(card.deck_id, bio.id);
+    // The doc's tags are its own; its questions start with none.
+    assert!(card.tags.is_empty(), "{:?}", card.tags);
     // Written by the learner: no first look, tested from tomorrow.
     assert!(card.first_look_at.is_some());
     assert!(card.due > now() + 80_000);
@@ -68,13 +61,13 @@ async fn a_docs_questions_become_cards_and_open_questions() {
 async fn rewording_keeps_the_card_and_its_memory() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
+    let bio = "biology";
     let doc = app
         .create_doc(
             &a,
-            bio.id,
             "Leaves",
             "> [!question] A?\n> 1\n\n> [!question] B?\n> 2",
+            &tags(bio),
         )
         .await
         .unwrap();
@@ -116,9 +109,9 @@ async fn rewording_keeps_the_card_and_its_memory() {
 async fn an_answered_open_question_becomes_a_card() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
+    let bio = "biology";
     let doc = app
-        .create_doc(&a, bio.id, "Cells", "> [!question] Why divide?")
+        .create_doc(&a, "Cells", "> [!question] Why divide?", &tags(bio))
         .await
         .unwrap();
     assert_eq!(held(&app, &a, doc.id).await.1, ["Why divide?"]);
@@ -163,9 +156,9 @@ async fn an_answered_open_question_becomes_a_card() {
 async fn an_answer_rewritten_while_saving_keeps_its_card() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
+    let bio = "biology";
     let doc = app
-        .create_doc(&a, bio.id, "Cells", "> [!question] Q?\n> > answer")
+        .create_doc(&a, "Cells", "> [!question] Q?\n> > answer", &tags(bio))
         .await
         .unwrap();
     let card = app.doc_cards(&a, doc.id).await.unwrap().remove(0);
@@ -190,13 +183,13 @@ async fn an_answer_rewritten_while_saving_keeps_its_card() {
 async fn a_card_without_its_answer_in_the_doc_writes_back_in_place() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
+    let bio = "biology";
     let doc = app
         .create_doc(
             &a,
-            bio.id,
             "Cells",
             "> [!question] Q?\n> A\n\n> [!question] R?\n> B",
+            &tags(bio),
         )
         .await
         .unwrap();
@@ -216,9 +209,9 @@ async fn a_card_without_its_answer_in_the_doc_writes_back_in_place() {
 async fn a_question_taken_out_leaves_its_card() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
+    let bio = "biology";
     let doc = app
-        .create_doc(&a, bio.id, "Cells", "> [!question] Q?\n> A")
+        .create_doc(&a, "Cells", "> [!question] Q?\n> A", &tags(bio))
         .await
         .unwrap();
     let card = app.doc_cards(&a, doc.id).await.unwrap().remove(0);
@@ -237,14 +230,13 @@ async fn a_question_taken_out_leaves_its_card() {
 async fn card_edits_write_into_the_doc() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
-    let chem = app.create_deck(&a, "Chemistry", "").await.unwrap();
+    let bio = "biology";
     let doc = app
         .create_doc(
             &a,
-            bio.id,
             "Cells",
             "Intro.\n\n> [!question] Q?\n> A\n\n> [!question] R?\n> B\n\nEnd.",
+            &tags(bio),
         )
         .await
         .unwrap();
@@ -261,75 +253,17 @@ async fn card_edits_write_into_the_doc() {
     );
     assert_eq!(app.doc_cards(&a, doc.id).await.unwrap()[0].id, cards[0].id);
 
-    // Moved to another deck, it leaves the doc.
-    app.move_card(&a, cards[1].id, chem.id).await.unwrap();
-    assert_eq!(
-        app.doc(&a, doc.id).await.unwrap().body,
-        "Intro.\n\n> [!question] Q, better?\n> A\n>\n> - more\n\nEnd."
-    );
-    assert_eq!(app.card(&a, cards[1].id).await.unwrap().doc_id, None);
+    // Tagged, it stays where it is in the doc.
+    app.set_card_tags(&a, cards[1].id, &tags("chemistry")).await.unwrap();
+    assert_eq!(app.card(&a, cards[1].id).await.unwrap().doc_id, Some(doc.id));
 
     // Deleted, it goes from the doc.
     app.delete_card(&a, cards[0].id).await.unwrap();
-    assert_eq!(app.doc(&a, doc.id).await.unwrap().body, "Intro.\n\nEnd.");
-    assert_eq!(held(&app, &a, doc.id).await, (vec![], vec![]));
-}
-
-#[tokio::test]
-async fn questions_go_where_their_doc_goes() {
-    let app = app().await;
-    let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
-    let chem = app.create_deck(&a, "Chemistry", "").await.unwrap();
-    let doc = app
-        .create_doc(
-            &a,
-            bio.id,
-            "ATP",
-            "> [!question] Q?\n> A\n\n> [!question] Open?",
-        )
-        .await
-        .unwrap();
-    let edit = DocEdit { deck_id: Patch::Set(chem.id), ..DocEdit::default() };
-    app.update_doc(&a, doc.id, edit).await.unwrap();
-    assert_eq!(app.doc_cards(&a, doc.id).await.unwrap()[0].deck_id, chem.id);
     assert_eq!(
-        app.doc_open_questions(&a, doc.id).await.unwrap()[0].deck_id,
-        chem.id
+        app.doc(&a, doc.id).await.unwrap().body,
+        "Intro.\n\n> [!question] R?\n> B\n\nEnd."
     );
-}
-
-#[tokio::test]
-async fn merging_decks_keeps_questions_in_their_docs() {
-    let app = app().await;
-    let a = user(&app, "kolja").await;
-    let es = app.create_deck(&a, "Spanish", "").await.unwrap();
-    let fr = app.create_deck(&a, "French", "").await.unwrap();
-    let doc = app
-        .create_doc(
-            &a,
-            es.id,
-            "Verbs",
-            "> [!question] Ser?\n> To be\n\n> [!question] Estar?",
-        )
-        .await
-        .unwrap();
-    let card = app.doc_cards(&a, doc.id).await.unwrap().remove(0);
-    let input = MergeInput {
-        sources: vec![es.id, fr.id],
-        name: "Languages".into(),
-        description: String::new(),
-        keep_progress: true,
-        delete_sources: true,
-    };
-    let deck = app.merge_decks(&a, input).await.unwrap().deck;
-    let cards = app.doc_cards(&a, doc.id).await.unwrap();
-    assert_eq!(cards.iter().map(|c| c.id).collect::<Vec<_>>(), [card.id]);
-    assert_eq!(cards[0].deck_id, deck.id);
-    assert_eq!(
-        app.doc_open_questions(&a, doc.id).await.unwrap()[0].deck_id,
-        deck.id
-    );
+    assert_eq!(held(&app, &a, doc.id).await, (pairs(&[("R?", "B")]), vec![]));
 }
 
 #[tokio::test]
@@ -338,20 +272,20 @@ async fn a_question_written_today_leaves_the_day_as_it_was() {
     let a = user(&app, "kolja").await;
     app.set_new_per_day(a.user_id(), 1).await.unwrap();
     let a = reload(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
+    let bio = "biology";
     let plain = app
-        .create_card(&a, bio.id, NewCard::new("Plain?", "Yes"))
+        .create_card(&a, NewCard::new("Plain?", "Yes").tagged(bio))
         .await
         .unwrap();
     let doc = app
-        .create_doc(&a, bio.id, "Cells", "> [!question] Q?\n> A")
+        .create_doc(&a, "Cells", "> [!question] Q?\n> A", &tags(bio))
         .await
         .unwrap();
-    let open = app.add_open_question(&a, bio.id, "Why?").await.unwrap();
+    let open = app.add_open_question(&a, "Why?", &tags(bio)).await.unwrap();
     app.answer_open_question(&a, open.id, "Because.").await.unwrap();
     // Written by the learner, so no first look; not a new one introduced
     // today either: the day's new question and the count stay.
-    let s = &app.deck_summaries(&a).await.unwrap()[0];
+    let s = app.summary(&a, None).await.unwrap();
     assert_eq!((s.new_today, s.due_total()), (1, 1));
     assert_eq!(app.session_progress(&a, None).await.unwrap(), (0, 1));
     let next = app.next_card(&a, None).await.unwrap().unwrap();
@@ -366,14 +300,14 @@ async fn a_question_written_today_leaves_the_day_as_it_was() {
 async fn questions_written_before_leave_today_as_well() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
+    let bio = "biology";
     let doc = app
-        .create_doc(&a, bio.id, "Cells", "> [!question] Q?\n> A")
+        .create_doc(&a, "Cells", "> [!question] Q?\n> A", &tags(bio))
         .await
         .unwrap();
     let written = app.doc_cards(&a, doc.id).await.unwrap().remove(0);
     let looked =
-        app.create_card(&a, bio.id, NewCard::new("L?", "x")).await.unwrap();
+        app.create_card(&a, NewCard::new("L?", "x").tagged(bio)).await.unwrap();
     app.look_card(&a, looked.id, None).await.unwrap();
     // As the old code marked a written question: looked at when made.
     sqlx::query(

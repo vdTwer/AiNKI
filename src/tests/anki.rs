@@ -25,6 +25,8 @@ struct Card {
     odue: i64,
     /// (days ago, ease, revlog type)
     revlog: &'static [(i64, i64, i64)],
+    /// The note's tags, as Anki stores them: `" a b::c "`.
+    tags: &'static str,
 }
 
 const fn card(note: i64, fields: &'static str, deck: i64) -> Card {
@@ -41,6 +43,7 @@ const fn card(note: i64, fields: &'static str, deck: i64) -> Card {
         odid: 0,
         odue: 0,
         revlog: &[],
+        tags: "",
     }
 }
 
@@ -69,7 +72,7 @@ async fn collection(
             .unwrap();
     for sql in [
         "CREATE TABLE col (id INTEGER PRIMARY KEY, crt INTEGER NOT NULL, decks TEXT NOT NULL)",
-        "CREATE TABLE notes (id INTEGER PRIMARY KEY, flds TEXT NOT NULL)",
+        "CREATE TABLE notes (id INTEGER PRIMARY KEY, flds TEXT NOT NULL, tags TEXT NOT NULL)",
         "CREATE TABLE cards (id INTEGER PRIMARY KEY, nid INTEGER, did INTEGER, ord INTEGER, type INTEGER,
             queue INTEGER, due INTEGER, ivl INTEGER, factor INTEGER, reps INTEGER, lapses INTEGER,
             odue INTEGER NOT NULL DEFAULT 0, odid INTEGER NOT NULL DEFAULT 0)",
@@ -111,12 +114,15 @@ async fn collection(
     }
     let now_ms = now() * 1000;
     for (i, c) in cards.iter().enumerate() {
-        sqlx::query("INSERT OR IGNORE INTO notes (id, flds) VALUES (?, ?)")
-            .bind(c.note)
-            .bind(c.fields.replace('|', "\x1f"))
-            .execute(&mut conn)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT OR IGNORE INTO notes (id, flds, tags) VALUES (?, ?, ?)",
+        )
+        .bind(c.note)
+        .bind(c.fields.replace('|', "\x1f"))
+        .bind(c.tags)
+        .execute(&mut conn)
+        .await
+        .unwrap();
         let id = 1000 + crate::num::usize_i64(i);
         sqlx::query(
             "INSERT INTO cards (id, nid, did, ord, type, queue, due, ivl, factor, reps, lapses, odue, odid)
@@ -201,32 +207,36 @@ fn package(
     zip.finish().unwrap().into_inner()
 }
 
+/// The questions carrying exactly `tag`, or no tag at all for `None`.
 async fn cards_in(
     app: &App,
     a: &Access,
-    deck: &str,
+    tag: Option<&str>,
 ) -> Vec<crate::service::Card> {
-    let deck = app
-        .deck_by_name(a, deck)
-        .await
-        .unwrap()
-        .unwrap_or_else(|| panic!("deck {deck} exists"));
     let filter = CardFilter {
-        deck_id: Some(deck.id),
-        query: None,
-        state: None,
+        tag: tag.map(str::to_string),
+        untagged: tag.is_none(),
         limit: Some(100),
-        offset: None,
+        ..CardFilter::default()
     };
-    app.list_cards(a, &filter).await.unwrap().0
+    let cards = app.list_cards(a, &filter).await.unwrap().0;
+    cards
+        .into_iter()
+        .filter(|c| tag.is_none_or(|t| c.tags.iter().any(|x| x == t)))
+        .collect()
 }
 
 #[tokio::test]
 async fn a_legacy_package_brings_cards_history_and_images() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    // An existing deck with the same name is reused, not doubled.
-    app.create_deck(&a, "Languages::Spanish", "").await.unwrap();
+    // A tag in use already is joined, not doubled.
+    app.create_card(
+        &a,
+        NewCard::new("hola", "hello").tagged("languages/spanish"),
+    )
+    .await
+    .unwrap();
     let crt = now() - 400 * DAY;
     let today_in_anki = (now() - crt) / DAY;
     let cards = [
@@ -279,13 +289,13 @@ async fn a_legacy_package_brings_cards_history_and_images() {
     );
 
     let report = app.import_apkg(&a, pkg).await.unwrap();
-    assert_eq!(report.decks_created, vec!["Geography".to_string()]);
+    assert_eq!(report.tags_created, vec!["geography".to_string()]);
     assert_eq!(report.cards_imported, 8);
     assert_eq!(report.skipped, 1);
     assert_eq!(report.reviews_imported, 4);
     assert_eq!(report.images_imported, 1, "images only; sounds are left out");
 
-    let spanish = cards_in(&app, &a, "Languages::Spanish").await;
+    let spanish = cards_in(&app, &a, Some("languages/spanish")).await;
     let by_front = |front: &str| {
         spanish
             .iter()
@@ -311,7 +321,7 @@ async fn a_legacy_package_brings_cards_history_and_images() {
     assert!(sun.stability.is_some(), "memory from SM-2 ease and interval");
     assert!(by_front("la luna").suspended);
 
-    let geo = cards_in(&app, &a, "Geography").await;
+    let geo = cards_in(&app, &a, Some("geography")).await;
     let fronts: Vec<&str> = geo.iter().map(|c| c.front.as_str()).collect();
     assert!(fronts.contains(&"**[…]** is the capital of Spain"), "{fronts:?}");
     assert!(fronts.contains(&"Madrid is the capital of **[…]**"), "{fronts:?}");
@@ -341,11 +351,40 @@ async fn a_modern_package_reads_nested_deck_names() {
     .await;
     let report =
         app.import_apkg(&a, package(Format::Modern, &col, &[])).await.unwrap();
-    assert_eq!(report.decks_created, vec!["Uni::Biology::Cells".to_string()]);
+    assert_eq!(report.tags_created, vec!["uni/biology/cells".to_string()]);
     assert_eq!(
-        cards_in(&app, &a, "Uni::Biology::Cells").await[0].back,
+        cards_in(&app, &a, Some("uni/biology/cells")).await[0].back,
         "powerhouse"
     );
+}
+
+#[tokio::test]
+async fn note_tags_join_the_deck_path_as_tags() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let col = collection(
+        Format::Legacy,
+        now(),
+        &[(1, "Default"), (2, "Spanish")],
+        &[
+            Card {
+                tags: " verbs  Grammar::Irregular ",
+                ..card(1, "ser|to be", 2)
+            },
+            // A word that makes no tag is left out.
+            Card { tags: " !!! ", ..card(2, "a|b", 1) },
+        ],
+    )
+    .await;
+    let report =
+        app.import_apkg(&a, package(Format::Legacy, &col, &[])).await.unwrap();
+    assert_eq!(
+        report.tags_created,
+        ["grammar/irregular", "spanish", "verbs"].map(String::from)
+    );
+    let ser = &cards_in(&app, &a, Some("spanish")).await[0];
+    assert_eq!(ser.tags, ["grammar/irregular", "spanish", "verbs"]);
+    assert_eq!(cards_in(&app, &a, None).await.len(), 1);
 }
 
 #[tokio::test]
@@ -363,8 +402,9 @@ async fn importing_twice_adds_the_cards_twice() {
     let pkg = package(Format::Legacy, &col, &[]);
     app.import_apkg(&a, pkg.clone()).await.unwrap();
     let again = app.import_apkg(&a, pkg).await.unwrap();
-    assert_eq!(again.decks_created, [] as [String; 0]);
-    assert_eq!(cards_in(&app, &a, "Default").await.len(), 2);
+    assert_eq!(again.tags_created, [] as [String; 0]);
+    // Anki's "Default" deck makes no tag.
+    assert_eq!(cards_in(&app, &a, None).await.len(), 2);
 }
 
 #[tokio::test]
@@ -394,8 +434,9 @@ async fn cards_in_a_filtered_deck_go_home() {
     .await;
     let report =
         app.import_apkg(&a, package(Format::Legacy, &col, &[])).await.unwrap();
-    assert_eq!(report.decks_created, vec!["Spanish".to_string()]);
-    let card = &cards_in(&app, &a, "Spanish").await[0];
+    assert_eq!(report.tags_created, vec!["spanish".to_string()]);
+    let card = &cards_in(&app, &a, Some("spanish")).await[0];
+    assert_eq!(card.tags, ["spanish"], "the filtered deck makes no tag");
     assert!(card.due > now(), "due in three days, not long ago");
 }
 
@@ -422,10 +463,10 @@ async fn broken_packages_and_narrow_tokens_are_refused() {
         Err(AppError::BadRequest(_))
     ));
 
-    // A token limited to some decks may not import (it would make decks).
-    let deck = app.create_deck(&a, "Only this", "").await.unwrap();
+    // A token limited to some tags may not import (it would make tags).
+    let deck = "only-this";
     let (_, raw) = app
-        .create_token(a.user_id(), "narrow", true, true, Some(vec![deck.id]))
+        .create_token(a.user_id(), "narrow", true, true, Some(tags(deck)))
         .await
         .unwrap();
     let narrow = app.token_access(&raw).await.unwrap();

@@ -1,47 +1,57 @@
-//! Docs: titles per deck, links that follow renames, tags, backlinks.
+//! Docs: titles unique per account, links that follow renames, their own
+//! tags, backlinks.
 
 use super::*;
-use crate::{
-    merge::MergeInput,
-    service::{DocEdit, DocFilter, Patch},
-};
+use crate::service::{DocEdit, DocFilter, Patch};
 
 #[tokio::test]
-async fn titles_are_unique_per_deck_only() {
+async fn titles_are_unique_per_account() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
-    let chem = app.create_deck(&a, "Chemistry", "").await.unwrap();
-    let atp = app.create_doc(&a, bio.id, " ATP ", "Energy.").await.unwrap();
+    let atp =
+        app.create_doc(&a, " ATP ", "Energy.", &tags("biology")).await.unwrap();
     assert_eq!(atp.title, "ATP");
-    // Same title, other case: taken in Biology, free in Chemistry.
-    let again = app.create_doc(&a, bio.id, "atp", "").await;
-    assert!(matches!(again, Err(AppError::Conflict(_))), "{again:?}");
-    app.create_doc(&a, chem.id, "ATP", "").await.unwrap();
-    let bad = app.create_doc(&a, bio.id, "A|B", "").await;
+    // Same title, other case, other tags: taken, with a free one named.
+    let again = app.create_doc(&a, "atp", "", &tags("chemistry")).await;
+    match again {
+        Err(AppError::Conflict(m)) => assert!(m.contains("“ATP 2”"), "{m}"),
+        other => panic!("{other:?}"),
+    }
+    let bad = app.create_doc(&a, "A|B", "", &[]).await;
     assert!(matches!(bad, Err(AppError::BadRequest(_))), "{bad:?}");
-    // Someone else's deck doesn't exist for you.
+    let bad_tag = app.create_doc(&a, "Fine", "", &tags("not!a!tag")).await;
+    assert!(matches!(bad_tag, Err(AppError::BadRequest(_))), "{bad_tag:?}");
+    // Someone else may use the same title, and never sees yours.
     let b = user(&app, "other").await;
-    let theirs = app.create_doc(&b, bio.id, "Mine", "").await;
-    assert!(matches!(theirs, Err(AppError::NotFound)), "{theirs:?}");
+    app.create_doc(&b, "ATP", "", &[]).await.unwrap();
     assert!(matches!(app.doc(&b, atp.id).await, Err(AppError::NotFound)));
 }
 
-fn tags(t: &[&str]) -> DocEdit {
+fn set_tags(t: &[&str]) -> DocEdit {
     DocEdit {
         tags: Patch::Set(t.iter().map(|t| (*t).to_string()).collect()),
         ..DocEdit::default()
     }
 }
 
+/// The docs each tag holds, as the tag list counts them.
+async fn doc_counts(app: &App, a: &Access) -> Vec<(String, i64)> {
+    app.tags(a)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|t| t.docs > 0)
+        .map(|t| (t.tag, t.docs))
+        .collect()
+}
+
 #[tokio::test]
 async fn backlinks_follow_the_text_and_tags_are_the_docs_own() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
-    let cells = app.create_doc(&a, bio.id, "Cells", "").await.unwrap();
+    let cells = app.create_doc(&a, "Cells", "", &[]).await.unwrap();
     let atp = app
-        .create_doc(&a, bio.id, "ATP", "Made in [[Cells]]. #notatag")
+        .create_doc(&a, "ATP", "Made in [[Cells]]. #notatag", &[])
         .await
         .unwrap();
     let linked = app.backlinks(&a, cells.id).await.unwrap();
@@ -51,25 +61,25 @@ async fn backlinks_follow_the_text_and_tags_are_the_docs_own() {
         [] as [ainki_core::doc::Entry; 0]
     );
     // A #word in the text is no tag: tags are set on their own.
-    assert_eq!(app.doc_tags(&a).await.unwrap(), []);
-    app.update_doc(&a, cells.id, tags(&["bio"])).await.unwrap();
+    assert_eq!(doc_counts(&app, &a).await, Vec::<(String, i64)>::new());
+    app.update_doc(&a, cells.id, set_tags(&["bio"])).await.unwrap();
     let atp_now =
-        app.update_doc(&a, atp.id, tags(&["Energy", "bio"])).await.unwrap();
+        app.update_doc(&a, atp.id, set_tags(&["Energy", "bio"])).await.unwrap();
     assert_eq!(atp_now.tags, ["bio", "energy"]);
     assert_eq!(
-        app.doc_tags(&a).await.unwrap(),
+        doc_counts(&app, &a).await,
         [("bio".to_string(), 2), ("energy".to_string(), 1)]
     );
     let tagged = app
         .docs(
             &a,
-            &DocFilter { tag: Some("Energy".into()), ..DocFilter::default() },
+            &DocFilter { tag: Some("energy".into()), ..DocFilter::default() },
         )
         .await
         .unwrap();
     assert_eq!(tagged.iter().map(|d| d.id).collect::<Vec<_>>(), [atp.id]);
     assert_eq!(tagged[0].tags, ["bio", "energy"]);
-    let bad = app.update_doc(&a, atp.id, tags(&["a#b"])).await;
+    let bad = app.update_doc(&a, atp.id, set_tags(&["a#b"])).await;
     assert!(matches!(bad, Err(AppError::BadRequest(_))), "{bad:?}");
 
     // New text, new links; the tags stay.
@@ -83,28 +93,59 @@ async fn backlinks_follow_the_text_and_tags_are_the_docs_own() {
         [] as [ainki_core::doc::Entry; 0]
     );
     assert_eq!(atp_now.tags, ["bio", "energy"]);
-    app.update_doc(&a, atp.id, tags(&[])).await.unwrap();
-    assert_eq!(app.doc_tags(&a).await.unwrap(), [("bio".to_string(), 1)]);
+    app.update_doc(&a, atp.id, set_tags(&[])).await.unwrap();
+    assert_eq!(doc_counts(&app, &a).await, [("bio".to_string(), 1)]);
+}
+
+#[tokio::test]
+async fn a_doc_and_its_questions_keep_their_own_tags() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let doc = app
+        .create_doc(
+            &a,
+            "Cells",
+            "The unit of life.\n\n> [!question] What is the smallest unit of life?\n> The cell.",
+            &tags("biology"),
+        )
+        .await
+        .unwrap();
+    let (cards, _) = app.list_cards(&a, &CardFilter::default()).await.unwrap();
+    assert_eq!(cards.len(), 1);
+    // The question gets none of the doc's tags.
+    assert!(cards[0].tags.is_empty(), "{:?}", cards[0].tags);
+    let n = app
+        .retag_questions(&a, &Questions::Doc(doc.id), &tags("exam"), &[])
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(app.card(&a, cards[0].id).await.unwrap().tags, ["exam"]);
+    assert_eq!(app.doc(&a, doc.id).await.unwrap().tags, ["biology"]);
+    // Editing the doc keeps the question's tags.
+    let edit = DocEdit {
+        body: Patch::Set(
+            "The unit of life.\n\n> [!question] What is the smallest unit of life?\n> The cell, always."
+                .into(),
+        ),
+        ..DocEdit::default()
+    };
+    app.update_doc(&a, doc.id, edit).await.unwrap();
+    assert_eq!(app.card(&a, cards[0].id).await.unwrap().tags, ["exam"]);
 }
 
 #[tokio::test]
 async fn renaming_a_doc_rewrites_the_links_to_it() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
-    let chem = app.create_deck(&a, "Chemistry", "").await.unwrap();
-    let cells = app.create_doc(&a, bio.id, "Cells", "").await.unwrap();
+    let cells =
+        app.create_doc(&a, "Cells", "", &tags("biology")).await.unwrap();
     let atp = app
         .create_doc(
             &a,
-            bio.id,
             "ATP",
             "In [[cells#Walls|cell walls]] and [[Cells]]; not [[Other]].",
+            &[],
         )
-        .await
-        .unwrap();
-    let far = app
-        .create_doc(&a, chem.id, "Far", "See [[Biology/Cells]].")
         .await
         .unwrap();
     let edit =
@@ -114,97 +155,102 @@ async fn renaming_a_doc_rewrites_the_links_to_it() {
         app.doc(&a, atp.id).await.unwrap().body,
         "In [[Cell#Walls|cell walls]] and [[Cell]]; not [[Other]]."
     );
-    // From another deck the unique title is enough.
-    assert_eq!(app.doc(&a, far.id).await.unwrap().body, "See [[Cell]].");
-
-    // Moved to Chemistry while Physics has an "ATP" too: from Biology the
-    // title alone would be ambiguous now, so the link names the deck.
-    let physics = app.create_deck(&a, "Physics", "").await.unwrap();
-    app.create_doc(&a, physics.id, "ATP", "").await.unwrap();
-    let uses = app.create_doc(&a, bio.id, "Uses", "[[ATP]]").await.unwrap();
-    let edit = DocEdit { deck_id: Patch::Set(chem.id), ..DocEdit::default() };
-    app.update_doc(&a, atp.id, edit).await.unwrap();
-    assert_eq!(app.doc(&a, uses.id).await.unwrap().body, "[[Chemistry/ATP]]");
-    let links = app.backlinks(&a, atp.id).await.unwrap();
-    assert_eq!(links.iter().map(|e| e.id).collect::<Vec<_>>(), [uses.id]);
-    // A title the deck already has is refused.
+    // A link to a doc still to write finds it once it is made.
+    let other = app.create_doc(&a, "Other", "", &[]).await.unwrap();
+    let links = app.backlinks(&a, other.id).await.unwrap();
+    assert_eq!(links.iter().map(|e| e.id).collect::<Vec<_>>(), [atp.id]);
+    // A title another doc has is refused.
     let taken = app
         .update_doc(
             &a,
             atp.id,
-            DocEdit { title: Patch::Set("Far".into()), ..DocEdit::default() },
+            DocEdit { title: Patch::Set("cell".into()), ..DocEdit::default() },
         )
         .await;
     assert!(matches!(taken, Err(AppError::Conflict(_))), "{taken:?}");
 }
 
 #[tokio::test]
-async fn renaming_a_deck_rewrites_links_that_name_it() {
+async fn docs_are_found_by_tag_and_nested_tags_or_untagged() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
-    let chem = app.create_deck(&a, "Chemistry", "").await.unwrap();
-    app.create_doc(&a, bio.id, "ATP", "").await.unwrap();
-    app.create_doc(&a, chem.id, "ATP", "").await.unwrap();
-    let from = app
-        .create_doc(&a, chem.id, "From", "[[Biology/ATP]] and [[ATP]]")
+    let cells = app
+        .create_doc(&a, "Cells", "", &tags("science/biology"))
         .await
         .unwrap();
-    app.update_deck(&a, bio.id, Some("Life::Biology"), None).await.unwrap();
-    assert_eq!(
-        app.doc(&a, from.id).await.unwrap().body,
-        "[[Life/Biology/ATP]] and [[ATP]]"
-    );
+    let atoms =
+        app.create_doc(&a, "Atoms", "", &tags("science")).await.unwrap();
+    let loose = app.create_doc(&a, "Loose", "", &[]).await.unwrap();
+    let ids = |f: DocFilter| {
+        let (app, a) = (&app, &a);
+        async move {
+            let mut ids: Vec<i64> =
+                app.docs(a, &f).await.unwrap().iter().map(|d| d.id).collect();
+            ids.sort_unstable();
+            ids
+        }
+    };
+    let tagged =
+        |t: &str| DocFilter { tag: Some(t.into()), ..DocFilter::default() };
+    assert_eq!(ids(tagged("science")).await, [cells.id, atoms.id]);
+    assert_eq!(ids(tagged("science/biology")).await, [cells.id]);
+    // "sci" is no part of the tag "science".
+    assert_eq!(ids(tagged("sci")).await, Vec::<i64>::new());
+    let untagged = DocFilter { untagged: true, ..DocFilter::default() };
+    assert_eq!(ids(untagged).await, [loose.id]);
+    let two = DocFilter { limit: Some(2), ..DocFilter::default() };
+    assert_eq!(ids(two).await.len(), 2);
 }
 
 #[tokio::test]
-async fn merged_decks_keep_their_docs() {
+async fn a_token_for_some_tags_sees_only_their_docs() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let es = app.create_deck(&a, "Spanish", "").await.unwrap();
-    let fr = app.create_deck(&a, "French", "").await.unwrap();
-    app.create_doc(&a, es.id, "Verbs", "Like [[Nouns]].").await.unwrap();
-    let nouns = app.create_doc(&a, es.id, "Nouns", "").await.unwrap();
-    app.create_doc(&a, fr.id, "Verbs", "").await.unwrap();
-    let merged = app
-        .merge_decks(
-            &a,
-            MergeInput {
-                sources: vec![es.id, fr.id],
-                name: "Languages".into(),
-                description: String::new(),
-                keep_progress: true,
-                delete_sources: true,
-            },
-        )
+    let bio = app
+        .create_doc(&a, "Cells", "See [[Secret]].", &tags("biology"))
         .await
         .unwrap();
-    let docs = app
-        .docs(
-            &a,
-            &DocFilter {
-                deck_id: Some(merged.deck.id),
-                ..DocFilter::default()
-            },
-        )
+    let secret =
+        app.create_doc(&a, "Secret", "", &tags("private")).await.unwrap();
+    let (_, raw) = app
+        .create_token(a.user_id(), "bio", true, true, Some(tags("biology")))
         .await
         .unwrap();
-    let mut titles: Vec<&str> = docs.iter().map(|d| d.title.as_str()).collect();
-    titles.sort_unstable();
-    assert_eq!(titles, ["Nouns", "Verbs", "Verbs (2)"]);
-    assert_eq!(app.backlinks(&a, nouns.id).await.unwrap().len(), 1);
+    let t = app.token_access(&raw).await.unwrap();
+    let seen: Vec<i64> = app
+        .docs(&t, &DocFilter::default())
+        .await
+        .unwrap()
+        .iter()
+        .map(|d| d.id)
+        .collect();
+    assert_eq!(seen, [bio.id]);
+    assert!(matches!(app.doc(&t, secret.id).await, Err(AppError::NotFound)));
+    let index = app.doc_index(&t).await.unwrap();
+    assert_eq!(index.iter().map(|e| e.id).collect::<Vec<_>>(), [bio.id]);
+    // What it writes carries its tag, so it can see it again.
+    let made = app.create_doc(&t, "Tissue", "", &[]).await.unwrap();
+    assert_eq!(made.tags, ["biology"]);
 }
 
 #[tokio::test]
-async fn deleting_a_deck_deletes_its_docs() {
+async fn deleting_a_doc_keeps_its_questions_and_tags() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
-    let doc = app.create_doc(&a, bio.id, "Cells", "#bio").await.unwrap();
-    app.delete_deck(&a, bio.id).await.unwrap();
+    let doc = app
+        .create_doc(
+            &a,
+            "Cells",
+            "> [!question] Smallest unit of life?\n> The cell.",
+            &tags("bio"),
+        )
+        .await
+        .unwrap();
+    let (cards, _) = app.list_cards(&a, &CardFilter::default()).await.unwrap();
+    app.set_card_tags(&a, cards[0].id, &tags("exam")).await.unwrap();
+    app.delete_doc(&a, doc.id).await.unwrap();
     assert!(matches!(app.doc(&a, doc.id).await, Err(AppError::NotFound)));
-    assert_eq!(
-        app.doc_tags(&a).await.unwrap(),
-        [] as [(std::string::String, i64); 0]
-    );
+    let card = app.card(&a, cards[0].id).await.unwrap();
+    assert_eq!((card.doc_id, card.tags), (None, vec!["exam".to_string()]));
+    assert_eq!(doc_counts(&app, &a).await, Vec::<(String, i64)>::new());
 }

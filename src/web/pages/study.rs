@@ -8,7 +8,8 @@ use crate::web::*;
 
 #[derive(Deserialize)]
 pub(crate) struct StudyQuery {
-    pub(crate) deck: Option<i64>,
+    /// The tag studied, if any.
+    pub(crate) tag: Option<String>,
     pub(crate) card: Option<i64>,
     pub(crate) show: Option<u8>,
     pub(crate) t: Option<i64>,
@@ -44,22 +45,25 @@ pub(crate) struct StudyExtras {
     pub(crate) timed_out: bool,
 }
 
-pub(crate) fn study_url(deck: Option<i64>) -> String {
-    match deck {
-        Some(d) => format!("/study?deck={d}"),
+pub(crate) fn study_url(tag: Option<&str>) -> String {
+    match tag {
+        Some(t) => format!("/study?tag={}", urlenc(t)),
         None => "/study".into(),
     }
+}
+
+/// `&tag=…` for a link that keeps the session's tag.
+fn tag_param(tag: Option<&str>) -> String {
+    tag.map_or_else(String::new, |t| format!("&tag={}", urlenc(t)))
 }
 
 /// Today's bar across the column, and under it the way home and "14 / 32".
 /// `done` is in half cards (see `App::session_progress`), so a first look
 /// moves the bar half as far as an answer.
 pub(crate) fn study_foot(
-    deck_name: &str,
-    deck_id: i64,
     done: i64,
     total: i64,
-    q_deck: Option<i64>,
+    q_tag: Option<&str>,
     card_id: Option<i64>,
     leech: bool,
 ) -> Markup {
@@ -68,13 +72,13 @@ pub(crate) fn study_foot(
     html! {
         div.study-foot {
             div.study-top {
-                div.progress role="progressbar" aria-label=(format!("Today's progress, in {}", deck_plain(deck_name))) aria-valuemin="0" aria-valuemax=(total) aria-valuenow=(done / 2) {
+                div.progress role="progressbar" aria-label=(match q_tag { Some(t) => format!("Today's progress, tagged {t}"), None => "Today's progress".into() }) aria-valuemin="0" aria-valuemax=(total) aria-valuenow=(done / 2) {
                     (progress_bar(done, total))
                 }
                 div.study-meta {
                     a.home href="/" title="Back home" { (logo(14)) "AiNKI" }
                     // Click to see what is left instead (app.js remembers it).
-                    button.link.count type="button" title=(format!("In {}", deck_plain(deck_name))) data-deck=(deck_id) {
+                    button.link.count type="button" title=[q_tag.map(|t| format!("Tagged {t}"))] {
                         span.of { (position) " / " (total) }
                         span.left { (format::count(total - position + 1, "question")) " left" }
                     }
@@ -82,10 +86,10 @@ pub(crate) fn study_foot(
             }
             div.study-tools {
                 form method="post" action="/study/undo" {
-                    @if let Some(d) = q_deck { input type="hidden" name="deck" value=(d); }
+                    @if let Some(t) = q_tag { input type="hidden" name="tag" value=(t); }
                     button.link type="submit" title="Undo the last answer" { span { "Undo" } }
                 }
-                @if let Some(id) = card_id { a href=(format!("/cards/{id}{}", CardFrom::study(q_deck).query())) title="Edit this question" { "Question" } }
+                @if let Some(id) = card_id { a href=(format!("/cards/{id}{}", CardFrom::study(q_tag).query())) title="Edit this question" { "Question" } }
                 // Desktop only: a break of your own. The card is covered and
                 // its clock stops (app.js).
                 @if card_id.is_some() {
@@ -108,7 +112,7 @@ pub(crate) fn study_foot(
                 }
             }
             @if let (true, Some(id)) = (leech, card_id) {
-                p.leech-note.small { "This question keeps slipping. " a href=(format!("/cards/{id}{}", CardFrom::study(q_deck).query())) { "Have a look after this answer" } }
+                p.leech-note.small { "This question keeps slipping. " a href=(format!("/cards/{id}{}", CardFrom::study(q_tag).query())) { "Have a look after this answer" } }
             }
         }
     }
@@ -165,15 +169,11 @@ pub(crate) async fn study_card(
     user: &User,
     msg: Option<&str>,
     card: &Card,
-    deck: &Deck,
-    q_deck: Option<i64>,
+    q_tag: Option<&str>,
     shown: &Shown,
 ) -> Result<Markup, AppError> {
     if card.first_look() {
-        return first_look(
-            app, access, user, msg, card, deck, q_deck, shown.at,
-        )
-        .await;
+        return first_look(app, access, user, msg, card, q_tag, shown.at).await;
     }
     let revealed = shown.revealed;
     let previews = App::previews(access, card)?;
@@ -185,17 +185,16 @@ pub(crate) async fn study_card(
     let ask_sure = seen && user.confidence_check;
     // Without JavaScript the time counts until the answer is shown.
     let timed_out = revealed && limit > 0 && now() - shown.at > limit + 1;
-    let (done, total) = app.session_progress(access, q_deck).await?;
+    let (done, total) = app.session_progress(access, q_tag).await?;
     let leech = app.leech_note(card).await?.is_some();
-    let deck_param =
-        q_deck.map_or_else(Default::default, |d| format!("&deck={d}"));
+    let with_tag = tag_param(q_tag);
     let show_href = format!(
         "/study?card={}&show=1&t={}{}#answer",
-        card.id, shown.at, deck_param
+        card.id, shown.at, with_tag
     );
     let reveal_form = typed || ask_sure;
     let reveal = if reveal_form {
-        reveal_controls(card.id, shown.at, q_deck, revealed, typed, ask_sure)
+        reveal_controls(card.id, shown.at, q_tag, revealed, typed, ask_sure)
     } else {
         reveal_button(&show_href, revealed)
     };
@@ -207,16 +206,8 @@ pub(crate) async fn study_card(
     let sure_field = html! { input.sure-field type="hidden" name="sure" value=(sure_value); };
     let echo = typed_echo(typed, shown.typed.as_deref());
     let timer = timer_box(limit, revealed);
-    let timeout = timeout_form(card, shown, q_deck, timed_out, &sure_field);
-    let foot = study_foot(
-        &deck.name,
-        deck.id,
-        done,
-        total,
-        q_deck,
-        Some(card.id),
-        leech,
-    );
+    let timeout = timeout_form(card, shown, q_tag, timed_out, &sure_field);
+    let foot = study_foot(done, total, q_tag, Some(card.id), leech);
     // A cloze asks its parts in its own body, with the reveal and the
     // answers inside; a plain card shows its faces and the buttons below.
     let body = if card.cloze {
@@ -233,7 +224,7 @@ pub(crate) async fn study_card(
         let cloze = cloze_study(
             card,
             &app.card_items(card).await?,
-            q_deck,
+            q_tag,
             shown,
             &extras,
         );
@@ -242,7 +233,7 @@ pub(crate) async fn study_card(
         let answers = answer_form(
             card,
             shown,
-            q_deck,
+            q_tag,
             user.four_buttons,
             revealed && !timed_out,
             &previews,
@@ -263,20 +254,11 @@ async fn first_look(
     user: &User,
     msg: Option<&str>,
     card: &Card,
-    deck: &Deck,
-    q_deck: Option<i64>,
+    q_tag: Option<&str>,
     at: i64,
 ) -> Result<Markup, AppError> {
-    let (done, total) = app.session_progress(access, q_deck).await?;
-    let foot = study_foot(
-        &deck.name,
-        deck.id,
-        done,
-        total,
-        q_deck,
-        Some(card.id),
-        false,
-    );
+    let (done, total) = app.session_progress(access, q_tag).await?;
+    let foot = study_foot(done, total, q_tag, Some(card.id), false);
     let back = if card.cloze {
         let items = app.card_items(card).await?;
         let asked = vec![true; items.len()];
@@ -302,7 +284,7 @@ async fn first_look(
                 input type="hidden" name="reps" value=(card.reps);
                 input type="hidden" name="t" value=(at);
                 input type="hidden" name="look" value="1";
-                @if let Some(d) = q_deck { input type="hidden" name="deck" value=(d); }
+                @if let Some(t) = q_tag { input type="hidden" name="tag" value=(t); }
                 button.btn.primary type="submit" data-key=" " {
                     span.label { "Got it" " " span.key { "space" } }
                 }
@@ -322,7 +304,7 @@ async fn missed_page(
     access: &Access,
     user: &User,
     card_id: i64,
-    q_deck: Option<i64>,
+    q_tag: Option<&str>,
 ) -> Result<Option<Markup>, AppError> {
     let card = match app.card(access, card_id).await {
         Ok(card) => card,
@@ -337,15 +319,9 @@ async fn missed_page(
         return Ok(None);
     };
     let index = app.doc_index(access).await?;
-    let cx = ainki_core::doc::Context {
-        index: &index,
-        deck: doc.deck_id,
-        doc: Some(doc.id),
-    };
-    let deck = app.deck(access, card.deck_id).await?;
-    let (done, total) = app.session_progress(access, q_deck).await?;
-    let foot =
-        study_foot(&deck.name, deck.id, done, total, q_deck, None, false);
+    let cx = ainki_core::doc::Context { index: &index, doc: Some(doc.id) };
+    let (done, total) = app.session_progress(access, q_tag).await?;
+    let foot = study_foot(done, total, q_tag, None, false);
     let back = if card.cloze {
         let items = app.card_items(&card).await?;
         let asked = vec![true; items.len()];
@@ -353,8 +329,8 @@ async fn missed_page(
     } else {
         html! { section.face.back id="answer" { (face(&card.back, card.back_image.as_deref())) } }
     };
-    let deck_param = q_deck.map_or_else(String::new, |d| format!("&deck={d}"));
-    let fix = format!("/docs/{}?card={}&study=1{deck_param}", doc.id, card.id);
+    let with_tag = tag_param(q_tag);
+    let fix = format!("/docs/{}?card={}&study=1{with_tag}", doc.id, card.id);
     let wait = card.due - now();
     let back_in = if wait < 3600 {
         format!("Back in {}", count((wait + 59) / 60, "minute"))
@@ -373,7 +349,7 @@ async fn missed_page(
                 div.doc-text { (PreEscaped(doc_html(&passage.text, cx))) }
             }
             div.miss-foot {
-                a.btn.primary data-key=" " data-swap href=(study_url(q_deck)) {
+                a.btn.primary data-key=" " data-swap href=(study_url(q_tag)) {
                     span.label { "Continue" " " span.key { "space" } }
                 }
                 a.fix data-key="e" href=(fix) { "Fix it in the doc" " " span.key { "E" } }
@@ -404,7 +380,7 @@ fn card_faces(card: &Card, revealed: bool, echo: &Markup) -> Markup {
 fn timeout_form(
     card: &Card,
     shown: &Shown,
-    q_deck: Option<i64>,
+    q_tag: Option<&str>,
     timed_out: bool,
     sure_field: &Markup,
 ) -> Markup {
@@ -414,7 +390,7 @@ fn timeout_form(
         input type="hidden" name="reps" value=(card.reps);
         input type="hidden" name="t" value=(shown.at);
         input type="hidden" name="timeout" value="1";
-        @if let Some(d) = q_deck { input type="hidden" name="deck" value=(d); }
+        @if let Some(t) = q_tag { input type="hidden" name="tag" value=(t); }
         (sure_field)
         p.timeout-note { "Time's up. This one counts as forgotten." }
         div.answers.cols-1 {
@@ -428,7 +404,7 @@ fn timeout_form(
 fn answer_form(
     card: &Card,
     shown: &Shown,
-    q_deck: Option<i64>,
+    q_tag: Option<&str>,
     four: bool,
     visible: bool,
     previews: &[(Rating, String)],
@@ -449,7 +425,7 @@ fn answer_form(
             input type="hidden" name="card" value=(card.id);
             input type="hidden" name="reps" value=(card.reps);
             input type="hidden" name="t" value=(shown.at);
-            @if let Some(d) = q_deck { input type="hidden" name="deck" value=(d); }
+            @if let Some(t) = q_tag { input type="hidden" name="tag" value=(t); }
             (sure_field)
             @for (rating, label, key) in buttons {
                 @let preview = previews.iter().find(|(r, _)| r == rating).map_or("", |(_, p)| p.as_str());
@@ -484,7 +460,7 @@ pub(crate) fn timer_box(limit: i64, revealed: bool) -> Markup {
 pub(crate) fn reveal_controls(
     card_id: i64,
     at: i64,
-    q_deck: Option<i64>,
+    q_tag: Option<&str>,
     revealed: bool,
     typed: bool,
     ask_sure: bool,
@@ -494,7 +470,7 @@ pub(crate) fn reveal_controls(
             input type="hidden" name="card" value=(card_id);
             input type="hidden" name="show" value="1";
             input type="hidden" name="t" value=(at);
-            @if let Some(d) = q_deck { input type="hidden" name="deck" value=(d); }
+            @if let Some(t) = q_tag { input type="hidden" name="tag" value=(t); }
             @if typed {
                 label.typed-answer {
                     span.face-label { "Your answer" }
@@ -733,7 +709,7 @@ pub(crate) fn blanks_hint(n: usize) -> Markup {
 pub(crate) fn cloze_study(
     card: &Card,
     items: &[cloze::CardItem],
-    q_deck: Option<i64>,
+    q_tag: Option<&str>,
     shown: &Shown,
     extras: &StudyExtras,
 ) -> Markup {
@@ -751,7 +727,7 @@ pub(crate) fn cloze_study(
             input type="hidden" name="card" value=(card.id);
             input type="hidden" name="reps" value=(card.reps);
             input type="hidden" name="t" value=(shown.at);
-            @if let Some(d) = q_deck { input type="hidden" name="deck" value=(d); }
+            @if let Some(t) = q_tag { input type="hidden" name="tag" value=(t); }
             (extras.sure_field)
             div.card-area {
                 section.face.front { (face(&card.front, card.front_image.as_deref())) }
@@ -799,7 +775,6 @@ pub(crate) async fn study(
     // Answer side of a specific card.
     if let (Some(card_id), Some(1)) = (q.card, q.show) {
         let card = app.card(&access, card_id).await?;
-        let deck = app.deck(&access, card.deck_id).await?;
         let shown = Shown {
             at: q.t.unwrap_or_else(now),
             revealed: true,
@@ -812,8 +787,7 @@ pub(crate) async fn study(
             &user.0,
             msg.as_deref(),
             &card,
-            &deck,
-            q.deck,
+            q.tag.as_deref(),
             &shown,
         )
         .await?
@@ -822,25 +796,23 @@ pub(crate) async fn study(
 
     if let Some(id) = q.missed
         && let Some(page) =
-            missed_page(&app, &access, &user.0, id, q.deck).await?
+            missed_page(&app, &access, &user.0, id, q.tag.as_deref()).await?
     {
         return Ok(page.into_response());
     }
 
     if let Some(until) = study::quiet_until(&user.0, now()) {
-        return Ok(
-            rest_page(&user.0, msg.as_deref(), q.deck, until).into_response()
-        );
+        return Ok(rest_page(&user.0, msg.as_deref(), q.tag.as_deref(), until)
+            .into_response());
     }
     if let Some(due) = app.break_due(&access).await? {
         app.break_shown(user.0.id).await?;
-        return Ok(
-            break_page(&user.0, msg.as_deref(), q.deck, due).into_response()
-        );
+        return Ok(break_page(&user.0, msg.as_deref(), q.tag.as_deref(), due)
+            .into_response());
     }
 
-    let Some(sc) = app.next_card(&access, q.deck).await? else {
-        let end = session_end(&app, &access, q.deck).await?;
+    let Some(sc) = app.next_card(&access, q.tag.as_deref()).await? else {
+        let end = session_end(&app, &access, q.tag.as_deref()).await?;
         let body = html! { (flash(msg.as_deref())) (end) };
         return Ok(page(
             Some(Nav::Study),
@@ -857,8 +829,7 @@ pub(crate) async fn study(
         &user.0,
         msg.as_deref(),
         &sc.card,
-        &sc.deck,
-        q.deck,
+        q.tag.as_deref(),
         &Shown::front(now()),
     )
     .await?
@@ -870,18 +841,17 @@ pub(crate) async fn study(
 async fn session_end(
     app: &App,
     access: &Access,
-    deck: Option<i64>,
+    tag: Option<&str>,
 ) -> Result<Markup, AppError> {
-    let any_cards =
-        app.deck_summaries(access).await?.iter().any(|d| d.total > 0);
-    let stats = app.stats(access, deck).await?;
-    let next = app.next_review_at(access, deck).await?;
+    let any_cards = app.summary(access, None).await?.total > 0;
+    let stats = app.stats(access, tag).await?;
+    let next = app.next_review_at(access, tag).await?;
     let clock = access.user.clock();
     let per_card = (stats.cards_today > 0)
         .then(|| stats.minutes_today * 60.0 / num::i64_f64(stats.cards_today));
     // Grow: three open questions ready to answer now.
     let offers = if any_cards {
-        app.offer_open_questions(access, deck, 3).await?
+        app.offer_open_questions(access, tag, 3).await?
     } else {
         Vec::new()
     };
@@ -893,7 +863,7 @@ async fn session_end(
     };
     let titles: HashMap<i64, &str> =
         docs.iter().map(|d| (d.id, d.title.as_str())).collect();
-    let here = study_url(deck);
+    let here = study_url(tag);
     Ok(html! {
     section.session-end {
         @if any_cards {
@@ -935,16 +905,16 @@ async fn session_end(
             }
         } @else {
             h1 { "No questions yet" }
-            p.summary { "Add a few questions, or import a deck from Anki, and they'll show up here." }
-            p { a.btn.primary href=(match deck { Some(d) => format!("/cards/new?deck={d}"), None => "/cards/new".into() }) { "Add questions" } }
+            p.summary { "Add a few questions, or import them from Anki, and they'll show up here." }
+            p { a.btn.primary href="/cards/new" { "Add questions" } }
         }
         div.end-links {
             a href="/" { "Back home" }
-            a.quiet href=(match deck { Some(d) => format!("/cards/new?deck={d}"), None => "/cards/new".into() }) { "Add questions" }
+            a.quiet href="/cards/new" { "Add questions" }
             a.quiet href="/stats" { "Stats" }
             // The ← key still undoes the last answer (app.js).
             form hidden method="post" action="/study/undo" {
-                @if let Some(d) = deck { input type="hidden" name="deck" value=(d); }
+                @if let Some(t) = tag { input type="hidden" name="tag" value=(t); }
                 button.link type="submit" { span { "Undo last answer" } }
             }
         }
@@ -963,7 +933,7 @@ pub(crate) fn clock_time(clock: &crate::scheduler::Clock, ts: i64) -> String {
 pub(crate) fn rest_page(
     user: &User,
     msg: Option<&str>,
-    deck: Option<i64>,
+    tag: Option<&str>,
     until: i64,
 ) -> Markup {
     page(
@@ -978,9 +948,9 @@ pub(crate) fn rest_page(
                 p.summary { "You asked for rest until " (format::when(&user.clock(), until)) ". Sleep helps the day's learning settle." }
                 p.summary { "Agents won't quiz you now either." }
                 div.end-links {
-                    a href="/" { "Back to namespaces" }
+                    a href="/" { "Back home" }
                     form method="post" action="/study/anyway" {
-                        @if let Some(d) = deck { input type="hidden" name="deck" value=(d); }
+                        @if let Some(t) = tag { input type="hidden" name="tag" value=(t); }
                         button.link type="submit" { "Study anyway" }
                     }
                 }
@@ -994,7 +964,7 @@ pub(crate) fn rest_page(
 pub(crate) fn break_page(
     user: &User,
     msg: Option<&str>,
-    deck: Option<i64>,
+    tag: Option<&str>,
     due: study::BreakDue,
 ) -> Markup {
     // "a 6-minute break"
@@ -1028,7 +998,7 @@ pub(crate) fn break_page(
                 }
                 div.end-links {
                     form id="keep-going" method="post" action="/study/keep-going" {
-                        @if let Some(d) = deck { input type="hidden" name="deck" value=(d); }
+                        @if let Some(t) = tag { input type="hidden" name="tag" value=(t); }
                         button.link type="submit" { "Keep going" }
                     }
                     a.quiet href="/" { "Stop for today" }
@@ -1041,19 +1011,19 @@ pub(crate) fn break_page(
 pub(crate) async fn study_anyway(
     State(app): State<AppState>,
     user: WebUser,
-    Form(f): Form<DeckForm>,
+    Form(f): Form<StudyTagForm>,
 ) -> WebResult {
     app.lift_quiet(&user.0).await?;
-    Ok(redirect(study_url(f.deck)))
+    Ok(redirect(study_url(f.tag.as_deref())))
 }
 
 pub(crate) async fn study_keep_going(
     State(app): State<AppState>,
     user: WebUser,
-    Form(f): Form<DeckForm>,
+    Form(f): Form<StudyTagForm>,
 ) -> WebResult {
     app.skip_break(&user.0).await?;
-    Ok(redirect(study_url(f.deck)))
+    Ok(redirect(study_url(f.tag.as_deref())))
 }
 
 #[derive(Deserialize)]
@@ -1069,7 +1039,8 @@ pub(crate) struct AnswerForm {
     pub(crate) recalled: Vec<usize>,
     pub(crate) reps: i64,
     pub(crate) t: Option<i64>,
-    pub(crate) deck: Option<i64>,
+    /// The tag studied, if any.
+    pub(crate) tag: Option<String>,
     /// The sure check: "1" sure, "0" not, empty when not asked.
     pub(crate) sure: Option<String>,
     /// Time ran out on a timed card: it counts as Again.
@@ -1109,9 +1080,11 @@ pub(crate) async fn study_answer(
         return match app.look_card(&access, f.card, Some(f.reps)).await {
             Ok(_) => {
                 app.note_look(&access, f.card, &timing).await?;
-                Ok(redirect(study_url(f.deck)))
+                Ok(redirect(study_url(f.tag.as_deref())))
             }
-            Err(AppError::Conflict(_)) => Ok(redirect(study_url(f.deck))),
+            Err(AppError::Conflict(_)) => {
+                Ok(redirect(study_url(f.tag.as_deref())))
+            }
             Err(e) => Err(e.into()),
         };
     }
@@ -1164,27 +1137,29 @@ pub(crate) async fn study_answer(
     match answered {
         // A miss on a question from a doc: its passage next.
         Ok(done) if miss && done.card.doc_id.is_some() => {
-            let deck =
-                f.deck.map_or_else(String::new, |d| format!("&deck={d}"));
-            Ok(redirect(format!("/study?missed={}{deck}", done.card.id)))
+            let tag = tag_param(f.tag.as_deref());
+            Ok(redirect(format!("/study?missed={}{tag}", done.card.id)))
         }
-        Ok(_) | Err(AppError::Conflict(_)) => Ok(redirect(study_url(f.deck))),
+        Ok(_) | Err(AppError::Conflict(_)) => {
+            Ok(redirect(study_url(f.tag.as_deref())))
+        }
         Err(e) => Err(e.into()),
     }
 }
 
 #[derive(Deserialize)]
-pub(crate) struct DeckForm {
-    pub(crate) deck: Option<i64>,
+pub(crate) struct StudyTagForm {
+    /// The tag studied, if any.
+    pub(crate) tag: Option<String>,
 }
 
 pub(crate) async fn study_undo(
     State(app): State<AppState>,
     user: WebUser,
-    Form(f): Form<DeckForm>,
+    Form(f): Form<StudyTagForm>,
 ) -> WebResult {
     let restored = app.undo_last(&user.access()).await?;
-    let base = study_url(f.deck);
+    let base = study_url(f.tag.as_deref());
     let sep = if base.contains('?') { '&' } else { '?' };
     Ok(match restored {
         Some(card) => {

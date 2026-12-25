@@ -3,12 +3,10 @@
 //! Every tool calls the same service functions as the website, so an agent
 //! can do anything a person can, limited by the token's permissions.
 //!
-//! Agents read the app's words: question, open question, doc, namespace.
-//! The service and the REST API still say card and deck, so every answer
-//! passes through [`spoken`], and namespaces are named by their path.
-//! What agents are taught (instructions, guide, prompts) is in `guide`.
-
-use std::collections::HashMap;
+//! Agents read the app's words: question, open question, doc, tag. The
+//! service and the REST API still say card, so every answer passes
+//! through [`spoken`]. What agents are taught (instructions, guide,
+//! prompts) is in `guide`.
 
 use axum::{
     extract::{Request, State},
@@ -45,10 +43,9 @@ use crate::{
     error::AppError,
     import, num,
     scheduler::Rating,
-    service::namespace_path as path,
     service::{
-        CardFilter, CardInput, Deck, DeckStatus, DocEdit, DocFilter,
-        ExamChange, Patch, QuestionSettings, Questions,
+        CardFilter, CardInput, DocEdit, DocFilter, ExamChange, Patch,
+        QuestionSettings, Questions,
     },
 };
 
@@ -120,6 +117,9 @@ pub struct AinkiMcp {
 
 type ToolResult = Result<String, String>;
 
+/// Tags `get_overview` lists at most; `list_tags` has them all.
+const MAX_OVERVIEW_TAGS: usize = 40;
+
 fn access(parts: &Parts) -> Result<Access, String> {
     parts
         .extensions
@@ -139,61 +139,37 @@ fn err(e: AppError) -> String {
     }
 }
 
-/// Namespace paths by id, as [`spoken`] needs them.
-type Names = HashMap<i64, String>;
-
-/// A key in the app's words: card is question, deck is namespace.
+/// A key in the app's words: card is question.
 fn spoken_key(k: &str) -> String {
-    k.replace("card", "question").replace("deck", "namespace")
+    k.replace("card", "question")
 }
 
-/// An answer in the app's words. Keys that say card or deck say question
-/// or namespace; a namespace id becomes its path (`namespace`), and a
-/// nested namespace object becomes its path too. Values, the text people
-/// wrote among them, stay as they are.
-fn spoken(v: Value, names: &Names) -> Value {
+/// An answer in the app's words: keys that say card say question. Values,
+/// the text people wrote among them, stay as they are.
+fn spoken(v: Value) -> Value {
     match v {
-        Value::Object(m) => {
-            let mut out = Map::new();
-            for (k, v) in m {
-                let (k, v) = match (k.as_str(), v) {
-                    ("deck_id", Value::Number(n)) => {
-                        let Some(name) =
-                            n.as_i64().and_then(|id| names.get(&id))
-                        else {
-                            continue;
-                        };
-                        ("namespace".to_string(), json!(name))
-                    }
-                    ("deck", Value::Object(d)) => (
-                        "namespace".to_string(),
-                        d.get("name").cloned().unwrap_or(Value::Null),
-                    ),
-                    (_, v) => (spoken_key(&k), spoken(v, names)),
-                };
-                out.entry(k).or_insert(v);
-            }
-            Value::Object(out)
-        }
-        Value::Array(a) => {
-            Value::Array(a.into_iter().map(|v| spoken(v, names)).collect())
-        }
+        Value::Object(m) => Value::Object(
+            m.into_iter().map(|(k, v)| (spoken_key(&k), spoken(v))).collect(),
+        ),
+        Value::Array(a) => Value::Array(a.into_iter().map(spoken).collect()),
         v => v,
     }
 }
 
-/// A namespace as agents see it: its path first, no id.
-fn namespace_json(v: impl Serialize) -> Result<Value, String> {
-    let Value::Object(mut m) =
-        serde_json::to_value(v).map_err(|e| e.to_string())?
-    else {
-        return Err("a namespace is an object".into());
-    };
-    m.remove("id");
-    let mut out = Map::new();
-    out.insert("namespace".into(), m.remove("name").unwrap_or_default());
-    out.extend(m);
-    Ok(Value::Object(out))
+/// An answer in the app's words (see [`spoken`]).
+fn out(v: impl Serialize) -> ToolResult {
+    let v = serde_json::to_value(v).map_err(|e| e.to_string())?;
+    text(spoken(v))
+}
+
+/// Tags as an agent gives them, checked: a list of words.
+fn tags_of(tags: &[String]) -> Result<Vec<String>, String> {
+    ainki_core::tag::set(&tags.join(" "))
+}
+
+/// An optional tag to filter by: empty is none.
+fn tag_filter(tag: Option<&str>) -> Option<&str> {
+    tag.map(|t| t.trim().trim_start_matches('#')).filter(|t| !t.is_empty())
 }
 
 fn text(v: impl Serialize) -> ToolResult {
@@ -281,88 +257,6 @@ impl AinkiMcp {
         }
     }
 
-    async fn names(&self, a: &Access) -> Result<Names, String> {
-        Ok(self
-            .app
-            .decks(a)
-            .await
-            .map_err(err)?
-            .into_iter()
-            .map(|d| (d.id, path(&d.name)))
-            .collect())
-    }
-
-    /// An answer in the app's words (see [`spoken`]).
-    async fn out(&self, a: &Access, v: impl Serialize) -> ToolResult {
-        let v = serde_json::to_value(v).map_err(|e| e.to_string())?;
-        text(spoken(v, &self.names(a).await?))
-    }
-
-    /// The namespace at a path, if the token sees one there. Paths are
-    /// compared tidied and in any case, so older names with spaces around
-    /// `::` are found too.
-    async fn find(&self, a: &Access, at: &str) -> Result<Option<Deck>, String> {
-        let want = path(at).to_lowercase();
-        Ok(self
-            .app
-            .decks(a)
-            .await
-            .map_err(err)?
-            .into_iter()
-            .find(|d| path(&d.name).to_lowercase() == want))
-    }
-
-    /// The ids of the namespaces that hold something: empty ones are not
-    /// shown, as on the website.
-    async fn shown(&self, a: &Access) -> Result<Vec<i64>, String> {
-        Ok(self
-            .app
-            .namespaces(a)
-            .await
-            .map_err(err)?
-            .into_iter()
-            .map(|d| d.id)
-            .collect())
-    }
-
-    /// The namespace at a path, which must exist.
-    async fn namespace(&self, a: &Access, at: &str) -> Result<Deck, String> {
-        self.find(a, at).await?.ok_or_else(|| {
-            format!(
-                "there is no namespace '{}' (see list_namespaces)",
-                path(at)
-            )
-        })
-    }
-
-    /// The namespace at a path, made when nothing is there yet.
-    async fn namespace_to_write(
-        &self,
-        a: &Access,
-        at: &str,
-    ) -> Result<Deck, String> {
-        if let Some(d) = self.find(a, at).await? {
-            return Ok(d);
-        }
-        self.app
-            .namespace(a, at)
-            .await
-            .map(|(d, _)| d)
-            .map_err(|e| format!("can't write into '{}': {}", path(at), err(e)))
-    }
-
-    /// An optional namespace path as an id.
-    async fn namespace_id(
-        &self,
-        a: &Access,
-        at: Option<&str>,
-    ) -> Result<Option<i64>, String> {
-        match at {
-            Some(at) => Ok(Some(self.namespace(a, at).await?.id)),
-            None => Ok(None),
-        }
-    }
-
     async fn question_json(
         &self,
         a: &Access,
@@ -381,11 +275,12 @@ impl AinkiMcp {
     async fn add_one(
         &self,
         a: &Access,
-        ns: i64,
+        common: &[String],
         q: NewQuestion,
         made: &mut Vec<i64>,
         open: &mut Vec<i64>,
     ) -> Result<(), String> {
+        let tags = tags_of(&[common, q.tags.as_slice()].concat())?;
         if q.back.trim().is_empty() && q.back_image_id.is_none() {
             if q.settings.is_given() {
                 return Err(
@@ -395,7 +290,7 @@ impl AinkiMcp {
             }
             let o = self
                 .app
-                .add_open_question(a, ns, &q.front)
+                .add_open_question(a, &q.front, &tags)
                 .await
                 .map_err(err)?;
             open.push(o.id);
@@ -406,10 +301,10 @@ impl AinkiMcp {
             .app
             .create_card(
                 a,
-                ns,
                 crate::service::NewCard {
                     front_image: q.front_image_id.clone(),
                     back_image: q.back_image_id.clone(),
+                    tags,
                     ..crate::service::NewCard::new(&q.front, &q.back)
                 },
             )
@@ -441,7 +336,12 @@ impl AinkiMcp {
         if let Some(o) = v.as_object_mut() {
             o.insert(
                 "backlinks".into(),
-                json!(backlinks.iter().map(|e| json!({ "id": e.id, "title": e.title, "deck_id": e.deck_id })).collect::<Vec<_>>()),
+                json!(
+                    backlinks
+                        .iter()
+                        .map(|e| json!({ "id": e.id, "title": e.title }))
+                        .collect::<Vec<_>>()
+                ),
             );
             o.insert(
                 "questions".into(),
@@ -492,80 +392,61 @@ pub struct GuideParams {
 }
 
 #[derive(Deserialize, JsonSchema)]
-pub struct NamespaceParam {
-    /// Namespace path, such as `Biology::Cells` (see `list_namespaces`).
-    pub namespace: String,
+pub struct OptionalTagParam {
+    /// Only what carries this tag, or a tag nested under it (`science`
+    /// takes in `science/biology`). Omit for all.
+    pub tag: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
-pub struct OptionalNamespaceParam {
-    /// Limit to this namespace path. Omit for all.
-    pub namespace: Option<String>,
+pub struct RenameTagParams {
+    /// The tag now.
+    pub tag: String,
+    /// Its new name. Tags nested under it move along; where the new name is
+    /// in use already, the two become one.
+    pub to: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
-pub struct UpdateNamespaceParams {
-    /// The namespace's path now.
-    pub namespace: String,
-    /// A new path. Docs that link into it keep working.
-    pub rename_to: Option<String>,
-    /// What its questions should teach in the end.
-    pub description: Option<String>,
-    /// active, paused or archived. A paused namespace stays listed but none
-    /// of its questions are studied; archived also puts it away. Back to
-    /// active wakes the questions the pause suspended; questions suspended
-    /// one by one stay so.
-    pub status: Option<NamespaceStatus>,
-}
-
-/// Whether a namespace is studied.
-#[derive(Deserialize, JsonSchema, Clone, Copy)]
-#[serde(rename_all = "lowercase")]
-pub enum NamespaceStatus {
-    Active,
-    Paused,
-    Archived,
-}
-
-impl From<NamespaceStatus> for DeckStatus {
-    fn from(s: NamespaceStatus) -> Self {
-        match s {
-            NamespaceStatus::Active => Self::Active,
-            NamespaceStatus::Paused => Self::Paused,
-            NamespaceStatus::Archived => Self::Archived,
-        }
-    }
+pub struct PauseTagParams {
+    pub tag: String,
+    /// true: none of its questions are studied until it is resumed. false
+    /// wakes them again; questions suspended one by one stay so.
+    pub paused: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
-pub struct MergeParams {
-    /// Two or more namespace paths. Their questions go into the new one in
-    /// this order.
-    pub namespaces: Vec<String>,
-    /// Path of the new namespace; nothing may be there yet.
-    pub into: String,
-    pub description: Option<String>,
-    /// Copy each question's review progress, so known ones stay known (one
-    /// may then come due in both places). Default false: the copies are new.
-    #[serde(default)]
-    pub keep_progress: bool,
-    /// Delete the old namespaces: their questions and docs move into the
-    /// new one (with their history) instead of being copied. Irreversible;
-    /// confirm with the user first. Default false.
-    #[serde(default)]
-    pub delete_old: bool,
-}
-
-#[derive(Deserialize, JsonSchema)]
-pub struct DeleteNamespaceParams {
-    pub namespace: String,
-    /// Must be true. Deletes the namespace with every question and doc in it.
+pub struct RemoveTagParams {
+    pub tag: String,
+    /// Must be true. Takes the tag (and the tags under it) off every
+    /// question, open question and doc; they stay, without it.
     pub confirm: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
+pub struct TagQuestionsParams {
+    /// These questions; or give `doc_id` or `tag` instead.
+    pub question_ids: Option<Vec<i64>>,
+    /// The questions written in this doc (the doc's own tags are not
+    /// passed on to them).
+    pub doc_id: Option<i64>,
+    /// The questions carrying this tag or one under it.
+    pub tag: Option<String>,
+    /// Tags to add.
+    #[serde(default)]
+    pub add: Vec<String>,
+    /// Tags to take off.
+    #[serde(default)]
+    pub remove: Vec<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 pub struct ListQuestionsParams {
-    pub namespace: Option<String>,
+    /// Only questions with this tag, or a tag nested under it.
+    pub tag: Option<String>,
+    /// Only questions with no tag at all. Default false.
+    #[serde(default)]
+    pub untagged: bool,
     /// Case-insensitive text search in front and back.
     pub query: Option<String>,
     /// One of: new, learning, review, relearning, due, suspended. Omit for
@@ -595,6 +476,9 @@ pub struct NewQuestion {
     pub front_image_id: Option<String>,
     /// Image id from `upload_image` to show with the answer.
     pub back_image_id: Option<String>,
+    /// Its own tags, besides the call's `tags`.
+    #[serde(default)]
+    pub tags: Vec<String>,
     /// Only what differs from the account's defaults; most questions need
     /// none. Not for an open question.
     #[serde(flatten)]
@@ -603,9 +487,11 @@ pub struct NewQuestion {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct AddQuestionsParams {
-    /// Namespace path, such as `Biology::Cells`. A new path comes into
-    /// being (needs a token for all namespaces).
-    pub namespace: String,
+    /// Tags for every question of this call, such as `biology`. None is
+    /// fine. A token limited to some tags adds its first one when none of
+    /// its tags is given.
+    #[serde(default)]
+    pub tags: Vec<String>,
     /// Up to 500.
     pub questions: Vec<NewQuestion>,
 }
@@ -619,20 +505,20 @@ pub struct UpdateQuestionParams {
     pub front_image_id: Option<String>,
     /// New image id; empty string removes the image.
     pub back_image_id: Option<String>,
-    /// Move it to this namespace path (made if new).
-    pub namespace: Option<String>,
+    /// The whole new tag set; [] removes all.
+    pub tags: Option<Vec<String>>,
     #[serde(flatten)]
     pub settings: SettingsFields,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub struct SetSettingsParams {
-    /// These questions; or give `doc_id` or `namespace` instead.
+    /// These questions; or give `doc_id` or `tag` instead.
     pub question_ids: Option<Vec<i64>>,
     /// The questions written in this doc.
     pub doc_id: Option<i64>,
-    /// The questions in this namespace path and the ones under it.
-    pub namespace: Option<String>,
+    /// The questions carrying this tag or one nested under it.
+    pub tag: Option<String>,
     /// At least one setting.
     #[serde(flatten)]
     pub settings: SettingsFields,
@@ -667,7 +553,8 @@ pub struct SplitParams {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct ListOpenParams {
-    pub namespace: Option<String>,
+    /// Only open questions with this tag, or a tag nested under it.
+    pub tag: Option<String>,
     /// Only those ready to answer now. Default false.
     #[serde(default)]
     pub ready_only: bool,
@@ -687,31 +574,31 @@ pub struct OpenIdParam {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct ListDocsParams {
-    pub namespace: Option<String>,
-    /// Only docs with this tag.
+    /// Only docs with this tag, or a tag nested under it.
     pub tag: Option<String>,
+    /// Only docs with no tag at all. Default false.
+    #[serde(default)]
+    pub untagged: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub struct GetDocParams {
     pub doc_id: Option<i64>,
-    /// Instead of `doc_id`: a title as a link names it ("Cells", or
-    /// "Science/Biology/Cells" for another namespace).
+    /// Instead of `doc_id`: its title, as a [[link]] names it. Titles are
+    /// unique, in any case.
     pub title: Option<String>,
-    /// Where a title is looked up first.
-    pub namespace: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub struct CreateDocParams {
-    /// Namespace path (made if new).
-    pub namespace: String,
-    /// One line, at most 120 characters, none of [ ] | # ^ / \.
+    /// One line, at most 120 characters, none of [ ] | # ^ / \. No other
+    /// doc of the user may have it.
     pub title: String,
     /// Markdown; > [!question] callouts in it become questions.
     #[serde(default)]
     pub body: String,
-    /// Tags such as "bio" or "lang/es".
+    /// The doc's own tags, such as "bio" or "lang/es". Its questions get
+    /// none of them; give theirs with `tag_questions`.
     #[serde(default)]
     pub tags: Vec<String>,
 }
@@ -724,10 +611,8 @@ pub struct UpdateDocParams {
     pub body: Option<String>,
     /// Text to add at the end, after a blank line (with or instead of body).
     pub append: Option<String>,
-    /// The whole new tag set; [] removes all.
+    /// The doc's whole new tag set; [] removes all.
     pub tags: Option<Vec<String>>,
-    /// Move it to this namespace path (made if new).
-    pub namespace: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -788,9 +673,11 @@ pub struct WorkloadParams {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct ImportCsvParams {
-    /// Namespace path (made if new).
-    pub namespace: String,
-    /// CSV/TSV text, one question per line: front,back.
+    /// Tags for every imported question. None is fine.
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// CSV/TSV text, one question per line: front,back, and optionally a
+    /// third column of tags split by spaces.
     pub csv: String,
 }
 
@@ -802,7 +689,8 @@ pub struct ImportApkgParams {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct ShareParams {
-    pub namespace: String,
+    /// The tag whose questions, open questions and docs are offered.
+    pub tag: String,
     /// The other user's handle, e.g. "anna#0420".
     pub user: String,
 }
@@ -815,24 +703,24 @@ pub struct ShareIdParam {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct PromptArgs {
-    /// A namespace path to work in.
-    pub namespace: Option<String>,
+    /// A tag to work within.
+    pub tag: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub struct CaptureArgs {
     /// What to learn from: pasted text, a link, a file name, a topic.
     pub source: Option<String>,
-    /// A namespace path to write into.
-    pub namespace: Option<String>,
+    /// A tag for what is written.
+    pub tag: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub struct AskArgs {
     /// The question to keep for later.
     pub question: Option<String>,
-    /// A namespace path to keep it in.
-    pub namespace: Option<String>,
+    /// A tag for it.
+    pub tag: Option<String>,
 }
 
 // ----- tools ------------------------------------------------------------------
@@ -840,31 +728,29 @@ pub struct AskArgs {
 #[tool_router]
 impl AinkiMcp {
     #[tool(
-        description = "Start here. Who the user is, what this token may do, every namespace with what is due, open questions ready to answer, questions needing attention, and the next steps worth taking."
+        description = "Start here. Who the user is, what this token may do, what is due, the tags in use, open questions ready to answer, questions needing attention, and the next steps worth taking."
     )]
     async fn get_overview(
         &self,
         Extension(parts): Extension<Parts>,
     ) -> ToolResult {
         let a = access(&parts)?;
-        let shown = self.shown(&a).await?;
-        let spaces: Vec<_> = self
-            .app
-            .deck_summaries(&a)
-            .await
-            .map_err(err)?
-            .into_iter()
-            .filter(|s| shown.contains(&s.deck.id))
-            .collect();
-        let due: i64 =
-            spaces.iter().map(super::service::DeckSummary::due_total).sum();
-        let total: i64 = spaces.iter().map(|s| s.total).sum();
-        let (can_write, can_review, all) = match &a.actor {
-            Actor::Agent { can_write, can_review, decks, .. } => {
-                (*can_write, *can_review, decks.is_none())
+        let summary = self.app.summary(&a, None).await.map_err(err)?;
+        let (due, total) = (summary.due_total(), summary.total);
+        let (can_write, can_review, reach) = match &a.actor {
+            Actor::Agent { can_write, can_review, tags, .. } => {
+                (*can_write, *can_review, tags.clone())
             }
-            Actor::Web => (true, true, true),
+            Actor::Web => (true, true, None),
         };
+        let mut tags = self.app.tags(&a).await.map_err(err)?;
+        let tags_total = tags.len();
+        // The most used first, so a long list from an import stays short.
+        tags.sort_by_key(|t| {
+            std::cmp::Reverse(t.questions + t.open_questions + t.docs)
+        });
+        tags.truncate(MAX_OVERVIEW_TAGS);
+        tags.sort_by(|x, y| x.tag.cmp(&y.tag));
         let offers = self.app.offers(&a).await.map_err(err)?;
         let open = offers.len();
         let ready = offers.iter().filter(|o| o.readiness.is_ready()).count();
@@ -894,49 +780,47 @@ impl AinkiMcp {
             next.push("Nothing is due. A good moment to capture something new, ask an open question, or improve a doc.".to_string());
         }
         let clock = a.user.clock();
-        let spaces: Vec<Value> =
-            spaces.iter().map(namespace_json).collect::<Result<_, _>>()?;
-        self.out(
-            &a,
-            json!({
-                "user": a.user.handle(),
-                "timezone": a.user.timezone,
-                "today": clock.today().to_string(),
-                "permissions": {
-                    "can_write": can_write,
-                    "can_review": can_review,
-                    "all_namespaces": all,
+        out(json!({
+            "user": a.user.handle(),
+            "timezone": a.user.timezone,
+            "today": clock.today().to_string(),
+            "permissions": {
+                "can_write": can_write,
+                "can_review": can_review,
+                "sees": reach.map_or_else(
+                    || json!("everything"),
+                    |t| json!({ "only_tags": t }),
+                ),
+            },
+            "questions_due_now": due,
+            "plan": {
+                "new_per_day": a.user.new_per_day,
+                "aim": a.user.desired_retention,
+                "learning_steps": a.user.learning_steps,
+                "relearning_steps": a.user.relearning_steps,
+                "set_in": "the website's Settings; agents can't change it",
+            },
+            "questions": total,
+            "open_questions": open,
+            "open_questions_ready": ready,
+            "docs": docs.len(),
+            "tags": tags,
+            "tags_total": tags_total,
+            "next_steps": next,
+            "fsrs": {
+                "parameters": if a.user.params().is_empty() { "FSRS-6 defaults" } else { "optimized for this user" },
+                "reviews_available_for_optimizing": self.app.optimizable_reviews(&a).await.map_err(err)?,
+            },
+            "studying": {
+                "quiet_hours": match (a.user.quiet_from, a.user.quiet_to) {
+                    (Some(f), Some(t)) => json!({ "from": format!("{f}:00"), "to": format!("{t}:00") }),
+                    _ => Value::Null,
                 },
-                "questions_due_now": due,
-                "plan": {
-                    "new_per_day": a.user.new_per_day,
-                    "aim": a.user.desired_retention,
-                    "learning_steps": a.user.learning_steps,
-                    "relearning_steps": a.user.relearning_steps,
-                    "set_in": "the website's Settings; agents can't change it",
-                },
-                "questions": total,
-                "open_questions": open,
-                "open_questions_ready": ready,
-                "docs": docs.len(),
-                "namespaces": spaces,
-                "next_steps": next,
-                "fsrs": {
-                    "parameters": if a.user.params().is_empty() { "FSRS-6 defaults" } else { "optimized for this user" },
-                    "reviews_available_for_optimizing": self.app.optimizable_reviews(&a).await.map_err(err)?,
-                },
-                "studying": {
-                    "quiet_hours": match (a.user.quiet_from, a.user.quiet_to) {
-                        (Some(f), Some(t)) => json!({ "from": format!("{f}:00"), "to": format!("{t}:00") }),
-                        _ => Value::Null,
-                    },
-                    "quiet_now": quiet,
-                    "catch_up_mode": a.user.catch_up,
-                    "questions_needing_attention": attention,
-                },
-            }),
-        )
-        .await
+                "quiet_now": quiet,
+                "catch_up_mode": a.user.catch_up,
+                "questions_needing_attention": attention,
+            },
+        }))
     }
 
     #[tool(
@@ -954,118 +838,93 @@ impl AinkiMcp {
     }
 
     #[tool(
-        description = "List namespaces (paths such as Biology::Cells) with their counts: questions, new ones still allowed today, learning and review ones due now, open questions, docs."
+        description = "List the tags in use, each with how many questions, open questions and docs carry it, and whether it is paused. Tags nest with / (science/biology is under science); a filter by a tag takes in the tags under it."
     )]
-    async fn list_namespaces(
+    async fn list_tags(
         &self,
         Extension(parts): Extension<Parts>,
     ) -> ToolResult {
         let a = access(&parts)?;
-        let shown = self.shown(&a).await?;
-        let spaces = self.app.deck_summaries(&a).await.map_err(err)?;
-        let spaces = spaces.iter().filter(|s| shown.contains(&s.deck.id));
-        let counts = self.app.library_counts(&a).await.map_err(err)?;
-        let docs =
-            self.app.docs(&a, &DocFilter::default()).await.map_err(err)?;
-        let mut list = Vec::new();
-        for s in spaces {
-            let id = s.deck.id;
-            let in_docs = docs.iter().filter(|d| d.deck_id == id);
-            let open = counts.loose.get(&id).map_or(0, |c| c.open)
-                + in_docs
-                    .clone()
-                    .map(|d| counts.docs.get(&d.id).map_or(0, |c| c.open))
-                    .sum::<i64>();
-            let mut v = namespace_json(s)?;
-            if let Some(o) = v.as_object_mut() {
-                o.insert("open_questions".into(), json!(open));
-                o.insert("docs".into(), json!(in_docs.count()));
-            }
-            list.push(v);
-        }
-        self.out(&a, list).await
+        out(self.app.tags(&a).await.map_err(err)?)
     }
 
     #[tool(
-        description = "Rename a namespace (a new path), change its description, or pause, archive or resume it."
+        description = "Rename a tag on every question, open question and doc; the tags under it move along. Where the new name is in use already, the two become one. Needs a token that sees everything."
     )]
-    async fn update_namespace(
+    async fn rename_tag(
         &self,
-        Parameters(p): Parameters<UpdateNamespaceParams>,
+        Parameters(p): Parameters<RenameTagParams>,
         Extension(parts): Extension<Parts>,
     ) -> ToolResult {
         let a = access(&parts)?;
-        let ns = self.namespace(&a, &p.namespace).await?;
-        let rename = p.rename_to.as_deref().map(path);
-        let mut deck = self
-            .app
-            .update_deck(&a, ns.id, rename.as_deref(), p.description.as_deref())
-            .await
-            .map_err(err)?;
-        if let Some(status) = p.status.map(DeckStatus::from)
-            && status != deck.status
-        {
-            deck = self
-                .app
-                .set_deck_status(&a, ns.id, status)
-                .await
-                .map_err(err)?;
-        }
-        self.out(&a, namespace_json(deck)?).await
+        self.app.rename_tag(&a, &p.tag, &p.to).await.map_err(err)?;
+        text(json!({ "renamed": true, "tag": p.to.trim() }))
     }
 
     #[tool(
-        description = "Make a new namespace from copies of the questions and docs of two or more. The old ones stay as they are, unless delete_old is set. Identical questions are copied once; review history stays with the originals."
+        description = "Pause a tag (none of its questions are studied) or resume it. Only when the user asks."
     )]
-    async fn merge_namespaces(
+    async fn set_tag_paused(
         &self,
-        Parameters(p): Parameters<MergeParams>,
+        Parameters(p): Parameters<PauseTagParams>,
         Extension(parts): Extension<Parts>,
     ) -> ToolResult {
         let a = access(&parts)?;
-        let mut sources = Vec::new();
-        for at in &p.namespaces {
-            sources.push(self.namespace(&a, at).await?.id);
-        }
-        let input = crate::merge::MergeInput {
-            sources,
-            name: path(&p.into),
-            description: p.description.unwrap_or_default(),
-            keep_progress: p.keep_progress,
-            delete_sources: p.delete_old,
-        };
-        let m = self.app.merge_decks(&a, input).await.map_err(err)?;
-        self.out(
-            &a,
-            json!({
-                "namespace": path(&m.deck.name),
-                "questions": m.cards,
-                "duplicates": m.duplicates,
-                "deleted_namespaces": m.deleted_decks,
-            }),
-        )
-        .await
+        self.app.set_tag_paused(&a, &p.tag, p.paused).await.map_err(err)?;
+        text(json!({ "tag": p.tag.trim(), "paused": p.paused }))
     }
 
     #[tool(
-        description = "Delete a namespace with every question and doc in it. Irreversible; confirm with the user first."
+        description = "Take a tag (and the tags under it) off everything. The questions, open questions and docs stay. Confirm with the user first."
     )]
-    async fn delete_namespace(
+    async fn remove_tag(
         &self,
-        Parameters(p): Parameters<DeleteNamespaceParams>,
+        Parameters(p): Parameters<RemoveTagParams>,
         Extension(parts): Extension<Parts>,
     ) -> ToolResult {
         let a = access(&parts)?;
         if !p.confirm {
-            return Err("set confirm to true to delete the namespace".into());
+            return Err("set confirm to true to take the tag off".into());
         }
-        let ns = self.namespace(&a, &p.namespace).await?;
-        let n = self.app.delete_deck(&a, ns.id).await.map_err(err)?;
-        self.out(&a, json!({ "deleted": true, "questions_deleted": n })).await
+        let n = self.app.remove_tag(&a, &p.tag).await.map_err(err)?;
+        text(json!({ "removed": true, "taken_off": n }))
     }
 
     #[tool(
-        description = "List or search questions. Filter by namespace, text and state (new, learning, review, relearning, due, suspended)."
+        description = "Add tags to many questions at once, or take tags off: some by id, those written in a doc, or those carrying a tag. A question in a doc has its own tags; it does not get the doc's."
+    )]
+    async fn tag_questions(
+        &self,
+        Parameters(p): Parameters<TagQuestionsParams>,
+        Extension(parts): Extension<Parts>,
+    ) -> ToolResult {
+        let a = access(&parts)?;
+        let which =
+            match (p.question_ids, p.doc_id, tag_filter(p.tag.as_deref())) {
+                (Some(ids), None, None) => Questions::These(ids),
+                (None, Some(doc), None) => Questions::Doc(doc),
+                (None, None, Some(t)) => Questions::Tag(t.to_string()),
+                _ => {
+                    return Err(
+                        "give exactly one of question_ids, doc_id or tag"
+                            .into(),
+                    );
+                }
+            };
+        let (add, remove) = (tags_of(&p.add)?, tags_of(&p.remove)?);
+        if add.is_empty() && remove.is_empty() {
+            return Err("give tags to add or to remove".into());
+        }
+        let n = self
+            .app
+            .retag_questions(&a, &which, &add, &remove)
+            .await
+            .map_err(err)?;
+        text(json!({ "questions": n, "added": add, "removed": remove }))
+    }
+
+    #[tool(
+        description = "List or search questions. Filter by tag (or untagged), text and state (new, learning, review, relearning, due, suspended)."
     )]
     async fn list_questions(
         &self,
@@ -1074,13 +933,15 @@ impl AinkiMcp {
     ) -> ToolResult {
         let a = access(&parts)?;
         let filter = CardFilter {
-            deck_id: self.namespace_id(&a, p.namespace.as_deref()).await?,
+            tag: tag_filter(p.tag.as_deref()).map(str::to_string),
+            untagged: p.untagged,
             query: p.query,
             state: p.state,
             limit: p.limit,
             offset: p.offset,
+            ..CardFilter::default()
         };
-        self.out(&a, self.app.cards_json(&a, &filter).await.map_err(err)?).await
+        out(self.app.cards_json(&a, &filter).await.map_err(err)?)
     }
 
     #[tool(
@@ -1112,11 +973,11 @@ impl AinkiMcp {
                 o.insert("history".into(), json!(history));
             }
         }
-        self.out(&a, v).await
+        out(v)
     }
 
     #[tool(
-        description = "Add questions to a namespace path; a new path comes into being. Front and back are Markdown; a back with {{marked}} parts is a cloze; no back makes an open question. Images are optional ids from upload_image. Read guide('writing') first."
+        description = "Add questions, each with tags if you like (the call's tags plus its own). Front and back are Markdown; a back with {{marked}} parts is a cloze; no back makes an open question. Images are optional ids from upload_image. Read guide('writing') first."
     )]
     async fn add_questions(
         &self,
@@ -1131,32 +992,28 @@ impl AinkiMcp {
         if p.questions.len() > 500 {
             return Err("at most 500 questions per call".into());
         }
-        let ns = self.namespace_to_write(&a, &p.namespace).await?;
+        let common = tags_of(&p.tags)?;
         let mut made = Vec::new();
         let mut open = Vec::new();
         let mut errors = Vec::new();
         for (i, q) in p.questions.into_iter().enumerate() {
             if let Err(e) =
-                self.add_one(&a, ns.id, q, &mut made, &mut open).await
+                self.add_one(&a, &common, q, &mut made, &mut open).await
             {
                 errors.push(json!({ "index": i, "error": e }));
             }
         }
-        self.out(
-            &a,
-            json!({
-                "namespace": path(&ns.name),
-                "added": made.len(),
-                "question_ids": made,
-                "open_question_ids": open,
-                "errors": errors,
-            }),
-        )
-        .await
+        out(json!({
+            "tags": common,
+            "added": made.len(),
+            "question_ids": made,
+            "open_question_ids": open,
+            "errors": errors,
+        }))
     }
 
     #[tool(
-        description = "Edit a question's text or images, or move it to another namespace path. Its memory is kept, and a question from a doc is changed there too."
+        description = "Edit a question's text, images, tags or settings. Its memory is kept, and a question from a doc is changed there too (its tags are its own, not the doc's)."
     )]
     async fn update_question(
         &self,
@@ -1170,8 +1027,9 @@ impl AinkiMcp {
             front_image: image_patch(p.front_image_id),
             back_image: image_patch(p.back_image_id),
         };
-        // Settings are checked before anything changes.
+        // Settings and tags are checked before anything changes.
         let settings = p.settings.settings()?;
+        let tags = p.tags.as_deref().map(tags_of).transpose()?;
         let mut card = self
             .app
             .update_card(&a, p.question_id, input)
@@ -1188,18 +1046,17 @@ impl AinkiMcp {
                 .map_err(err)?;
             card = self.app.card(&a, card.id).await.map_err(err)?;
         }
-        if let Some(at) = p.namespace.as_deref() {
-            let ns = self.namespace_to_write(&a, at).await?;
-            if ns.id != card.deck_id {
-                card = self
-                    .app
-                    .move_card(&a, p.question_id, ns.id)
-                    .await
-                    .map_err(err)?;
-            }
+        if let Some(tags) = tags
+            && tags != card.tags
+        {
+            card = self
+                .app
+                .set_card_tags(&a, card.id, &tags)
+                .await
+                .map_err(err)?;
         }
         let v = self.question_json(&a, &card, false).await?;
-        self.out(&a, v).await
+        out(v)
     }
 
     #[tool(
@@ -1214,7 +1071,7 @@ impl AinkiMcp {
         for id in &p.question_ids {
             self.app.delete_card(&a, *id).await.map_err(err)?;
         }
-        self.out(&a, json!({ "deleted": p.question_ids.len() })).await
+        out(json!({ "deleted": p.question_ids.len() }))
     }
 
     #[tool(
@@ -1229,11 +1086,9 @@ impl AinkiMcp {
         for id in &p.question_ids {
             self.app.set_suspended(&a, *id, p.suspended).await.map_err(err)?;
         }
-        self.out(
-            &a,
+        out(
             json!({ "updated": p.question_ids.len(), "suspended": p.suspended }),
         )
-        .await
     }
 
     #[tool(
@@ -1248,11 +1103,11 @@ impl AinkiMcp {
         for id in &p.question_ids {
             self.app.reset_card(&a, *id).await.map_err(err)?;
         }
-        self.out(&a, json!({ "reset": p.question_ids.len() })).await
+        out(json!({ "reset": p.question_ids.len() }))
     }
 
     #[tool(
-        description = "Split a question into several smaller ones, one thing each, in the same namespace. Only when the user agrees. The original is deleted unless keep_original is true."
+        description = "Split a question into several smaller ones, one thing each, with its tags. Only when the user agrees. The original is deleted unless keep_original is true."
     )]
     async fn split_question(
         &self,
@@ -1272,15 +1127,13 @@ impl AinkiMcp {
             )
             .await
             .map_err(err)?;
-        self.out(
-            &a,
+        out(
             json!({ "question_ids": made.iter().map(|c| c.id).collect::<Vec<_>>() }),
         )
-        .await
     }
 
     #[tool(
-        description = "Set the aim, exam date, time limit or typed answers of many questions at once: some by id, those of a doc, or those of a namespace and the ones under it. Only what is given changes. Only when the user asks."
+        description = "Set the aim, exam date, time limit or typed answers of many questions at once: some by id, those of a doc, or those carrying a tag. Only what is given changes. Only when the user asks."
     )]
     async fn set_question_settings(
         &self,
@@ -1288,19 +1141,18 @@ impl AinkiMcp {
         Extension(parts): Extension<Parts>,
     ) -> ToolResult {
         let a = access(&parts)?;
-        let which = match (p.question_ids, p.doc_id, p.namespace.as_deref()) {
-            (Some(ids), None, None) => Questions::These(ids),
-            (None, Some(doc), None) => Questions::Doc(doc),
-            (None, None, Some(at)) => {
-                Questions::Namespace(self.namespace(&a, at).await?.id)
-            }
-            _ => {
-                return Err(
-                    "give exactly one of question_ids, doc_id or namespace"
-                        .into(),
-                );
-            }
-        };
+        let which =
+            match (p.question_ids, p.doc_id, tag_filter(p.tag.as_deref())) {
+                (Some(ids), None, None) => Questions::These(ids),
+                (None, Some(doc), None) => Questions::Doc(doc),
+                (None, None, Some(t)) => Questions::Tag(t.to_string()),
+                _ => {
+                    return Err(
+                        "give exactly one of question_ids, doc_id or tag"
+                            .into(),
+                    );
+                }
+            };
         if !p.settings.is_given() {
             return Err("give at least one setting: aim, exam_date, time_limit or typed_answers".into());
         }
@@ -1322,14 +1174,21 @@ impl AinkiMcp {
         Extension(parts): Extension<Parts>,
     ) -> ToolResult {
         let a = access(&parts)?;
-        let ns = self.namespace_id(&a, p.namespace.as_deref()).await?;
+        let tag = tag_filter(p.tag.as_deref());
         let list: Vec<Value> = self
             .app
             .offers(&a)
             .await
             .map_err(err)?
             .into_iter()
-            .filter(|o| ns.is_none_or(|id| id == o.question.deck_id))
+            .filter(|o| {
+                tag.is_none_or(|t| {
+                    o.question
+                        .tags
+                        .iter()
+                        .any(|q| ainki_core::tag::covers(t, q))
+                })
+            })
             .filter(|o| !p.ready_only || o.readiness.is_ready())
             .map(|o| {
                 let mut v = json!(o.question);
@@ -1339,7 +1198,7 @@ impl AinkiMcp {
                 v
             })
             .collect();
-        self.out(&a, list).await
+        out(list)
     }
 
     #[tool(
@@ -1357,7 +1216,7 @@ impl AinkiMcp {
             .await
             .map_err(err)?;
         let v = self.question_json(&a, &card, false).await?;
-        self.out(&a, v).await
+        out(v)
     }
 
     #[tool(
@@ -1373,11 +1232,11 @@ impl AinkiMcp {
             .drop_open_question(&a, p.open_question_id)
             .await
             .map_err(err)?;
-        self.out(&a, json!({ "dropped": true })).await
+        out(json!({ "dropped": true }))
     }
 
     #[tool(
-        description = "List docs, newest change first, by namespace or tag, with how many questions and open questions each holds."
+        description = "List docs, newest change first, by tag (or untagged), with how many questions and open questions each holds."
     )]
     async fn list_docs(
         &self,
@@ -1386,8 +1245,9 @@ impl AinkiMcp {
     ) -> ToolResult {
         let a = access(&parts)?;
         let filter = DocFilter {
-            deck_id: self.namespace_id(&a, p.namespace.as_deref()).await?,
-            tag: p.tag.map(|t| t.trim().trim_start_matches('#').to_string()),
+            tag: tag_filter(p.tag.as_deref()).map(str::to_string),
+            untagged: p.untagged,
+            limit: None,
         };
         let docs = self.app.docs(&a, &filter).await.map_err(err)?;
         let counts = self.app.library_counts(&a).await.map_err(err)?;
@@ -1397,7 +1257,6 @@ impl AinkiMcp {
                 let c = counts.docs.get(&d.id).copied().unwrap_or_default();
                 json!({
                     "id": d.id,
-                    "deck_id": d.deck_id,
                     "title": d.title,
                     "tags": d.tags,
                     "updated_at": d.updated_at,
@@ -1406,7 +1265,7 @@ impl AinkiMcp {
                 })
             })
             .collect();
-        self.out(&a, list).await
+        out(list)
     }
 
     #[tool(
@@ -1421,12 +1280,8 @@ impl AinkiMcp {
         let id = match (p.doc_id, p.title.as_deref()) {
             (Some(id), _) => id,
             (None, Some(title)) => {
-                let from = self
-                    .namespace_id(&a, p.namespace.as_deref())
-                    .await?
-                    .unwrap_or_default();
                 let index = self.app.doc_index(&a).await.map_err(err)?;
-                ainki_core::doc::resolve(&index, from, title)
+                ainki_core::doc::resolve(&index, title)
                     .map(|e| e.id)
                     .ok_or_else(|| {
                         format!("no doc is called '{title}' (see list_docs)")
@@ -1435,11 +1290,11 @@ impl AinkiMcp {
             (None, None) => return Err("give doc_id or title".into()),
         };
         let v = self.doc_json(&a, id).await?;
-        self.out(&a, v).await
+        out(v)
     }
 
     #[tool(
-        description = "Write a new doc in a namespace path (made if new). Its > [!question] callouts become questions, those without an answer open questions. Read guide('docs') first."
+        description = "Write a new doc with a title no other doc has, and its own tags. Its > [!question] callouts become questions, those without an answer open questions. Read guide('docs') first."
     )]
     async fn create_doc(
         &self,
@@ -1448,23 +1303,18 @@ impl AinkiMcp {
     ) -> ToolResult {
         let a = access(&parts)?;
         a.require_write().map_err(err)?;
-        let tags = ainki_core::doc::tag_set(&p.tags.join(" "))?;
-        let ns = self.namespace_to_write(&a, &p.namespace).await?;
+        let tags = tags_of(&p.tags)?;
         let doc = self
             .app
-            .create_doc(&a, ns.id, &p.title, &p.body)
+            .create_doc(&a, &p.title, &p.body, &tags)
             .await
             .map_err(err)?;
-        if !tags.is_empty() {
-            let edit = DocEdit { tags: Patch::Set(tags), ..DocEdit::default() };
-            self.app.update_doc(&a, doc.id, edit).await.map_err(err)?;
-        }
         let v = self.doc_json(&a, doc.id).await?;
-        self.out(&a, v).await
+        out(v)
     }
 
     #[tool(
-        description = "Change a doc: a new title, the whole text (body), text added at the end (append), the whole tag set, or another namespace path. Links to it keep working; its questions follow the text."
+        description = "Change a doc: a new title, the whole text (body), text added at the end (append), or its whole tag set. Links to it keep working; its questions follow the text."
     )]
     async fn update_doc(
         &self,
@@ -1489,22 +1339,17 @@ impl AinkiMcp {
             }
         };
         let tags = match p.tags {
-            Some(t) => Patch::Set(ainki_core::doc::tag_set(&t.join(" "))?),
-            None => Patch::Keep,
-        };
-        let deck_id = match p.namespace.as_deref() {
-            Some(at) => Patch::Set(self.namespace_to_write(&a, at).await?.id),
+            Some(t) => Patch::Set(tags_of(&t)?),
             None => Patch::Keep,
         };
         let edit = DocEdit {
             title: p.title.map_or(Patch::Keep, Patch::Set),
-            deck_id,
             body: body.map_or(Patch::Keep, Patch::Set),
             tags,
         };
         self.app.update_doc(&a, p.doc_id, edit).await.map_err(err)?;
         let v = self.doc_json(&a, p.doc_id).await?;
-        self.out(&a, v).await
+        out(v)
     }
 
     #[tool(
@@ -1520,7 +1365,7 @@ impl AinkiMcp {
             return Err("set confirm to true to delete the doc".into());
         }
         self.app.delete_doc(&a, p.doc_id).await.map_err(err)?;
-        self.out(&a, json!({ "deleted": true })).await
+        out(json!({ "deleted": true }))
     }
 
     #[tool(
@@ -1557,7 +1402,7 @@ impl AinkiMcp {
     )]
     async fn get_next_question(
         &self,
-        Parameters(p): Parameters<OptionalNamespaceParam>,
+        Parameters(p): Parameters<OptionalTagParam>,
         Extension(parts): Extension<Parts>,
     ) -> ToolResult {
         let a = access(&parts)?;
@@ -1569,28 +1414,26 @@ impl AinkiMcp {
                 "message": format!("Quiet hours until {when}. The user asked not to be quizzed now; don't start a quiz."),
             }));
         }
-        let ns = self.namespace_id(&a, p.namespace.as_deref()).await?;
-        match self.app.next_card(&a, ns).await.map_err(err)? {
+        let tag = tag_filter(p.tag.as_deref());
+        match self.app.next_card(&a, tag).await.map_err(err)? {
             None => {
                 let offers = self
                     .app
-                    .offer_open_questions(&a, ns, 3)
+                    .offer_open_questions(&a, tag, 3)
                     .await
                     .map_err(err)?;
                 let ready: Vec<Value> = offers
                     .iter()
-                    .map(|o| json!({ "open_question_id": o.question.id, "front": o.question.front, "deck_id": o.question.deck_id, "doc_id": o.question.doc_id }))
+                    .map(|o| json!({ "open_question_id": o.question.id, "front": o.question.front, "tags": o.question.tags, "doc_id": o.question.doc_id }))
                     .collect();
                 let message = if ready.is_empty() {
                     "Nothing is due right now."
                 } else {
                     "Nothing is due right now. These open questions are ready to answer: offer them."
                 };
-                self.out(
-                    &a,
+                out(
                     json!({ "done": true, "message": message, "open_questions_ready": ready }),
                 )
-                .await
             }
             Some(sc) => {
                 let previews: Map<String, Value> = sc
@@ -1599,16 +1442,12 @@ impl AinkiMcp {
                     .map(|(r, s)| (format!("{r:?}").to_lowercase(), json!(s)))
                     .collect();
                 let q = self.question_json(&a, &sc.card, true).await?;
-                self.out(
-                    &a,
-                    json!({
-                        "done": false,
-                        "question": q,
-                        "next_interval_if": previews,
-                        "questions_left_today": sc.remaining,
-                    }),
-                )
-                .await
+                out(json!({
+                    "done": false,
+                    "question": q,
+                    "next_interval_if": previews,
+                    "questions_left_today": sc.remaining,
+                }))
             }
         }
     }
@@ -1653,11 +1492,11 @@ impl AinkiMcp {
                             .look_card(&a, p.question_id, None)
                             .await
                             .map_err(err)?;
-                        return self.out(&a, json!({
+                        return out(json!({
                             "question_id": card.id,
                             "seen": true,
                             "message": "First look recorded, nothing rated. The question comes back later for its first test.",
-                        })).await;
+                        }));
                     }
                 };
                 let r = self
@@ -1684,7 +1523,7 @@ impl AinkiMcp {
         {
             o.insert("repair".into(), repair);
         }
-        self.out(&a, v).await
+        out(v)
     }
 
     #[tool(description = "Undo the most recent answer made through an agent.")]
@@ -1695,8 +1534,7 @@ impl AinkiMcp {
         let a = access(&parts)?;
         match self.app.undo_last(&a).await.map_err(err)? {
             Some(card) => {
-                self.out(&a, json!({ "undone": true, "question_id": card.id }))
-                    .await
+                out(json!({ "undone": true, "question_id": card.id }))
             }
             None => {
                 text(json!({ "undone": false, "message": "nothing to undo" }))
@@ -1709,42 +1547,38 @@ impl AinkiMcp {
     )]
     async fn get_stats(
         &self,
-        Parameters(p): Parameters<OptionalNamespaceParam>,
+        Parameters(p): Parameters<OptionalTagParam>,
         Extension(parts): Extension<Parts>,
     ) -> ToolResult {
         let a = access(&parts)?;
-        let ns = self.namespace_id(&a, p.namespace.as_deref()).await?;
-        self.out(&a, self.app.stats(&a, ns).await.map_err(err)?).await
+        let tag = tag_filter(p.tag.as_deref());
+        out(self.app.stats(&a, tag).await.map_err(err)?)
     }
 
     #[tool(
-        description = "How the user is doing: the last seven days (reviews, days studied, recall against the aim, one tip), recall per namespace over 30 days against what its questions aim for, how well FSRS predicts their memory, and how often they were right when they felt sure."
+        description = "How the user is doing: the last seven days (reviews, days studied, recall against the aim, one tip), recall per tag over 30 days against what its questions aim for, how well FSRS predicts their memory, and how often they were right when they felt sure."
     )]
     async fn get_insights(
         &self,
-        Parameters(p): Parameters<OptionalNamespaceParam>,
+        Parameters(p): Parameters<OptionalTagParam>,
         Extension(parts): Extension<Parts>,
     ) -> ToolResult {
         let a = access(&parts)?;
-        let ns = self.namespace_id(&a, p.namespace.as_deref()).await?;
+        let tag = tag_filter(p.tag.as_deref());
         let retention: Vec<_> = self
             .app
-            .deck_retention(&a)
+            .tag_retention(&a)
             .await
             .map_err(err)?
             .into_iter()
-            .filter(|d| ns.is_none_or(|id| id == d.deck_id))
+            .filter(|d| tag.is_none_or(|t| ainki_core::tag::covers(t, &d.tag)))
             .collect();
-        self.out(
-            &a,
-            json!({
-                "week": self.app.week(&a).await.map_err(err)?,
-                "recall_by_namespace": retention,
-                "calibration": self.app.calibration(&a, ns).await.map_err(err)?,
-                "confidence": self.app.confidence(&a, ns).await.map_err(err)?,
-            }),
-        )
-        .await
+        out(json!({
+            "week": self.app.week(&a).await.map_err(err)?,
+            "recall_by_tag": retention,
+            "calibration": self.app.calibration(&a, tag).await.map_err(err)?,
+            "confidence": self.app.confidence(&a, tag).await.map_err(err)?,
+        }))
     }
 
     #[tool(
@@ -1756,7 +1590,7 @@ impl AinkiMcp {
     ) -> ToolResult {
         let a = access(&parts)?;
         let notes = self.app.advice(&a).await.map_err(err)?;
-        self.out(&a, json!({ "advice": notes })).await
+        out(json!({ "advice": notes }))
     }
 
     #[tool(
@@ -1764,18 +1598,18 @@ impl AinkiMcp {
     )]
     async fn list_questions_needing_attention(
         &self,
-        Parameters(p): Parameters<OptionalNamespaceParam>,
+        Parameters(p): Parameters<OptionalTagParam>,
         Extension(parts): Extension<Parts>,
     ) -> ToolResult {
         let a = access(&parts)?;
-        let ns = self.namespace_id(&a, p.namespace.as_deref()).await?;
-        let list = self.app.attention(&a, ns).await.map_err(err)?;
+        let tag = tag_filter(p.tag.as_deref());
+        let list = self.app.attention(&a, tag).await.map_err(err)?;
         let flagged: Vec<Value> = list
             .iter()
             .map(|at| {
                 json!({
                     "question_id": at.card.id,
-                    "deck_id": at.card.deck_id,
+                    "tags": at.card.tags,
                     "front": at.card.front,
                     "back": at.card.back,
                     "lapses": at.card.lapses,
@@ -1789,7 +1623,7 @@ impl AinkiMcp {
                 })
             })
             .collect();
-        self.out(&a, json!({ "questions": flagged })).await
+        out(json!({ "questions": flagged }))
     }
 
     #[tool(
@@ -1821,7 +1655,7 @@ impl AinkiMcp {
             _ => return Err("days must be 30, 90 or 365".into()),
         };
         let options = self.app.workload(&a, days).await.map_err(err)?;
-        self.out(&a, json!({ "days": days, "options": options })).await
+        out(json!({ "days": days, "options": options }))
     }
 
     #[tool(
@@ -1833,11 +1667,11 @@ impl AinkiMcp {
     ) -> ToolResult {
         let a = access(&parts)?;
         let r = self.app.optimize_parameters(&a).await.map_err(err)?;
-        self.out(&a, r).await
+        out(r)
     }
 
     #[tool(
-        description = "Import questions from CSV text (front,back per line) into a namespace path (made if new)."
+        description = "Import questions from CSV text: front,back per line, and optionally a third column of tags. tags go on every question."
     )]
     async fn import_csv(
         &self,
@@ -1846,13 +1680,13 @@ impl AinkiMcp {
     ) -> ToolResult {
         let a = access(&parts)?;
         a.require_write().map_err(err)?;
-        let ns = self.namespace_to_write(&a, &p.namespace).await?;
-        let r = self.app.import_csv(&a, ns.id, &p.csv).await.map_err(err)?;
-        self.out(&a, r).await
+        let tags = tags_of(&p.tags)?;
+        let r = self.app.import_csv(&a, &p.csv, &tags).await.map_err(err)?;
+        out(r)
     }
 
     #[tool(
-        description = "Import an Anki .apkg package (base64), with its review history, into namespaces named as in Anki."
+        description = "Import an Anki .apkg package (base64) with its review history. Where each question sat in Anki (Spanish::Verbs becomes spanish/verbs) and its note tags become its tags."
     )]
     async fn import_apkg(
         &self,
@@ -1862,59 +1696,53 @@ impl AinkiMcp {
         let a = access(&parts)?;
         let data = decode_b64(&p.data_base64)?;
         let r = self.app.import_apkg(&a, data).await.map_err(err)?;
-        self.out(&a, r).await
+        out(r)
     }
 
     #[tool(
-        description = "Export a namespace's questions as CSV text (front,back)."
+        description = "Export questions as CSV text (front,back,tags): those with a tag, or all."
     )]
-    async fn export_namespace_csv(
+    async fn export_csv(
         &self,
-        Parameters(p): Parameters<NamespaceParam>,
+        Parameters(p): Parameters<OptionalTagParam>,
         Extension(parts): Extension<Parts>,
     ) -> ToolResult {
         let a = access(&parts)?;
-        let ns = self.namespace(&a, &p.namespace).await?;
-        self.app.export_csv(&a, ns.id).await.map_err(err)
+        self.app.export_csv(&a, tag_filter(p.tag.as_deref())).await.map_err(err)
     }
 
     #[tool(
-        description = "Offer a copy of a namespace to another AiNKI user. They get their own copy with fresh progress once they accept. Only do this when the user explicitly asks to share with that person."
+        description = "Offer a copy of what carries a tag (questions, open questions, docs) to another AiNKI user. They get their own copy with fresh progress once they accept. Only do this when the user explicitly asks to share with that person."
     )]
-    async fn share_namespace(
+    async fn share_tag(
         &self,
         Parameters(p): Parameters<ShareParams>,
         Extension(parts): Extension<Parts>,
     ) -> ToolResult {
         let a = access(&parts)?;
-        let ns = self.namespace(&a, &p.namespace).await?;
-        let s = self.app.share_deck(&a, ns.id, &p.user).await.map_err(err)?;
-        self.out(&a, s).await
+        let s = self.app.share_tag(&a, &p.tag, &p.user).await.map_err(err)?;
+        out(s)
     }
 
     #[tool(
-        description = "Namespaces other users offered to this user (incoming), and pending offers this user made for a namespace (outgoing, needs namespace)."
+        description = "Tags other users offered to this user (incoming), and pending offers this user made for a tag (outgoing, needs tag)."
     )]
     async fn list_shares(
         &self,
-        Parameters(p): Parameters<OptionalNamespaceParam>,
+        Parameters(p): Parameters<OptionalTagParam>,
         Extension(parts): Extension<Parts>,
     ) -> ToolResult {
         let a = access(&parts)?;
         let incoming = self.app.incoming_shares(&a).await.map_err(err)?;
-        let outgoing = match p.namespace.as_deref() {
-            Some(at) => {
-                let ns = self.namespace(&a, at).await?;
-                self.app.outgoing_shares(&a, ns.id).await.map_err(err)?
-            }
+        let outgoing = match tag_filter(p.tag.as_deref()) {
+            Some(t) => self.app.outgoing_shares(&a, t).await.map_err(err)?,
             None => vec![],
         };
-        self.out(&a, json!({ "incoming": incoming, "outgoing": outgoing }))
-            .await
+        out(json!({ "incoming": incoming, "outgoing": outgoing }))
     }
 
     #[tool(
-        description = "Accept an incoming shared namespace: copies it into the user's own."
+        description = "Accept an incoming share: copies its questions, open questions and docs into the user's own, under its tag."
     )]
     async fn accept_share(
         &self,
@@ -1922,11 +1750,11 @@ impl AinkiMcp {
         Extension(parts): Extension<Parts>,
     ) -> ToolResult {
         let a = access(&parts)?;
-        let deck = self.app.accept_share(&a, p.share_id).await.map_err(err)?;
-        self.out(&a, namespace_json(deck)?).await
+        let tag = self.app.accept_share(&a, p.share_id).await.map_err(err)?;
+        text(json!({ "accepted": true, "tag": tag }))
     }
 
-    #[tool(description = "Decline an incoming shared namespace.")]
+    #[tool(description = "Decline an incoming share.")]
     async fn decline_share(
         &self,
         Parameters(p): Parameters<ShareIdParam>,
@@ -1946,21 +1774,16 @@ impl AinkiMcp {
         Extension(parts): Extension<Parts>,
     ) -> ToolResult {
         let a = access(&parts)?;
-        let deck_id =
-            self.app.cancel_share(&a, p.share_id).await.map_err(err)?;
-        self.out(&a, json!({ "cancelled": true, "deck_id": deck_id })).await
+        let tag = self.app.cancel_share(&a, p.share_id).await.map_err(err)?;
+        text(json!({ "cancelled": true, "tag": tag }))
     }
 }
 
 // ----- prompts ----------------------------------------------------------------
 
 /// A prompt's text as the user's message.
-fn said(
-    name: &str,
-    namespace: Option<&str>,
-    more: Option<&str>,
-) -> GetPromptResult {
-    let text = guide::prompt(name, namespace, more).unwrap_or_default();
+fn said(name: &str, tag: Option<&str>, more: Option<&str>) -> GetPromptResult {
+    let text = guide::prompt(name, tag, more).unwrap_or_default();
     GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)])
 }
 
@@ -1982,7 +1805,7 @@ impl AinkiMcp {
         &self,
         Parameters(p): Parameters<PromptArgs>,
     ) -> GetPromptResult {
-        said("study", p.namespace.as_deref(), None)
+        said("study", p.tag.as_deref(), None)
     }
 
     #[prompt(
@@ -1993,7 +1816,7 @@ impl AinkiMcp {
         &self,
         Parameters(p): Parameters<CaptureArgs>,
     ) -> GetPromptResult {
-        said("capture", p.namespace.as_deref(), p.source.as_deref())
+        said("capture", p.tag.as_deref(), p.source.as_deref())
     }
 
     #[prompt(
@@ -2004,7 +1827,7 @@ impl AinkiMcp {
         &self,
         Parameters(p): Parameters<AskArgs>,
     ) -> GetPromptResult {
-        said("ask", p.namespace.as_deref(), p.question.as_deref())
+        said("ask", p.tag.as_deref(), p.question.as_deref())
     }
 
     #[prompt(
@@ -2015,7 +1838,7 @@ impl AinkiMcp {
         &self,
         Parameters(p): Parameters<PromptArgs>,
     ) -> GetPromptResult {
-        said("grow", p.namespace.as_deref(), None)
+        said("grow", p.tag.as_deref(), None)
     }
 
     #[prompt(
@@ -2026,7 +1849,7 @@ impl AinkiMcp {
         &self,
         Parameters(p): Parameters<PromptArgs>,
     ) -> GetPromptResult {
-        said("checkup", p.namespace.as_deref(), None)
+        said("checkup", p.tag.as_deref(), None)
     }
 }
 
@@ -2058,24 +1881,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn answers_say_question_and_namespace() {
-        let names: Names = [(3, "Biology".to_string())].into();
-        let v = spoken(
-            json!({
-                "cards_imported": 2,
-                "card": { "id": 1, "deck_id": 3, "front": "What is a card?" },
-                "deck": { "id": 3, "name": "Biology" },
-                "list": [{ "deck_id": 9, "deck_name": "Theirs" }],
-            }),
-            &names,
-        );
+    fn answers_say_question() {
+        let v = spoken(json!({
+            "cards_imported": 2,
+            "card": { "id": 1, "tags": ["biology"], "front": "What is a card?" },
+            "list": [{ "card_id": 9 }],
+        }));
         assert_eq!(
             v,
             json!({
                 "questions_imported": 2,
-                "question": { "id": 1, "namespace": "Biology", "front": "What is a card?" },
-                "namespace": "Biology",
-                "list": [{ "namespace_name": "Theirs" }],
+                "question": { "id": 1, "tags": ["biology"], "front": "What is a card?" },
+                "list": [{ "question_id": 9 }],
             })
         );
     }

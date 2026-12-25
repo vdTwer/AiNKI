@@ -105,8 +105,6 @@ const DAY: i64 = 86_400;
 struct V1 {
     user: i64,
     friend: i64,
-    spanish: i64,
-    history: i64,
     review_card: i64,
     list_card: i64,
     suspended_card: i64,
@@ -321,15 +319,7 @@ async fn seed_v1(db: &SqlitePool) -> V1 {
         .await
         .unwrap();
 
-    V1 {
-        user,
-        friend,
-        spanish,
-        history,
-        review_card,
-        list_card,
-        suspended_card,
-    }
+    V1 { user, friend, review_card, list_card, suspended_card }
 }
 
 #[test]
@@ -370,8 +360,14 @@ async fn a_v1_database_upgrades_without_losing_anything() {
         count("SELECT COUNT(*) FROM review_log").await,
         count("SELECT COUNT(*) FROM card_items").await,
         count("SELECT COUNT(*) FROM item_review_log").await,
-        count("SELECT COUNT(*) FROM decks").await,
     ];
+    // Each question's deck, which becomes its tag.
+    let decks_before: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT c.id, d.name FROM cards c JOIN decks d ON d.id = c.deck_id ORDER BY c.id",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
     let card_before: (f64, f64, i64, i64, i64) =
         sqlx::query_as("SELECT stability, difficulty, due, reps, lapses FROM cards WHERE id = ?")
             .bind(v1.review_card)
@@ -400,9 +396,31 @@ async fn a_v1_database_upgrades_without_losing_anything() {
         count("SELECT COUNT(*) FROM review_log").await,
         count("SELECT COUNT(*) FROM card_items").await,
         count("SELECT COUNT(*) FROM item_review_log").await,
-        count("SELECT COUNT(*) FROM decks").await,
     ];
     assert_eq!(before, after, "rows survive the upgrade");
+    // Namespaces are gone; each question carries its namespace's path as
+    // a tag, and nothing points nowhere.
+    let tags_after: Vec<(i64, String)> =
+        sqlx::query_as("SELECT card_id, tag FROM card_tags ORDER BY card_id")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    let expected: Vec<(i64, String)> = decks_before
+        .iter()
+        .filter_map(|(id, name)| Some((*id, crate::tags::of_namespace(name)?)))
+        .collect();
+    assert_eq!(tags_after, expected);
+    assert!(expected.iter().any(|(_, t)| t == "languages/spanish"));
+    assert_eq!(
+        count("SELECT COUNT(*) FROM sqlite_master WHERE name = 'decks'").await,
+        0
+    );
+    let dangling: Vec<(String, i64, String, i64)> =
+        sqlx::query_as("PRAGMA foreign_key_check")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+    assert!(dangling.is_empty(), "{dangling:?}");
     let card_after: (f64, f64, i64, i64, i64) =
         sqlx::query_as("SELECT stability, difficulty, due, reps, lapses FROM cards WHERE id = ?")
             .bind(v1.review_card)
@@ -436,20 +454,32 @@ async fn a_v1_database_upgrades_without_losing_anything() {
     // Presets are gone: each question keeps the aim its deck's preset
     // gave it, and the account takes the aim and steps of the preset most
     // questions were on.
-    let aims = |deck: i64| {
+    let aims = |deck: &str| {
+        let ids: Vec<i64> = decks_before
+            .iter()
+            .filter(|(_, name)| name == deck)
+            .map(|(id, _)| *id)
+            .collect();
         let db = db.clone();
         async move {
-            sqlx::query_scalar::<_, f64>(
-                "SELECT DISTINCT desired_retention FROM cards WHERE deck_id = ?",
-            )
-            .bind(deck)
-            .fetch_all(&db)
-            .await
-            .unwrap()
+            let mut aims = Vec::new();
+            for id in ids {
+                let aim: f64 = sqlx::query_scalar(
+                    "SELECT desired_retention FROM cards WHERE id = ?",
+                )
+                .bind(id)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+                if !aims.contains(&aim) {
+                    aims.push(aim);
+                }
+            }
+            aims
         }
     };
-    assert_eq!(aims(v1.spanish).await, [0.9]);
-    assert_eq!(aims(v1.history).await, [0.88]);
+    assert_eq!(aims("Languages::Spanish").await, [0.9]);
+    assert_eq!(aims("History").await, [0.88]);
     assert!(
         (user.desired_retention - 0.9).abs() < 1e-9
             || (user.desired_retention - 0.88).abs() < 1e-9
@@ -505,7 +535,10 @@ async fn a_v1_database_upgrades_without_losing_anything() {
     let stats = app.stats(&a, None).await.unwrap();
     assert_eq!(stats.new, 1);
     app.week(&a).await.unwrap();
-    app.deck_retention(&a).await.unwrap();
+    app.tag_retention(&a).await.unwrap();
+    // Studying a former namespace by its tag works as before.
+    let spanish = app.summary(&a, Some("languages/spanish")).await.unwrap();
+    assert!(spanish.total > 0);
     app.calibration(&a, None).await.unwrap();
     app.attention(&a, None).await.unwrap();
     app.workload(&a, 30).await.unwrap();
@@ -518,8 +551,10 @@ async fn a_v1_database_upgrades_without_losing_anything() {
     let friend = Access::web(app.user(v1.friend).await.unwrap());
     let shares = app.incoming_shares(&friend).await.unwrap();
     assert_eq!(shares.len(), 1);
-    let copy = app.accept_share(&friend, shares[0].id).await.unwrap();
-    assert_eq!(copy.name, "Languages::Spanish");
+    assert_eq!(shares[0].tag, "languages/spanish");
+    let tag = app.accept_share(&friend, shares[0].id).await.unwrap();
+    assert_eq!(tag, "languages/spanish");
+    assert!(app.summary(&friend, Some(&tag)).await.unwrap().total > 0);
 
     // Signing up stays closed: there are accounts, and no invite was given.
     assert!(!app.signup_open().await);

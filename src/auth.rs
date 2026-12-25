@@ -133,7 +133,7 @@ pub struct ApiToken {
     pub prefix: String,
     pub can_write: bool,
     pub can_review: bool,
-    pub all_decks: bool,
+    pub all_tags: bool,
     pub created_at: i64,
     pub last_used_at: Option<i64>,
     pub revoked_at: Option<i64>,
@@ -150,8 +150,9 @@ pub enum Actor {
         token_id: i64,
         can_write: bool,
         can_review: bool,
-        /// `None` means all decks.
-        decks: Option<HashSet<i64>>,
+        /// `None` means everything; else what carries one of these tags
+        /// (or a tag nested under one).
+        tags: Option<Vec<String>>,
     },
 }
 
@@ -195,28 +196,56 @@ impl Access {
         }
     }
 
-    pub fn can_see_deck(&self, deck_id: i64) -> bool {
+    /// The tags a token is limited to; `None` for everything.
+    pub fn scope(&self) -> Option<&[String]> {
         match &self.actor {
-            Actor::Agent { decks: Some(d), .. } => d.contains(&deck_id),
-            _ => true,
+            Actor::Agent { tags: Some(t), .. } => Some(t),
+            _ => None,
         }
     }
 
-    pub fn require_deck(&self, deck_id: i64) -> Result<()> {
-        if self.can_see_deck(deck_id) {
-            Ok(())
-        } else {
-            Err(AppError::NotFound)
-        }
+    /// The scope bound into SQL: a JSON array of tags, or NULL for
+    /// everything (see `service::in_tags`).
+    pub fn scope_json(&self) -> Option<sqlx::types::Json<&[String]>> {
+        self.scope().map(sqlx::types::Json)
     }
 
-    /// Actions that affect the whole account (creating/deleting decks,
+    /// Whether something with these tags is in reach.
+    pub fn sees(&self, tags: &[String]) -> bool {
+        self.scope().is_none_or(|scope| {
+            tags.iter()
+                .any(|t| scope.iter().any(|s| ainki_core::tag::covers(s, t)))
+        })
+    }
+
+    /// # Errors
+    ///
+    /// `NotFound` if something with these tags is out of reach.
+    pub fn require_sees(&self, tags: &[String]) -> Result<()> {
+        if self.sees(tags) { Ok(()) } else { Err(AppError::NotFound) }
+    }
+
+    /// The tags something written through this access carries: as given,
+    /// and for a token limited to some tags, with its first tag added when
+    /// none of them is there, so it can always see what it wrote.
+    pub fn tags_to_write(&self, mut tags: Vec<String>) -> Vec<String> {
+        if let Some(first) = self.scope().and_then(<[String]>::first)
+            && !self.sees(&tags)
+        {
+            tags.push(first.clone());
+            tags.sort();
+            tags.dedup();
+        }
+        tags
+    }
+
+    /// Actions that affect the whole account (sharing, renaming a tag,
     /// optimizing parameters) need an unrestricted token.
-    pub fn require_all_decks(&self) -> Result<()> {
+    pub fn require_all_tags(&self) -> Result<()> {
         match &self.actor {
-            Actor::Agent { decks: Some(_), .. } => Err(AppError::forbidden(
-                "this token is limited to specific decks",
-            )),
+            Actor::Agent { tags: Some(_), .. } => {
+                Err(AppError::forbidden("this token is limited to some tags"))
+            }
             _ => Ok(()),
         }
     }
@@ -595,7 +624,8 @@ impl App {
     ///
     /// # Errors
     ///
-    /// - `BadRequest` if the name is empty or `deck_ids` is an empty list.
+    /// - `BadRequest` if the name is empty, or `tags` an empty list or one
+    ///   with a word that isn't a tag.
     /// - `Internal` if the database fails.
     pub async fn create_token(
         &self,
@@ -603,12 +633,12 @@ impl App {
         name: &str,
         can_write: bool,
         can_review: bool,
-        deck_ids: Option<Vec<i64>>,
+        tags: Option<Vec<String>>,
     ) -> Result<(ApiToken, String)> {
         let raw = format!("ainki_{}", random_hex(24));
         let token = self
             .create_grant(
-                user_id, name, can_write, can_review, deck_ids, &raw, None,
+                user_id, name, can_write, can_review, tags, &raw, None,
             )
             .await?;
         Ok((token, raw))
@@ -623,7 +653,7 @@ impl App {
         name: &str,
         can_write: bool,
         can_review: bool,
-        deck_ids: Option<Vec<i64>>,
+        tags: Option<Vec<String>>,
         secret: &str,
         oauth_client_id: Option<&str>,
     ) -> Result<ApiToken> {
@@ -639,9 +669,22 @@ impl App {
         } else {
             secret[..12].to_string()
         };
+        let tags = match tags {
+            None => None,
+            Some(t) => {
+                let t = ainki_core::tag::set(&t.join(" "))
+                    .map_err(AppError::bad)?;
+                if t.is_empty() {
+                    return Err(AppError::bad(
+                        "pick at least one tag, or allow everything",
+                    ));
+                }
+                Some(t)
+            }
+        };
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO api_tokens (user_id, name, token_hash, prefix, can_write, can_review, all_decks,
+            "INSERT INTO api_tokens (user_id, name, token_hash, prefix, can_write, can_review, all_tags,
                 created_at, oauth_client_id)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         )
@@ -651,34 +694,19 @@ impl App {
         .bind(&prefix)
         .bind(can_write)
         .bind(can_review)
-        .bind(deck_ids.is_none())
+        .bind(tags.is_none())
         .bind(now())
         .bind(oauth_client_id)
         .fetch_one(&mut *tx)
         .await?;
-        if let Some(decks) = &deck_ids {
-            if decks.is_empty() {
-                return Err(AppError::bad(
-                    "pick at least one deck, or allow all decks",
-                ));
-            }
-            for deck in decks {
-                let owned: Option<i64> = sqlx::query_scalar(
-                    "SELECT id FROM decks WHERE id = ? AND user_id = ?",
-                )
-                .bind(deck)
-                .bind(user_id)
-                .fetch_optional(&mut *tx)
-                .await?;
-                if owned.is_none() {
-                    return Err(AppError::NotFound);
-                }
-                sqlx::query("INSERT INTO api_token_decks (token_id, deck_id) VALUES (?, ?)")
-                    .bind(id)
-                    .bind(deck)
-                    .execute(&mut *tx)
-                    .await?;
-            }
+        if let Some(tags) = &tags {
+            sqlx::query(
+                "INSERT INTO api_token_tags (token_id, tag) SELECT ?, value FROM json_each(?)",
+            )
+            .bind(id)
+            .bind(sqlx::types::Json(tags))
+            .execute(&mut *tx)
+            .await?;
         }
         tx.commit().await?;
         Ok(sqlx::query_as("SELECT * FROM api_tokens WHERE id = ?")
@@ -702,14 +730,13 @@ impl App {
         .await?;
         let mut out = Vec::new();
         for t in tokens {
-            let decks: Vec<String> = sqlx::query_scalar(
-                "SELECT decks.name FROM api_token_decks JOIN decks ON decks.id = api_token_decks.deck_id
-                 WHERE token_id = ? ORDER BY decks.name",
+            let tags: Vec<String> = sqlx::query_scalar(
+                "SELECT tag FROM api_token_tags WHERE token_id = ? ORDER BY tag",
             )
             .bind(t.id)
             .fetch_all(&self.db)
             .await?;
-            out.push((t, decks));
+            out.push((t, tags));
         }
         Ok(out)
     }
@@ -768,16 +795,17 @@ impl App {
                 .execute(&self.db)
                 .await?;
         }
-        let decks = if token.all_decks {
+        let tags = if token.all_tags {
             None
         } else {
-            let ids: Vec<i64> = sqlx::query_scalar(
-                "SELECT deck_id FROM api_token_decks WHERE token_id = ?",
+            Some(
+                sqlx::query_scalar(
+                    "SELECT tag FROM api_token_tags WHERE token_id = ? ORDER BY tag",
+                )
+                .bind(token.id)
+                .fetch_all(&self.db)
+                .await?,
             )
-            .bind(token.id)
-            .fetch_all(&self.db)
-            .await?;
-            Some(ids.into_iter().collect())
         };
         Ok(Access {
             user: self.user(token.user_id).await?,
@@ -785,7 +813,7 @@ impl App {
                 token_id: token.id,
                 can_write: token.can_write,
                 can_review: token.can_review,
-                decks,
+                tags,
             },
         })
     }

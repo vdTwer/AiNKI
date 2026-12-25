@@ -1,7 +1,7 @@
 //! Looking back: the week in a few numbers with one tip, and how much of
-//! each deck you really remembered against what its questions aim for.
+//! each tag you really remembered against what its questions aim for.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use chrono::Duration;
 use serde::Serialize;
@@ -12,22 +12,22 @@ use crate::error::Result;
 use crate::num;
 use crate::scheduler::CardState;
 
-/// Below this many reviews a deck's retention says little.
+/// Below this many reviews a tag's retention says little.
 pub const MIN_SAMPLE: i64 = 20;
 /// Retention this far under the target is worth a word.
 const SHORT_BY: f64 = 0.05;
 
 #[derive(Debug, Serialize)]
-pub struct DeckRetention {
-    pub deck_id: i64,
-    pub deck_name: String,
+pub struct TagRetention {
+    pub tag: String,
+    /// What its reviewed questions aim for, weighted by reviews.
     pub target: f64,
     /// Share of reviews of learned cards that were remembered.
     pub actual: Option<f64>,
     pub reviews: i64,
 }
 
-impl DeckRetention {
+impl TagRetention {
     pub fn short(&self) -> bool {
         self.reviews >= MIN_SAMPLE
             && self.actual.is_some_and(|a| a < self.target - SHORT_BY)
@@ -58,7 +58,7 @@ pub struct Week {
     pub days_known: i64,
     pub new_cards: i64,
     pub retention: Option<f64>,
-    /// Desired retention over the decks reviewed, weighted by reviews.
+    /// Desired retention of the questions reviewed, weighted by reviews.
     pub target: Option<f64>,
     pub retention_sample: i64,
     pub attention: i64,
@@ -92,45 +92,38 @@ impl Week {
 }
 
 impl App {
-    /// How much of each deck was remembered when due over the last 30 days.
+    /// How much was remembered when due over the last 30 days, per tag
+    /// with such answers, by name. A question with two tags counts under
+    /// both.
     ///
     /// # Errors
     ///
     /// `Internal` if the database fails.
-    pub async fn deck_retention(
+    pub async fn tag_retention(
         &self,
         access: &Access,
-    ) -> Result<Vec<DeckRetention>> {
-        let decks = self.decks(access).await?;
-        let aims = self.deck_aims(access).await?;
+    ) -> Result<Vec<TagRetention>> {
         let since = access.user.clock().start_of_today() - 30 * 86_400;
-        let rows: Vec<(i64, i64, i64)> = sqlx::query_as(
-            "SELECT deck_id, COUNT(*), COALESCE(SUM(rating > 1), 0) FROM review_log
-             WHERE user_id = ? AND rating > 0 AND state_before = 2 AND source != 'import' AND reviewed_at >= ?
-             GROUP BY deck_id",
-        )
+        let rows: Vec<(String, i64, i64, f64)> = sqlx::query_as(concat!(
+            "SELECT t.tag, COUNT(*), COALESCE(SUM(r.rating > 1), 0), AVG(c.desired_retention)
+             FROM review_log r JOIN cards c ON c.id = r.card_id JOIN card_tags t ON t.card_id = c.id
+             WHERE r.user_id = ?1 AND r.rating > 0 AND r.state_before = 2 AND r.source != 'import'
+               AND r.reviewed_at >= ?2 AND ",
+            crate::service::card_in!("c.id", "3"),
+            " GROUP BY t.tag ORDER BY t.tag"
+        ))
         .bind(access.user_id())
         .bind(since)
+        .bind(access.scope_json())
         .fetch_all(&self.db)
         .await?;
-        let by_deck: HashMap<i64, (i64, i64)> =
-            rows.into_iter().map(|(d, n, ok)| (d, (n, ok))).collect();
-        Ok(decks
+        Ok(rows
             .into_iter()
-            // Put away, so off the list; paused decks still have a record to show.
-            .filter(|d| d.status != crate::service::DeckStatus::Archived)
-            .map(|d| {
-                let (n, ok) = by_deck.get(&d.id).copied().unwrap_or((0, 0));
-                DeckRetention {
-                    deck_id: d.id,
-                    deck_name: d.name,
-                    target: aims
-                        .get(&d.id)
-                        .copied()
-                        .unwrap_or(access.user.desired_retention),
-                    actual: (n > 0).then(|| num::i64_f64(ok) / num::i64_f64(n)),
-                    reviews: n,
-                }
+            .map(|(tag, n, ok, target)| TagRetention {
+                tag,
+                target,
+                actual: (n > 0).then(|| num::i64_f64(ok) / num::i64_f64(n)),
+                reviews: n,
             })
             .collect())
     }
@@ -159,25 +152,13 @@ impl App {
         let clock = access.user.clock();
         let today = clock.today();
         let start = clock.day_start(today - Duration::days(6));
-        let (aims, decks, rows) = tokio::try_join!(
-            self.deck_aims(access),
-            self.decks(access),
-            self.answers_since(access, start)
-        )?;
-        // The decks this access sees, with the retention each aims for.
-        let targets: HashMap<i64, f64> = decks
-            .into_iter()
-            .map(|d| {
-                let aim = aims.get(&d.id).copied();
-                (d.id, aim.unwrap_or(access.user.desired_retention))
-            })
-            .collect();
+        let rows = self.answers_since(access, start).await?;
 
         let (mut reviews, mut ms, mut sample, mut passed, mut target_sum) =
             (0, 0, 0, 0, 0.0);
         let mut days = HashSet::new();
         let mut new_cards = HashSet::new();
-        for r in rows.iter().filter(|r| targets.contains_key(&r.deck_id)) {
+        for r in &rows {
             reviews += 1;
             if r.measured {
                 ms += r.duration_ms.unwrap_or(0);
@@ -189,7 +170,7 @@ impl App {
             if r.state_before == CardState::Review {
                 sample += 1;
                 passed += i64::from(r.rating > 1);
-                target_sum += targets.get(&r.deck_id).copied().unwrap_or(0.9);
+                target_sum += r.aim.unwrap_or(access.user.desired_retention);
             }
         }
         let first: Option<i64> = sqlx::query_scalar(
@@ -201,8 +182,8 @@ impl App {
         let days_known = first.map_or(7, |f| {
             (today - clock.date_of(f)).num_days().clamp(0, 6) + 1
         });
-        let ids: Vec<i64> = targets.keys().copied().collect();
-        ms += self.look_ms(access, &ids, start, start).await?.0;
+        let reach = self.reach(access, None).await?;
+        ms += self.look_ms(access, &reach, start, start).await?.0;
         let retention =
             (sample > 0).then(|| num::i64_f64(passed) / num::i64_f64(sample));
         let target = (sample > 0).then(|| target_sum / num::i64_f64(sample));

@@ -25,8 +25,7 @@ async fn writers_at_the_same_time_never_fail() {
     let mut people = Vec::new();
     for i in 0..8 {
         let a = user(&app, &format!("writer{i}")).await;
-        let deck = app.create_deck(&a, "Busy", "").await.unwrap();
-        people.push((a, deck.id));
+        people.push((a, "busy"));
     }
     let mut tasks = Vec::new();
     for (a, deck) in people {
@@ -36,7 +35,10 @@ async fn writers_at_the_same_time_never_fail() {
             for n in 0..25 {
                 let back = if n % 2 == 0 { CLOZE } else { BACK };
                 if let Err(e) = app
-                    .create_card(&a, deck, NewCard::new(&format!("q{n}"), back))
+                    .create_card(
+                        &a,
+                        NewCard::new(&format!("q{n}"), back).tagged(deck),
+                    )
                     .await
                 {
                     failures.push(format!("{e:?}"));

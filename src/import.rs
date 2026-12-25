@@ -2,11 +2,13 @@
 //!
 //! Anki notes are flattened to plain front/back cards: the first two fields
 //! are used, HTML is stripped, the first image of each side is kept, and
-//! cloze notes become one card per cloze number. Review history is imported
-//! too, so FSRS memory states (and later the optimizer) can use it.
+//! cloze notes become one card per cloze number. A card's deck path and its
+//! note's tags become its tags (`Uni::Biology` is `uni/biology`). Review
+//! history is imported too, so FSRS memory states (and later the
+//! optimizer) can use it.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     io::{Cursor, Read},
     str::FromStr,
 };
@@ -20,14 +22,15 @@ use crate::{
     error::{AppError, Result},
     now, num,
     scheduler::{self, CardState},
-    service::NewCard,
+    service::{NewCard, checked_tags},
 };
 
 pub const MAX_IMPORT_BYTES: usize = 300 * 1024 * 1024;
 
 #[derive(Debug, Default, Serialize)]
 pub struct ImportReport {
-    pub decks_created: Vec<String>,
+    /// Tags the account had not used before, by name.
+    pub tags_created: Vec<String>,
     pub cards_imported: i64,
     pub reviews_imported: i64,
     pub images_imported: i64,
@@ -46,9 +49,22 @@ fn sniff_delimiter(text: &str) -> u8 {
         .unwrap_or(b',')
 }
 
-/// Parse CSV/TSV text into (front, back) pairs. A header row named
-/// front/back (or question/answer) is skipped.
-pub fn parse_csv(text: &str) -> Result<Vec<(String, String)>> {
+/// One row of a CSV file: a question, and the tags of a third column
+/// (separated by spaces or commas), if any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CsvRow {
+    pub front: String,
+    pub back: String,
+    pub tags: Vec<String>,
+}
+
+/// Parse CSV/TSV text into rows. A header row named front/back (or
+/// question/answer) is skipped.
+///
+/// # Errors
+///
+/// `BadRequest` if the text isn't CSV or a row's tags aren't tags.
+pub fn parse_csv(text: &str) -> Result<Vec<CsvRow>> {
     let text = text.trim_start_matches('\u{feff}');
     let mut reader = csv::ReaderBuilder::new()
         .delimiter(sniff_delimiter(text))
@@ -70,13 +86,15 @@ pub fn parse_csv(text: &str) -> Result<Vec<(String, String)>> {
         if front.is_empty() && back.is_empty() {
             continue;
         }
-        out.push((front, back));
+        let tags = ainki_core::tag::set(rec.get(2).unwrap_or(""))
+            .map_err(|e| AppError::bad(format!("line {}: {e}", i + 1)))?;
+        out.push(CsvRow { front, back, tags });
     }
     Ok(out)
 }
 
 /// Spreadsheets run cells starting with = + - @ (or tab/CR) as formulas.
-/// Exported decks may contain text from other people (shared decks), so
+/// Exported questions may contain text from other people (shared ones), so
 /// such cells get a leading apostrophe, which spreadsheets hide and our
 /// importer strips again.
 fn defuse_formula(cell: &str) -> String {
@@ -96,12 +114,12 @@ fn restore_formula(cell: String) -> String {
     }
 }
 
-fn csv_escape(rows: &[(String, String)]) -> Result<String> {
+fn csv_escape(rows: &[(String, String, String)]) -> Result<String> {
     let mut w = csv::Writer::from_writer(vec![]);
-    w.write_record(["front", "back"])
+    w.write_record(["front", "back", "tags"])
         .map_err(|e| AppError::Internal(e.into()))?;
-    for (f, b) in rows {
-        w.write_record([defuse_formula(f), defuse_formula(b)])
+    for (f, b, t) in rows {
+        w.write_record([defuse_formula(f), defuse_formula(b), t.clone()])
             .map_err(|e| AppError::Internal(e.into()))?;
     }
     String::from_utf8(
@@ -109,6 +127,41 @@ fn csv_escape(rows: &[(String, String)]) -> Result<String> {
             .map_err(|e| AppError::Internal(anyhow::anyhow!("{e}")))?,
     )
     .map_err(|e| AppError::Internal(e.into()))
+}
+
+/// The tags an Anki card is imported with: its deck path (none for Anki's
+/// "Default" deck) and its note's tags, nested by `::` like decks. A word
+/// that makes no tag is left out. Records in `run` the tags new to the
+/// account.
+fn card_tags(
+    col: &AnkiCollection,
+    c: &AnkiCard,
+    run: &mut ImportRun,
+) -> Vec<String> {
+    let deck = run
+        .decks
+        .entry(c.did)
+        .or_insert_with(|| {
+            col.deck_names
+                .get(&c.did)
+                .filter(|name| name.as_str() != "Default")
+                .and_then(|name| crate::tags::of_namespace(name))
+        })
+        .clone();
+    let note = col.note_tags.get(&c.nid).map_or("", String::as_str);
+    let mut tags: Vec<String> = deck
+        .into_iter()
+        .chain(note.split_whitespace().filter_map(crate::tags::of_namespace))
+        .collect();
+    tags.sort();
+    tags.dedup();
+    tags.truncate(ainki_core::tag::MAX);
+    for t in &tags {
+        if run.known.insert(t.clone()) {
+            run.report.tags_created.push(t.clone());
+        }
+    }
+    tags
 }
 
 // ----- Anki HTML ----------------------------------------------------------
@@ -452,6 +505,8 @@ struct AnkiCollection {
     deck_names: HashMap<i64, String>,
     /// Each note's fields.
     notes: HashMap<i64, Vec<String>>,
+    /// Each note's tags, as Anki writes them (spaces between).
+    note_tags: HashMap<i64, String>,
     cards: Vec<AnkiCard>,
     /// Each card's reviews, oldest first.
     revlog: HashMap<i64, Vec<AnkiRev>>,
@@ -504,8 +559,8 @@ async fn read_collection(path: &std::path::Path) -> Result<AnkiCollection> {
             &col.try_get::<String, _>("decks").unwrap_or_default(),
         );
     }
-    let notes: Vec<(i64, String)> =
-        sqlx::query_as("SELECT id, flds FROM notes")
+    let notes: Vec<(i64, String, String)> =
+        sqlx::query_as("SELECT id, flds, tags FROM notes")
             .fetch_all(&mut conn)
             .await?;
     let cards: Vec<AnkiCard> = sqlx::query_as(
@@ -529,9 +584,13 @@ async fn read_collection(path: &std::path::Path) -> Result<AnkiCollection> {
     Ok(AnkiCollection {
         crt: col.try_get("crt").unwrap_or(0),
         deck_names,
+        note_tags: notes
+            .iter()
+            .map(|(id, _, tags)| (*id, tags.clone()))
+            .collect(),
         notes: notes
             .into_iter()
-            .map(|(id, flds)| {
+            .map(|(id, flds, _)| {
                 (id, flds.split('\x1f').map(String::from).collect())
             })
             .collect(),
@@ -609,73 +668,96 @@ fn history(revs: &[AnkiRev], clock: &scheduler::Clock) -> Vec<LoggedReview> {
         .collect()
 }
 
-/// What one import has done so far: the report, and the decks and images
-/// it already made, so each is made once.
+/// What one import has done so far: the report, the tags each Anki deck
+/// stands for and the images it already made, so each is made once.
 struct ImportRun {
     report: ImportReport,
-    decks: HashMap<i64, i64>,
+    decks: HashMap<i64, Option<String>>,
+    /// Every tag in use, before and during the import.
+    known: BTreeSet<String>,
     images: HashMap<String, Option<String>>,
     media: HashMap<String, Vec<u8>>,
     fsrs: fsrs::FSRS,
 }
 
 impl App {
+    /// Every row as a question, with its own tags and `tags` (a token
+    /// limited to some tags adds its first when none is in its reach).
+    ///
     /// # Errors
     ///
     /// - `Forbidden` if the token is read-only.
-    /// - `NotFound` if the deck isn't the user's or lies outside the token's decks.
-    /// - `BadRequest` if a card breaks the card rules.
+    /// - `BadRequest` if the text isn't CSV or a tag isn't one.
     /// - `Internal` if the database fails.
     pub async fn import_csv(
         &self,
         access: &Access,
-        deck_id: i64,
         text: &str,
+        tags: &[String],
     ) -> Result<ImportReport> {
         access.require_write()?;
-        self.deck(access, deck_id).await?;
+        let tags = checked_tags(tags)?;
         let rows = parse_csv(text)?;
+        let known: BTreeSet<String> =
+            self.tag_names(access).await?.into_iter().collect();
         let mut report = ImportReport::default();
-        for (front, back) in rows {
-            if front.is_empty() {
+        let mut created = BTreeSet::new();
+        for row in rows {
+            if row.front.is_empty() {
                 report.skipped += 1;
                 continue;
             }
+            let mine = row.tags.into_iter().chain(tags.iter().cloned());
+            let mine =
+                access.tags_to_write(checked_tags(&mine.collect::<Vec<_>>())?);
+            created
+                .extend(mine.iter().filter(|t| !known.contains(*t)).cloned());
             self.insert_card(
                 access.user_id(),
-                deck_id,
-                &NewCard::new(&front, &back),
+                &NewCard { tags: mine, ..NewCard::new(&row.front, &row.back) },
                 "import",
             )
             .await?;
             report.cards_imported += 1;
         }
+        report.tags_created = created.into_iter().collect();
         Ok(report)
     }
 
+    /// The questions in reach (carrying `tag`, or one nested under it, if
+    /// given) as CSV: front, back and tags.
+    ///
     /// # Errors
     ///
-    /// - `NotFound` if the deck isn't the user's or lies outside the token's decks.
-    /// - `Internal` if the database fails.
+    /// `Internal` if the database fails.
     pub async fn export_csv(
         &self,
         access: &Access,
-        deck_id: i64,
+        tag: Option<&str>,
     ) -> Result<String> {
-        self.deck(access, deck_id).await?;
-        let rows: Vec<(String, String)> =
-            sqlx::query_as("SELECT front, back FROM cards WHERE deck_id = ? ORDER BY position, id")
-                .bind(deck_id)
-                .fetch_all(&self.db)
-                .await?;
+        let rows: Vec<(String, String, String)> = sqlx::query_as(concat!(
+            "SELECT front, back, COALESCE((SELECT group_concat(tag, ' ') FROM
+                 (SELECT tag FROM card_tags WHERE card_id = c.id ORDER BY tag)), '')
+             FROM cards c WHERE user_id = ?1 AND ",
+            crate::service::card_in!("c.id", "2"),
+            " AND ",
+            crate::service::card_in!("c.id", "3"),
+            " ORDER BY position, id"
+        ))
+        .bind(access.user_id())
+        .bind(access.scope_json())
+        .bind(tag.map(crate::service::tag_json))
+        .fetch_all(&self.db)
+        .await?;
         csv_escape(&rows)
     }
 
-    /// Import an Anki package. Decks are matched by name or created.
+    /// Import an Anki package. Each card carries its deck path and its
+    /// note's tags as tags.
     ///
     /// # Errors
     ///
-    /// - `Forbidden` if the token is read-only or limited to some decks.
+    /// - `Forbidden` if the token is read-only or limited to some tags.
     /// - `BadRequest` if the file is no readable Anki package or is too large.
     /// - `Internal` if the database or the data folder fails.
     pub async fn import_apkg(
@@ -684,7 +766,7 @@ impl App {
         data: Vec<u8>,
     ) -> Result<ImportReport> {
         access.require_write()?;
-        access.require_all_decks()?;
+        access.require_all_tags()?;
         let pkg = tokio::task::spawn_blocking(move || read_package(&data))
             .await
             .map_err(|e| AppError::Internal(e.into()))??;
@@ -711,6 +793,7 @@ impl App {
         let mut run = ImportRun {
             report: ImportReport::default(),
             decks: HashMap::new(),
+            known: self.tag_names(access).await?.into_iter().collect(),
             images: HashMap::new(),
             media,
             fsrs: scheduler::fsrs_for(&access.user.params())?,
@@ -743,11 +826,15 @@ impl App {
             run.report.skipped += 1;
             return Ok(());
         }
-        let deck_id = self.import_deck(access, col, c.did, run).await?;
-        let new =
-            NewCard { front_image, back_image, ..NewCard::new(&front, &back) };
+        let tags = card_tags(col, c, run);
+        let new = NewCard {
+            front_image,
+            back_image,
+            tags,
+            ..NewCard::new(&front, &back)
+        };
         let card_id =
-            self.insert_card(access.user_id(), deck_id, &new, "import").await?;
+            self.insert_card(access.user_id(), &new, "import").await?;
         run.report.cards_imported += 1;
 
         let clock = access.user.clock();
@@ -755,13 +842,12 @@ impl App {
             history(col.revlog.get(&c.id).map_or(&[], Vec::as_slice), &clock);
         for r in &reviews {
             sqlx::query(
-                "INSERT INTO review_log (user_id, card_id, deck_id, rating, reviewed_at,
+                "INSERT INTO review_log (user_id, card_id, rating, reviewed_at,
                     state_before, elapsed_days, scheduled_secs, source)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, 0, 'import')",
+                 VALUES (?, ?, ?, ?, ?, ?, 0, 'import')",
             )
             .bind(access.user_id())
             .bind(card_id)
-            .bind(deck_id)
             .bind(r.ease)
             .bind(r.at)
             .bind(r.state_before)
@@ -798,32 +884,6 @@ impl App {
         }
         run.images.insert(name, id.clone());
         id
-    }
-
-    /// The deck an Anki deck lands in: one of the same name, else a new one.
-    async fn import_deck(
-        &self,
-        access: &Access,
-        col: &AnkiCollection,
-        did: i64,
-        run: &mut ImportRun,
-    ) -> Result<i64> {
-        if let Some(id) = run.decks.get(&did) {
-            return Ok(*id);
-        }
-        let name = col
-            .deck_names
-            .get(&did)
-            .cloned()
-            .unwrap_or_else(|| "Imported".into());
-        let id = if let Some(d) = self.deck_by_name(access, &name).await? {
-            d.id
-        } else {
-            run.report.decks_created.push(name.clone());
-            self.create_deck(access, &name, "Imported from Anki").await?.id
-        };
-        run.decks.insert(did, id);
-        Ok(id)
     }
 
     /// Carries a card's state over: FSRS memory from its history when that
@@ -909,12 +969,18 @@ mod tests {
 
     #[test]
     fn csv_formulas_are_defused_and_round_trip() {
-        let rows =
-            vec![("=HYPERLINK(\"http://x\")".to_string(), "-5".to_string())];
+        let rows = vec![(
+            "=HYPERLINK(\"http://x\")".to_string(),
+            "-5".to_string(),
+            "bio lang/es".to_string(),
+        )];
         let out = csv_escape(&rows).unwrap();
         assert!(out.contains("'=HYPERLINK"));
         assert!(out.contains("'-5"));
-        assert_eq!(parse_csv(&out).unwrap(), rows);
+        assert_eq!(
+            parse_csv(&out).unwrap(),
+            [row("=HYPERLINK(\"http://x\")", "-5", &["bio", "lang/es"])]
+        );
     }
 
     #[test]
@@ -926,17 +992,30 @@ mod tests {
         assert_eq!(maybe_zstd(bomb, 20_000).map(|v| v.len()), Some(10_000));
     }
 
+    fn row(front: &str, back: &str, tags: &[&str]) -> CsvRow {
+        CsvRow {
+            front: front.into(),
+            back: back.into(),
+            tags: tags.iter().map(|t| (*t).to_string()).collect(),
+        }
+    }
+
     #[test]
     fn csv_parsing() {
         let rows = parse_csv("front,back\nhund,dog\n\"a, b\",c\n").unwrap();
-        assert_eq!(
-            rows,
-            vec![("hund".into(), "dog".into()), ("a, b".into(), "c".into())]
-        );
+        assert_eq!(rows, [row("hund", "dog", &[]), row("a, b", "c", &[])]);
         let rows = parse_csv("a\tb\nc\td").unwrap();
         assert_eq!(rows.len(), 2);
         let rows = parse_csv("x;y").unwrap();
-        assert_eq!(rows, vec![("x".into(), "y".into())]);
+        assert_eq!(rows, [row("x", "y", &[])]);
+        // A third column holds tags, split by spaces or commas.
+        let rows = parse_csv("x,y,\"lang/es, verbs\"\nz,w,").unwrap();
+        assert_eq!(
+            rows,
+            [row("x", "y", &["lang/es", "verbs"]), row("z", "w", &[])]
+        );
+        let bad = parse_csv("x,y,not!a!tag").unwrap_err().to_string();
+        assert!(bad.contains("line 1"), "{bad}");
     }
 
     #[test]

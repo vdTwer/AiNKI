@@ -41,9 +41,9 @@ fn links(html: &str) -> Vec<String> {
         .collect()
 }
 
-/// A deck with history, a cloze, a leech and a second deck.
-async fn well_used(app: &App, a: &Access) -> (i64, Vec<i64>) {
-    let deck = app.create_deck(a, "Languages::Spanish", "").await.unwrap();
+/// A tag with history, a cloze, a leech and a second tag.
+async fn well_used(app: &App, a: &Access) -> (&'static str, Vec<i64>) {
+    let deck = "languages/spanish";
     let mut ids = vec![];
     for (f, b) in [
         ("el perro", "the dog"),
@@ -52,29 +52,32 @@ async fn well_used(app: &App, a: &Access) -> (i64, Vec<i64>) {
         ("Three verbs", "- {{ser}}\n- {{estar}}\n- {{ir}}"),
     ] {
         ids.push(
-            app.create_card(a, deck.id, NewCard::new(f, b)).await.unwrap().id,
+            app.create_card(a, NewCard::new(f, b).tagged(deck))
+                .await
+                .unwrap()
+                .id,
         );
     }
-    let other = app.create_deck(a, "History", "").await.unwrap();
-    app.create_card(a, other.id, NewCard::new("Hastings", "1066"))
+    let other = "history";
+    app.create_card(a, NewCard::new("Hastings", "1066").tagged(other))
         .await
         .unwrap();
-    // Docs that link each other, across decks, to one not made yet, and
-    // tagged.
-    app.create_doc(a, deck.id, "Verbs", "---\ntags: [grammar]\n---\n# Ser\n\nSee [[History/1066]], [[Nouns]] and [[#Ser]]. #spanish")
+    // Docs that link each other, to one not made yet, and tagged.
+    app.create_doc(a, "Verbs", "---\ntags: [grammar]\n---\n# Ser\n\nSee [[1066]], [[Nouns]] and [[#Ser]]. #spanish", &tags(deck))
         .await
         .unwrap();
-    app.create_doc(a, other.id, "1066", "Back to [[Verbs]].").await.unwrap();
+    app.create_doc(a, "1066", "Back to [[Verbs]].", &tags(other))
+        .await
+        .unwrap();
     for (i, id) in ids.iter().take(3).enumerate() {
         let mut d = 40;
         while d > 0 {
             sqlx::query(
-                "INSERT INTO review_log (user_id, card_id, deck_id, rating, reviewed_at, state_before,
-                   elapsed_days, scheduled_secs, source) VALUES (?, ?, ?, ?, ?, 2, 3, 259200, 'web')",
+                "INSERT INTO review_log (user_id, card_id, rating, reviewed_at, state_before,
+                   elapsed_days, scheduled_secs, source) VALUES (?, ?, ?, ?, 2, 3, 259200, 'web')",
             )
             .bind(a.user_id())
             .bind(id)
-            .bind(deck.id)
             .bind(if d % 4 == 0 { 1 } else { 3 })
             .bind(now() - d * 86_400)
             .execute(&app.db)
@@ -100,7 +103,7 @@ async fn well_used(app: &App, a: &Access) -> (i64, Vec<i64>) {
     .execute(&app.db)
     .await
     .unwrap();
-    (deck.id, ids)
+    (deck, ids)
 }
 
 /// Walk the pages from `start`, following links, and list what is wrong.
@@ -148,17 +151,20 @@ async fn walk(
 async fn every_page_of_a_well_used_account_answers() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let (deck, ids) = well_used(&app, &a).await;
+    let (tag, ids) = well_used(&app, &a).await;
     let cookie = login_cookie(&app, "kolja").await;
     let start: Vec<String> = [
         "/".into(),
         "/study".into(),
-        format!("/decks/{deck}"),
-        format!("/decks/{deck}/edit"),
+        format!("/tags/{tag}"),
+        "/tags/languages".into(),
+        format!("/study?tag={}", crate::web::urlenc(tag)),
+        "/library".into(),
+        "/library/open".into(),
         format!("/cards/{}", ids[1]),
         format!("/cards/{}", ids[3]),
         format!("/cards/{}/split", ids[3]),
-        format!("/stats?deck={deck}"),
+        format!("/stats?tag={}", crate::web::urlenc(tag)),
         "/cards/new".into(),
         "/docs/new".into(),
         "/import".into(),
@@ -167,8 +173,6 @@ async fn every_page_of_a_well_used_account_answers() {
         "/attention".into(),
         "/invites".into(),
         "/access".into(),
-        "/decks/merge".into(),
-        "/decks/archived".into(),
         "/find".into(),
     ]
     .into();
@@ -188,31 +192,37 @@ async fn a_brand_new_account_has_nothing_to_divide_by_zero() {
 }
 
 #[tokio::test]
-async fn other_peoples_decks_and_cards_stay_out_of_reach() {
+async fn other_peoples_tags_and_questions_stay_out_of_reach() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Private", "").await.unwrap();
+    let deck = "private";
     let card = app
-        .create_card(&a, deck.id, NewCard::new("secret", "diary"))
+        .create_card(&a, NewCard::new("secret", "diary").tagged(deck))
         .await
         .unwrap();
     user(&app, "intruder").await;
     let intruder = login_cookie(&app, "intruder").await;
-    for path in [
-        format!("/decks/{}", deck.id),
-        format!("/decks/{}/edit", deck.id),
-        format!("/decks/{}/export.csv", deck.id),
-        format!("/cards/{}", card.id),
-        format!("/cards/{}?edit=1", card.id),
-        format!("/study?deck={}", deck.id),
-    ] {
+    for path in
+        [format!("/cards/{}", card.id), format!("/cards/{}?edit=1", card.id)]
+    {
         let res = send(&app, get(&path, &intruder)).await;
         assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
+        assert!(!text(res).await.contains("diary"), "{path}");
+    }
+    // A tag is only a word: the same one shows the intruder only their own.
+    for path in [
+        format!("/tags/{deck}"),
+        format!("/tag/export.csv?tag={deck}"),
+        format!("/study?tag={deck}"),
+        format!("/stats?tag={deck}"),
+    ] {
+        let res = send(&app, get(&path, &intruder)).await;
         assert!(!text(res).await.contains("diary"), "{path}");
     }
     for path in [
         format!("/cards/{}/delete", card.id),
         format!("/cards/{}/suspend", card.id),
+        format!("/cards/{}/tags", card.id),
     ] {
         let res = submit(&app, &intruder, &path, "").await;
         assert_eq!(res.status(), StatusCode::NOT_FOUND, "{path}");
@@ -225,9 +235,9 @@ async fn other_peoples_decks_and_cards_stay_out_of_reach() {
 async fn an_answer_sent_twice_counts_once() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Spanish", "").await.unwrap();
+    let deck = "spanish";
     let card = app
-        .create_card(&a, deck.id, NewCard::new("el perro", "the dog"))
+        .create_card(&a, NewCard::new("el perro", "the dog").tagged(deck))
         .await
         .unwrap();
     app.look_card(&a, card.id, None).await.unwrap();

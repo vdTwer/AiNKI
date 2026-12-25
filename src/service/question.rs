@@ -1,14 +1,16 @@
 //! Questions in docs, kept in step with cards both ways.
 //!
 //! A question in a doc (`> [!question] ...`, see `ainki_core::doc`) with an
-//! answer is a card of the doc's deck; one without is an open question,
+//! answer is a card tied to the doc; one without is an open question,
 //! which is never scheduled. Saving a doc matches its questions to the
 //! cards and open questions it had: by the same question, then by the
 //! same answer, then by place. So rewording one keeps its memory, and so
 //! does clearing an answer to write it again (the card waits as it was). A
 //! question gone from the doc leaves its card behind, no longer tied to
 //! the doc, with its reviews; an open question gone from the doc is gone.
-//! Editing, moving or deleting such a card changes the doc in turn.
+//! Editing or deleting such a card changes the doc in turn. A question
+//! never takes the doc's tags: it carries its own, set on its own page
+//! (an open question answered keeps the tags it had).
 
 use ainki_core::doc::{self as core_doc, Question};
 
@@ -238,8 +240,17 @@ impl App {
             }
             id
         } else {
+            let tags = if let Slot::Open(open) = slot {
+                let mut db = self.db.acquire().await?;
+                tags_of(&mut db, Tagged::OpenQuestion, open).await?
+            } else {
+                Vec::new()
+            };
             let card = self
-                .create_card(access, doc.deck_id, NewCard::new(front, back))
+                .create_card(
+                    access,
+                    NewCard { tags, ..NewCard::new(front, back) },
+                )
                 .await?;
             self.seen_already(card.id).await?;
             if let Slot::Open(open) = slot {
@@ -297,12 +308,11 @@ impl App {
         }
         if let Slot::Open(id) = slot {
             sqlx::query(
-                "UPDATE open_questions SET doc_pos = ?, deck_id = ?, front = ?,
+                "UPDATE open_questions SET doc_pos = ?, front = ?,
                     updated_at = CASE WHEN front = ? THEN updated_at ELSE ? END
                  WHERE id = ? AND user_id = ?",
             )
             .bind(pos)
-            .bind(doc.deck_id)
             .bind(front)
             .bind(front)
             .bind(t)
@@ -311,20 +321,25 @@ impl App {
             .execute(&self.db)
             .await?;
         } else {
-            sqlx::query(
+            let mut tx = self.db.begin().await?;
+            let id: i64 = sqlx::query_scalar(
                 "INSERT INTO open_questions
-                    (user_id, deck_id, doc_id, doc_pos, front, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (user_id, doc_id, doc_pos, front, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
             )
             .bind(access.user_id())
-            .bind(doc.deck_id)
             .bind(doc.id)
             .bind(pos)
             .bind(front)
             .bind(t)
             .bind(t)
-            .execute(&self.db)
+            .fetch_one(&mut *tx)
             .await?;
+            // No tags of its own yet; a token limited to some tags gives
+            // it one it sees.
+            let tags = access.tags_to_write(Vec::new());
+            write_tags(&mut tx, Tagged::OpenQuestion, id, &tags).await?;
+            tx.commit().await?;
         }
         Ok(())
     }
@@ -341,14 +356,15 @@ impl App {
         doc_id: i64,
     ) -> Result<Vec<OpenQuestion>> {
         self.doc(access, doc_id).await?;
-        Ok(sqlx::query_as(
+        let qs = sqlx::query_as(
             "SELECT * FROM open_questions WHERE doc_id = ? AND user_id = ?
              ORDER BY doc_pos, id",
         )
         .bind(doc_id)
         .bind(access.user_id())
         .fetch_all(&self.db)
-        .await?)
+        .await?;
+        self.with_open_tags(qs).await
     }
 
     /// A doc's cards, in its order.
@@ -366,7 +382,7 @@ impl App {
         // CARD_JSON is a constant: no input goes into the text.
         let sql = format!(
             "SELECT json_group_array({CARD_JSON}) FROM
-                (SELECT * FROM cards WHERE doc_id = ? AND user_id = ? ORDER BY doc_pos, id)"
+                (SELECT * FROM cards WHERE doc_id = ? AND user_id = ? ORDER BY doc_pos, id) AS cards"
         );
         let Json(cards): Json<Vec<Card>> =
             sqlx::query_scalar(sqlx::AssertSqlSafe(sql))

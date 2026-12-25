@@ -1,56 +1,97 @@
-//! Deck sharing. Sharing offers a deck to another user; when they accept,
-//! they get their own independent copy of its cards (fresh progress, no link
-//! back to the original).
+//! Sharing by tag. Sharing offers what carries a tag (or a tag nested
+//! under it) to another user: the docs with it, whole with their
+//! questions, and the questions and open questions with it that are in
+//! none of those docs. When they accept, they get their own independent
+//! copy (fresh progress, no link back to the original), with the tags each
+//! piece carries.
 
+use std::collections::HashMap;
+
+use ainki_core::doc as core_doc;
 use serde::Serialize;
+use sqlx::types::Json;
 
 use crate::{
     App,
     auth::Access,
     error::{AppError, Result},
     now,
-    service::{Deck, NewCard},
+    service::{NewCard, Tagged, card_in, doc_in, open_in, write_tags},
 };
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct IncomingShare {
     pub id: i64,
-    pub deck_id: i64,
-    pub deck_name: String,
-    pub deck_description: String,
-    pub cards: i64,
+    pub tag: String,
+    /// Questions it holds, those in its docs included.
+    pub questions: i64,
+    pub docs: i64,
     pub from: String,
+    #[serde(skip)]
+    pub from_user: i64,
     pub created_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct OutgoingShare {
     pub id: i64,
-    pub deck_id: i64,
+    pub tag: String,
     pub to: String,
     pub created_at: i64,
 }
 
+/// SQL over a share's sender (`?1`) and tag (`?2`, a JSON array of it):
+/// the ids of the docs it holds.
+macro_rules! shared_docs {
+    () => {
+        concat!(
+            "SELECT id FROM docs d WHERE user_id = ?1 AND ",
+            doc_in!("d.id", "2")
+        )
+    };
+}
+
+/// The same for its questions, those in its docs included.
+macro_rules! shared_cards {
+    () => {
+        concat!(
+            "SELECT id FROM cards c WHERE user_id = ?1 AND (",
+            card_in!("c.id", "2"),
+            " OR doc_id IN (",
+            shared_docs!(),
+            "))"
+        )
+    };
+}
+
 impl App {
-    /// Offer a copy of a deck to another user (by `name#1234`, or a unique name).
+    /// Offer a copy of what carries `tag` to another user (by `name#1234`,
+    /// or a unique name).
     ///
     /// # Errors
     ///
-    /// - `Forbidden` if the token is read-only or limited to some decks.
-    /// - `NotFound` if the deck isn't the user's or lies outside the token's decks.
-    /// - `BadRequest` if no user has the recipient's name or it is the sender.
+    /// - `Forbidden` if the token is read-only or limited to some tags.
+    /// - `BadRequest` if the tag isn't one, nothing carries it, no user has
+    ///   the recipient's name or it is the sender.
     /// - `Internal` if the database fails.
-    pub async fn share_deck(
+    pub async fn share_tag(
         &self,
         access: &Access,
-        deck_id: i64,
+        tag: &str,
         recipient: &str,
     ) -> Result<OutgoingShare> {
         access.require_write()?;
         // Sending data to another account is an account-wide decision: a
-        // token limited to some decks may not do it.
-        access.require_all_decks()?;
-        self.deck(access, deck_id).await?;
+        // token limited to some tags may not do it.
+        access.require_all_tags()?;
+        let tag = ainki_core::tag::tag(tag).ok_or_else(|| {
+            AppError::bad(format!("“{}” isn't a tag", tag.trim()))
+        })?;
+        let (questions, docs) =
+            self.shared_counts(access.user_id(), &tag).await?;
+        if questions == 0 && docs == 0 {
+            return Err(AppError::bad(format!("nothing carries “{tag}”")));
+        }
         let to = match self.find_user(recipient).await {
             Ok(u) => u,
             Err(AppError::NotFound) => {
@@ -62,71 +103,86 @@ impl App {
             Err(e) => return Err(e),
         };
         if to.id == access.user_id() {
-            return Err(AppError::bad("you can't share a deck with yourself"));
+            return Err(AppError::bad("you can't share with yourself"));
         }
         sqlx::query(
-            "INSERT INTO deck_shares (deck_id, from_user, to_user, created_at) VALUES (?, ?, ?, ?)
-             ON CONFLICT (deck_id, to_user) DO UPDATE SET created_at = excluded.created_at",
+            "INSERT INTO tag_shares (tag, from_user, to_user, created_at) VALUES (?, ?, ?, ?)
+             ON CONFLICT (from_user, tag, to_user) DO UPDATE SET created_at = excluded.created_at",
         )
-        .bind(deck_id)
+        .bind(&tag)
         .bind(access.user_id())
         .bind(to.id)
         .bind(now())
         .execute(&self.db)
         .await?;
-        let mut shares = self.outgoing_shares(access, deck_id).await?;
+        let mut shares = self.outgoing_shares(access, &tag).await?;
         shares.retain(|s| s.to == to.handle());
         shares.pop().ok_or(AppError::NotFound)
     }
 
+    /// The questions (those in its docs included) and docs a share of
+    /// `tag` by `user_id` holds.
+    async fn shared_counts(
+        &self,
+        user_id: i64,
+        tag: &str,
+    ) -> Result<(i64, i64)> {
+        let tags = Json([tag]);
+        Ok(sqlx::query_as(concat!(
+            "SELECT (SELECT COUNT(*) FROM (",
+            shared_cards!(),
+            ")), (SELECT COUNT(*) FROM (",
+            shared_docs!(),
+            "))"
+        ))
+        .bind(user_id)
+        .bind(tags)
+        .fetch_one(&self.db)
+        .await?)
+    }
+
+    /// The pending offers of `tag`.
+    ///
     /// # Errors
     ///
-    /// - `NotFound` if the deck isn't the user's or lies outside the token's decks.
-    /// - `Internal` if the database fails.
+    /// `Internal` if the database fails.
     pub async fn outgoing_shares(
         &self,
         access: &Access,
-        deck_id: i64,
+        tag: &str,
     ) -> Result<Vec<OutgoingShare>> {
-        self.deck(access, deck_id).await?;
         Ok(sqlx::query_as(
-            "SELECT s.id, s.deck_id, u.username || '#' || printf('%04d', u.discriminator) AS \"to\", s.created_at
-             FROM deck_shares s JOIN users u ON u.id = s.to_user
-             WHERE s.deck_id = ? AND s.from_user = ? ORDER BY s.created_at",
+            "SELECT s.id, s.tag, u.username || '#' || printf('%04d', u.discriminator) AS \"to\", s.created_at
+             FROM tag_shares s JOIN users u ON u.id = s.to_user
+             WHERE s.tag = ? AND s.from_user = ? ORDER BY s.created_at",
         )
-        .bind(deck_id)
+        .bind(tag)
         .bind(access.user_id())
         .fetch_all(&self.db)
         .await?)
     }
 
-    /// Withdraw a pending offer. Returns the deck it was for.
+    /// Withdraw a pending offer. Returns the tag it was for.
     ///
     /// # Errors
     ///
     /// - `Forbidden` if the token is read-only.
-    /// - `NotFound` if the share isn't one of the user's decks'.
+    /// - `NotFound` if the share isn't one of the user's.
     /// - `Internal` if the database fails.
     pub async fn cancel_share(
         &self,
         access: &Access,
         share_id: i64,
-    ) -> Result<i64> {
+    ) -> Result<String> {
         access.require_write()?;
-        let deck_id: i64 = sqlx::query_scalar(
-            "SELECT deck_id FROM deck_shares WHERE id = ? AND from_user = ?",
+        sqlx::query_scalar(
+            "DELETE FROM tag_shares WHERE id = ? AND from_user = ? RETURNING tag",
         )
         .bind(share_id)
         .bind(access.user_id())
-        .fetch_one(&self.db)
-        .await?;
-        self.deck(access, deck_id).await?;
-        sqlx::query("DELETE FROM deck_shares WHERE id = ? AND from_user = ?")
-            .bind(share_id)
-            .bind(access.user_id())
-            .execute(&self.db)
-            .await?;
-        Ok(deck_id)
+        .fetch_optional(&self.db)
+        .await?
+        .ok_or(AppError::NotFound)
     }
 
     /// # Errors
@@ -136,16 +192,20 @@ impl App {
         &self,
         access: &Access,
     ) -> Result<Vec<IncomingShare>> {
-        Ok(sqlx::query_as(
-            "SELECT s.id, s.deck_id, d.name AS deck_name, d.description AS deck_description,
-                (SELECT COUNT(*) FROM cards c WHERE c.deck_id = d.id) AS cards,
-                u.username || '#' || printf('%04d', u.discriminator) AS \"from\", s.created_at
-             FROM deck_shares s JOIN decks d ON d.id = s.deck_id JOIN users u ON u.id = s.from_user
+        let mut shares: Vec<IncomingShare> = sqlx::query_as(
+            "SELECT s.id, s.tag, 0 AS questions, 0 AS docs,
+                u.username || '#' || printf('%04d', u.discriminator) AS \"from\", s.from_user, s.created_at
+             FROM tag_shares s JOIN users u ON u.id = s.from_user
              WHERE s.to_user = ? ORDER BY s.created_at DESC",
         )
         .bind(access.user_id())
         .fetch_all(&self.db)
-        .await?)
+        .await?;
+        for s in &mut shares {
+            (s.questions, s.docs) =
+                self.shared_counts(s.from_user, &s.tag).await?;
+        }
+        Ok(shares)
     }
 
     /// # Errors
@@ -160,7 +220,7 @@ impl App {
     ) -> Result<()> {
         access.require_write()?;
         let n =
-            sqlx::query("DELETE FROM deck_shares WHERE id = ? AND to_user = ?")
+            sqlx::query("DELETE FROM tag_shares WHERE id = ? AND to_user = ?")
                 .bind(share_id)
                 .bind(access.user_id())
                 .execute(&self.db)
@@ -169,20 +229,20 @@ impl App {
         if n == 0 { Err(AppError::NotFound) } else { Ok(()) }
     }
 
-    /// Copy the shared deck into the recipient's account.
+    /// Copy what is shared into the recipient's account. Returns its tag.
     ///
     /// # Errors
     ///
-    /// - `Forbidden` if the token is read-only or limited to some decks.
+    /// - `Forbidden` if the token is read-only or limited to some tags.
     /// - `NotFound` if the share isn't open for this user.
     /// - `Internal` if the database fails.
     pub async fn accept_share(
         &self,
         access: &Access,
         share_id: i64,
-    ) -> Result<Deck> {
+    ) -> Result<String> {
         access.require_write()?;
-        access.require_all_decks()?;
+        access.require_all_tags()?;
         let share = self
             .incoming_shares(access)
             .await?
@@ -192,7 +252,7 @@ impl App {
         // Claim the offer first, so a second press (a double click, a slow
         // phone) finds nothing instead of making a second copy.
         let claimed =
-            sqlx::query("DELETE FROM deck_shares WHERE id = ? AND to_user = ?")
+            sqlx::query("DELETE FROM tag_shares WHERE id = ? AND to_user = ?")
                 .bind(share_id)
                 .bind(access.user_id())
                 .execute(&self.db)
@@ -201,18 +261,18 @@ impl App {
         if claimed == 0 {
             return Err(AppError::NotFound);
         }
-        let copied = self.copy_shared_deck(access, &share).await;
+        let copied = self.copy_shared(access, &share).await;
         if copied.is_err() {
             // Offer it again, so it can be tried once more.
             let offered_again = sqlx::query(
-                "INSERT OR IGNORE INTO deck_shares (id, deck_id, from_user, to_user, created_at)
-                 SELECT ?, ?, id, ?, ? FROM users WHERE id = (SELECT user_id FROM decks WHERE id = ?)",
+                "INSERT OR IGNORE INTO tag_shares (id, tag, from_user, to_user, created_at)
+                 VALUES (?, ?, ?, ?, ?)",
             )
             .bind(share_id)
-            .bind(share.deck_id)
+            .bind(&share.tag)
+            .bind(share.from_user)
             .bind(access.user_id())
             .bind(share.created_at)
-            .bind(share.deck_id)
             .execute(&self.db)
             .await;
             if let Err(e) = offered_again {
@@ -221,14 +281,59 @@ impl App {
                 );
             }
         }
-        copied
+        copied.map(|()| share.tag)
     }
 
-    async fn copy_shared_deck(
+    /// Copies a share's docs, each under a title free in the recipient's
+    /// account, with links among them following a title that had to
+    /// change. The copies' ids, by the originals'.
+    async fn copy_shared_docs(
         &self,
         access: &Access,
         share: &IncomingShare,
-    ) -> Result<Deck> {
+        docs: &[(i64, String, String, Json<Vec<String>>)],
+    ) -> Result<HashMap<i64, i64>> {
+        let mine = self.doc_index(access).await?;
+        let mut taken: Vec<String> =
+            mine.iter().map(|e| core_doc::title_key(&e.title)).collect();
+        let mut renamed: HashMap<String, String> = HashMap::new();
+        for (_, title, ..) in docs {
+            let mut new = title.clone();
+            let mut n = 2;
+            while taken.contains(&core_doc::title_key(&new)) {
+                new = if n == 2 {
+                    format!("{title} (from {})", share.from)
+                } else {
+                    format!("{title} (from {}) {n}", share.from)
+                };
+                n += 1;
+            }
+            taken.push(core_doc::title_key(&new));
+            renamed.insert(core_doc::title_key(title), new);
+        }
+        let mut new_doc: HashMap<i64, i64> = HashMap::new();
+        for (id, title, body, Json(doc_tags)) in docs {
+            let body = core_doc::rewrite_links(body, |link| {
+                renamed
+                    .get(&core_doc::title_key(&link.target))
+                    .filter(|t| **t != link.target)
+                    .cloned()
+            });
+            let title = renamed
+                .get(&core_doc::title_key(title))
+                .cloned()
+                .unwrap_or_else(|| title.clone());
+            let copy = self.create_doc(access, &title, &body, doc_tags).await?;
+            new_doc.insert(*id, copy.id);
+        }
+        Ok(new_doc)
+    }
+
+    async fn copy_shared(
+        &self,
+        access: &Access,
+        share: &IncomingShare,
+    ) -> Result<()> {
         #[derive(sqlx::FromRow)]
         struct Src {
             front: String,
@@ -236,29 +341,69 @@ impl App {
             front_image: Option<String>,
             back_image: Option<String>,
             cloze: bool,
+            doc_id: Option<i64>,
+            doc_pos: Option<i64>,
+            tags: Json<Vec<String>>,
         }
-        let cards: Vec<Src> = sqlx::query_as(
-            "SELECT front, back, front_image, back_image, cloze FROM cards WHERE deck_id = ? ORDER BY position, id",
-        )
-        .bind(share.deck_id)
+        let from = share.from_user;
+        let tags = Json([share.tag.as_str()]);
+        let docs: Vec<(i64, String, String, Json<Vec<String>>)> =
+            sqlx::query_as(concat!(
+                "SELECT id, title, body, (SELECT json_group_array(tag) FROM
+                     (SELECT tag FROM doc_tags WHERE doc_id = d.id ORDER BY tag))
+                 FROM docs d WHERE id IN (",
+                shared_docs!(),
+                ") ORDER BY id"
+            ))
+            .bind(from)
+            .bind(tags)
+            .fetch_all(&self.db)
+            .await?;
+        let cards: Vec<Src> = sqlx::query_as(concat!(
+            "SELECT front, back, front_image, back_image, cloze, doc_id, doc_pos,
+                (SELECT json_group_array(tag) FROM
+                    (SELECT tag FROM card_tags WHERE card_id = c.id ORDER BY tag)) AS tags
+             FROM cards c WHERE id IN (",
+            shared_cards!(),
+            ") ORDER BY position, id"
+        ))
+        .bind(from)
+        .bind(tags)
+        .fetch_all(&self.db)
+        .await?;
+        let opens: Vec<(String, Json<Vec<String>>)> = sqlx::query_as(concat!(
+            "SELECT front, (SELECT json_group_array(tag) FROM
+                 (SELECT tag FROM open_question_tags WHERE open_question_id = o.id ORDER BY tag))
+             FROM open_questions o WHERE user_id = ?1 AND doc_id IS NULL AND ",
+            open_in!("o.id", "2"),
+            " ORDER BY id"
+        ))
+        .bind(from)
+        .bind(tags)
         .fetch_all(&self.db)
         .await?;
 
-        let mut name = share.deck_name.clone();
-        if self.deck_by_name(access, &name).await?.is_some() {
-            name = format!("{} (from {})", share.deck_name, share.from);
-            let base = name.clone();
-            let mut i = 2;
-            while self.deck_by_name(access, &name).await?.is_some() {
-                name = format!("{base} {i}");
-                i += 1;
-            }
-        }
-        let deck =
-            self.create_deck(access, &name, &share.deck_description).await?;
+        let new_doc = self.copy_shared_docs(access, share, &docs).await?;
 
-        let mut images = std::collections::HashMap::new();
+        let mut images = HashMap::new();
         for c in cards {
+            let Json(card_tags) = c.tags;
+            if let Some(doc) = c.doc_id.and_then(|d| new_doc.get(&d)) {
+                // Made by the copied doc: give it its tags, by its place.
+                let copy: Option<i64> = sqlx::query_scalar(
+                    "SELECT id FROM cards WHERE doc_id = ? AND doc_pos IS ?",
+                )
+                .bind(doc)
+                .bind(c.doc_pos)
+                .fetch_optional(&self.db)
+                .await?;
+                if let Some(copy) = copy {
+                    let mut tx = self.db.begin().await?;
+                    write_tags(&mut tx, Tagged::Card, copy, &card_tags).await?;
+                    tx.commit().await?;
+                }
+                continue;
+            }
             let front_image = self
                 .copy_image(access.user_id(), c.front_image, &mut images)
                 .await?;
@@ -268,10 +413,10 @@ impl App {
             let id = self
                 .insert_card(
                     access.user_id(),
-                    deck.id,
                     &NewCard {
                         front_image,
                         back_image,
+                        tags: card_tags,
                         ..NewCard::new(&c.front, &c.back)
                     },
                     "shared",
@@ -282,7 +427,10 @@ impl App {
                 self.sync_items(&copy).await?;
             }
         }
-        Ok(deck)
+        for (front, Json(open_tags)) in opens {
+            self.add_open_question(access, &front, &open_tags).await?;
+        }
+        Ok(())
     }
 
     /// Give `user_id` their own copy of an image (images are per-user).
@@ -290,7 +438,7 @@ impl App {
         &self,
         user_id: i64,
         id: Option<String>,
-        done: &mut std::collections::HashMap<String, String>,
+        done: &mut HashMap<String, String>,
     ) -> Result<Option<String>> {
         let Some(id) = id else { return Ok(None) };
         if let Some(new) = done.get(&id) {

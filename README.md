@@ -8,22 +8,21 @@ Ready to try it? Jump to the [installation instructions](#installation).
 
 ## Features
 
-### Cards and namespaces
+### Questions, docs and tags
 
 - Cards are a front and a back. Each side is Markdown plus one optional image, with no note types or templates to learn.
 - Clozes turn a back with several things to recall into separate parts: mark each one `{{like this}}` (or select it and press Ctrl M), whether a few words in a sentence, a list item, or a whole paragraph or section. After the reveal you tap what you remembered, every part gets its own schedule, and the next round asks only for what you missed.
-- Cards live in namespaces (the API and MCP call them decks), which can nest (`Languages::Spanish`). Nobody makes a namespace on its own: you type its path where you write a question, a doc or an import, and it exists from then on. Left empty, the path is the top level. Editing the path moves the question or doc, and a namespace with nothing left in it drops out of the lists. A namespace can be paused, which rests all its cards until you resume it, or archived, which also takes them off Home, Stats and the coach. Cards you suspended by hand stay suspended when a namespace comes back.
-- Two or more namespaces merge into a new one. You choose whether the cards keep their review progress and whether the old namespaces go.
-- Namespaces can be shared by handle (`name#1234`). The other person gets their own copy with fresh progress.
-- Docs are Markdown notes. New doc opens one at once; its title carries its namespace (`Science::Biology::Cells`, or just `Cells` at the top level), and editing that path moves it. They link to each other with `[[Title]]` (`[[Title#Heading]]`, `[[Namespace/Title]]` for another namespace), carry a set of tags under their title, and show what links to them. Renaming a doc or its namespace rewrites the links to it. A question in a doc (`> [!question] Why are leaves green?`, Alt+Q makes one) is a card when it has an answer under it and an open question until then; editing either the card or the doc changes the other. The editor renders every block except the one you are writing, completes titles after `[[`, and saves as you type.
-- Open questions are questions you want to be able to answer but can't yet: add one with the answer left empty, ask one in Library, or write one in a doc. They are never scheduled. Library lists every deck's docs and, under Open, every open question to answer in place, drop, or start a doc with; the ones ready first are those whose neighbors in linked docs you already know well.
+- Questions and docs carry tags, as many as fit (up to 32), and tags nest with a slash: `languages/spanish` is found under `languages` too. A question in a doc keeps its own tags and doesn't take the doc's. Tag a question where you add it or on its own page; the tags field on Add starts empty each time. A tag's page studies, pauses, renames, shares, exports or removes it, and sets how all its questions are asked. Pausing rests its questions with their progress until you resume it; questions you suspended by hand stay suspended. Renaming onto a tag that exists joins the two.
+- A tag can be shared by handle (`name#1234`). The other person gets their own copy of its questions and docs, with fresh progress.
+- Docs are Markdown notes with a title of their own, one title per account. New doc opens one at once. They link to each other with `[[Title]]` (`[[Title#Heading]]` for a heading), carry a set of tags under their title, and show what links to them. Renaming a doc rewrites the links to it. A question in a doc (`> [!question] Why are leaves green?`, Alt+Q makes one) is a question when it has an answer under it and an open question until then; editing either the question or the doc changes the other. The editor renders every block except the one you are writing, completes titles after `[[`, and saves as you type.
+- Open questions are questions you want to be able to answer but can't yet: add one with the answer left empty, ask one in Library, or write one in a doc. They are never scheduled. Library lists every doc, by tag if you like, and, under Open, every open question to answer in place, drop, or start a doc with; the ones ready first are those whose neighbors in linked docs you already know well.
 - A miss on a question from a doc shows the passage it comes from under the answer; E opens the doc right at the question to fix the words, and Esc goes back to studying. All done offers three open questions that are ready, and a doc's More shows what you remember of it.
-- Anki `.apkg` and `.colpkg` files import with their review history, so FSRS starts from your real memory. CSV import and export work too.
+- Anki `.apkg` and `.colpkg` files import with their review history, so FSRS starts from your real memory; deck names and note tags become tags. CSV import and export work too.
 
 ### Scheduling and studying
 
 - FSRS-6 schedules every card, starting from parameters fitted on about 10,000 Anki collections. Once you have a few hundred reviews, AiNKI refits them to your own history about once a month and keeps the new ones only if they predict your past reviews better.
-- Each question carries its own recall aim (90% unless you change it), exam date, time limit and typed answer. Set them on the question, or for a whole namespace or doc at once. Settings shows what each aim would cost, simulated over the next 30 days with your own memory and speed.
+- Each question carries its own recall aim (90% unless you change it), exam date, time limit and typed answer. Set them on the question, or for a whole tag or doc at once. Settings shows what each aim would cost, simulated over the next 30 days with your own memory and speed.
 - One daily count of new questions for the whole account, 20 unless you change it. A waiting question says when it starts, and **Start learning now** brings it today.
 - Two answer buttons by default, Again and Good. Hard and Easy can be turned on.
 - Optional timed cards, typed answers, a "sure or not?" check, quiet hours, suggested breaks and a catch-up mode after time away. During quiet hours agents don't quiz you either.
@@ -32,25 +31,25 @@ Ready to try it? Jump to the [installation instructions](#installation).
 ### Learning to learn
 
 - A rule-based coach flags cards that keep slipping, ask too much at once or look like another card, and offers to split them. On Home and Stats it gives one piece of advice at a time. AiNKI calls no AI model itself; you decide.
-- Stats show the week, retention per namespace against its aim, how well FSRS predicts your memory and how often you were right when you felt sure. They are charts drawn on the server, with a hover for every value, and the exact tables fold out below them.
+- Stats show the week, retention per tag against its aim, how well FSRS predicts your memory and how often you were right when you felt sure. They are charts drawn on the server, with a hover for every value, and the exact tables fold out below them.
 
 ### One plain look
 
 - One narrow column, the system font and one accent color for what you can press, on phones and desktops alike. Dark mode follows the system, and e-ink readers get black on white with nothing moving. Images are dithered to 16 gray levels on upload.
-- Every page works without JavaScript. With it, studying never reloads, a fuzzy quick find (any letter, `/` or Ctrl+K) reaches every namespace, card, doc and page, and `?` lists the keyboard shortcuts. Stats forecasts the next 7 days, counting the cards that come back after you study them.
+- Every page works without JavaScript. With it, studying never reloads, a fuzzy quick find (any letter, `/` or Ctrl+K) reaches every tag, question, doc and page, and `?` lists the keyboard shortcuts. Stats forecasts the next 7 days, counting the cards that come back after you study them.
 
 ### Agents
 
-- A full MCP server with 43 tools in the app's own words: questions with their own settings (aim, exam date, time limit, typed answers, also in bulk), open questions, docs, namespace paths, studying with repair after a miss, the coach, stats, imports and sharing. It teaches agents the learning loop: a guide tool with five topics and six prompts (start, study, capture, ask, grow, checkup).
-- A small REST API to create and read decks and cards and upload images, with the same tokens.
+- A full MCP server with 44 tools in the app's own words: questions with their own settings (aim, exam date, time limit, typed answers, also in bulk), open questions, docs, tags, studying with repair after a miss, the coach, stats, imports and sharing. It teaches agents the learning loop: a guide tool with five topics and six prompts (start, study, capture, ask, grow, checkup).
+- A small REST API to create and read questions, list tags and upload images, with the same tokens.
 - Connecting Claude takes the server's URL and one click, through the standard OAuth 2.1 flow. Clients without OAuth use a hand-made token.
-- Access is scoped: read-only, studying, or editing, and all decks or only some. Agents can never change your password or settings, and their reviews are labelled so you can leave them out of FSRS optimization.
+- Access is scoped: read-only, studying, or editing, and everything or only some tags. Agents can never change your password or settings, and their reviews are labelled so you can leave them out of FSRS optimization.
 
 ### Accounts and invitations
 
 - Accounts are a username and password. Usernames get a tag (`kolja#4821`), so two people can pick the same name.
 - AiNKI grows by invitation. Every account can send one single-use link a week, starting a week after it joined.
-- A separate admin account sees who invited whom and an overview of all accounts. It has no decks of its own.
+- A separate admin account sees who invited whom and an overview of all accounts. It has no questions of its own.
 
 ### Security and tests
 
@@ -59,7 +58,7 @@ Ready to try it? Jump to the [installation instructions](#installation).
 - OAuth uses PKCE (S256 only), exact redirect URIs, 1-hour access tokens and rotating refresh tokens; reusing an old refresh token revokes the connection. The one outgoing request, fetching OAuth client metadata, goes only to public HTTPS addresses, pinned against DNS rebinding.
 - Uploads are size-limited before decoding and re-encoded. Anki packages are read with limits against zip and zstd bombs, and opened read-only with SQLite's `trusted_schema` off.
 - The container runs as an unprivileged user with a read-only root filesystem, all capabilities dropped and `no-new-privileges`. `cargo audit` is clean apart from one advisory for code that is never compiled (see `.cargo/audit.toml`).
-- About 250 Rust tests, and nine Playwright smoke tests of the main journeys (signing in, adding cards, decks, studying with keys, undo, clozes and first looks, Stats, writing a doc) in Chromium and Firefox. A separate job seeds data with the last v1 release and checks that it survives the upgrade.
+- About 250 Rust tests, and nine Playwright smoke tests of the main journeys (signing in, adding questions, tags, studying with keys, undo, clozes and first looks, Stats, writing a doc) in Chromium and Firefox. A separate job seeds data with the last v1 release and checks that it survives the upgrade.
 
 ## Tech stack
 
@@ -72,7 +71,7 @@ flowchart LR
         web["Website<br/>Axum + maud"]
         mcp["MCP server<br/>rmcp"]
         oauth["OAuth 2.1<br/>authorization server"]
-        service["Service layer<br/>decks, cards, study, stats"]
+        service["Service layer<br/>tags, questions, docs, study, stats"]
         fsrs["FSRS-6<br/>scheduler and optimizer"]
         coach["Coach"]
         importer["Anki and CSV import"]
@@ -173,7 +172,7 @@ All optional, in `.env`:
 
 Every account can make one invite link a week, starting a week after it joined. A link works once, for 30 days, and can be taken back while unused.
 
-The admin account is separate from your own. It has no decks; logging in shows only the admin panel: who invited whom, and an overview of all accounts. It can make invite links without a limit. Create it once:
+The admin account is separate from your own. It has no questions; logging in shows only the admin panel: who invited whom, and an overview of all accounts. It can make invite links without a limit. Create it once:
 
 ```sh
 docker compose exec ainki ainki create-admin admin 'a-long-password'
@@ -205,7 +204,7 @@ AiNKI must be reachable on a public HTTPS address (set `AINKI_PUBLIC_URL`). Then
 2. Paste `https://<your host>/mcp`.
 3. Click **Connect**, log in to AiNKI, click **Allow**.
 
-On the approval page you choose what Claude may do: add, edit and delete questions, docs and namespaces; quiz you and record your answers; all namespaces or only some. Connected apps are listed under **Settings → Connected apps**, where you can disconnect them.
+On the approval page you choose what Claude may do: add, edit and delete questions and docs; quiz you and record your answers; everything or only some tags. Connected apps are listed under **Settings → Connected apps**, where you can disconnect them.
 
 This is the standard MCP authorization flow (OAuth 2.1 with PKCE, dynamic client registration and client metadata documents), so other MCP clients that support OAuth connect the same way. Claude Code on the same machine can also use a plain `http://localhost` address:
 
@@ -221,27 +220,25 @@ During quiet hours `get_next_question` returns no question, so agents don't quiz
 
 Agents learn how AiNKI works from the server itself. On connecting they get short instructions with the learning loop (ask, understand, capture, recall, repair, grow); `get_overview` tells them what is due and what to do next; `guide` explains each part in depth (`flow`, `writing`, `docs`, `studying`, `improving`). Six prompts start common work: `start` (a tour), `study` (a quiz with the passage after a miss), `capture` (a doc with questions from a source, drafted for your approval), `ask` (keep an open question), `grow` (answer the ready ones) and `checkup` (how your learning goes). In Claude Code they are `/mcp__ainki__study` and so on.
 
-Namespaces are paths such as `Biology::Cells`: tools take the path, and writing into a new path makes it.
+Tags are words such as `biology/cells`: tools take them as they are, and writing with a new tag makes it. A token limited to some tags sees only what carries them, and what it writes carries one of them.
 
 ### REST API
 
-A small JSON API for scripts. It only creates and reads; there is no edit or delete. OAuth clients (like the browser extension) get their token through the same flow as Claude. Others create a token under **Settings → Connected apps** and send it as `Authorization: Bearer <token>`. A token sees only your decks, and only one with write access can create.
+A small JSON API for scripts. It only creates and reads; there is no edit or delete. OAuth clients (like the browser extension) get their token through the same flow as Claude. Others create a token under **Settings → Connected apps** and send it as `Authorization: Bearer <token>`. A token sees only your own questions (and only those with its tags, if it is limited), and only one with write access can create.
 
 | Method | Path | Body or query |
 | --- | --- | --- |
-| `GET` | `/api/v1/decks` | |
-| `POST` | `/api/v1/decks` | `{ "name", "description"? }` |
-| `GET` | `/api/v1/decks/{id}` | |
-| `GET` | `/api/v1/decks/{id}/cards` | `?query=&state=&limit=&offset=` |
-| `POST` | `/api/v1/decks/{id}/cards` | `{ "front", "back"?, "front_image_id"?, "back_image_id"? }` (a back that marks parts `{{like this}}` makes a cloze; the older `"multi": "list"`, `"sections"` or `"parts"` still works and marks those for you) |
+| `GET` | `/api/v1/tags` | answers `[{ "tag", "questions", "open_questions", "docs", "paused" }]` |
+| `GET` | `/api/v1/cards` | `?tag=&query=&state=&limit=&offset=` (a tag finds the tags nested under it too) |
+| `POST` | `/api/v1/cards` | `{ "front", "back"?, "tags"?, "front_image_id"?, "back_image_id"? }` (a back that marks parts `{{like this}}` makes a cloze; the older `"multi": "list"`, `"sections"` or `"parts"` still works and marks those for you) |
 | `GET` | `/api/v1/cards/{id}` | |
 | `POST` | `/api/v1/images` | the image file itself (PNG, JPEG, GIF or WebP, up to 15 MB); answers `{ "image_id", "width", "height" }` |
 
-Creating answers `201` with the new deck or card. Errors answer `400`, `401`, `403`, `404` or `409` with `{ "error": "..." }`.
+Creating answers `201` with the new question. Errors answer `400`, `401`, `403`, `404` or `409` with `{ "error": "..." }`. The old `/api/v1/decks` paths answer `410 Gone`.
 
 ```sh
 curl -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"front": "Hund", "back": "dog"}' https://cards.example.com/api/v1/decks/1/cards
+  -d '{"front": "Hund", "back": "dog", "tags": ["languages/german"]}' https://cards.example.com/api/v1/cards
 ```
 
 ### Firefox extension

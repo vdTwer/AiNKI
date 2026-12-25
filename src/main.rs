@@ -25,7 +25,6 @@ mod invites;
 use ainki_core::markdown;
 mod mcp;
 mod media;
-mod merge;
 mod num;
 mod oauth;
 mod outlook;
@@ -34,6 +33,7 @@ mod security;
 mod service;
 mod share;
 mod study;
+mod tags;
 #[cfg(test)]
 mod tests;
 mod tuning;
@@ -208,7 +208,7 @@ async fn open_db(config: &Config) -> anyhow::Result<SqlitePool> {
     // the last moment of writes is lost on a power cut.
     .synchronous(SqliteSynchronous::Normal)
     .foreign_keys(true)
-    // Keeps the planner's statistics fresh as decks grow (see below).
+    // Keeps the planner's statistics fresh as collections grow (see below).
     .optimize_on_close(true, None)
     .busy_timeout(std::time::Duration::from_secs(10));
     let pool =
@@ -222,25 +222,31 @@ async fn open_db(config: &Config) -> anyhow::Result<SqlitePool> {
     Ok(pool)
 }
 
-/// Every migration, with the one step that needs Rust in between: the
-/// migrations up to clozes, then every multicard written as a cloze, then
-/// the rest (which drop what clozes replaced).
+/// The last migration before namespaces go: the tag tables are there for
+/// `tags::from_namespaces` to fill.
+const BEFORE_NO_NAMESPACES: i64 = 35;
+
+/// Every migration, with the steps that need Rust in between: the
+/// migrations up to clozes, then every multicard written as a cloze; the
+/// migrations up to tags, then namespaces made tags; then the rest (which
+/// drop what clozes and tags replaced).
 pub(crate) async fn migrate(pool: &sqlx::SqlitePool) -> anyhow::Result<()> {
-    let all = sqlx::migrate!("./migrations");
-    let before = sqlx::migrate::Migrator {
-        migrations: all
+    let up_to = |last: i64| sqlx::migrate::Migrator {
+        migrations: sqlx::migrate!("./migrations")
             .migrations
             .iter()
-            .filter(|m| m.version <= cloze::BEFORE_CLOZES)
+            .filter(|m| m.version <= last)
             .cloned()
             .collect(),
-        // A database already past clozes has applied what this one lacks.
+        // A database further along has applied what this one lacks.
         ignore_missing: true,
         ..sqlx::migrate!("./migrations")
     };
-    before.run(pool).await?;
+    up_to(cloze::BEFORE_CLOZES).run(pool).await?;
     cloze::write_multicards_as_clozes(pool).await?;
-    all.run(pool).await?;
+    up_to(BEFORE_NO_NAMESPACES).run(pool).await?;
+    tags::from_namespaces(pool).await?;
+    sqlx::migrate!("./migrations").run(pool).await?;
     Ok(())
 }
 

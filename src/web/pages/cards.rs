@@ -8,8 +8,8 @@ use crate::web::*;
 
 #[derive(Default)]
 pub(crate) struct CardFormData {
-    /// The namespace's path, as typed; a new one is made.
-    pub(crate) namespace: String,
+    /// The tags, as typed: split by spaces.
+    pub(crate) tags: String,
     pub(crate) front: String,
     pub(crate) back: String,
     pub(crate) front_upload: Option<Vec<u8>>,
@@ -49,7 +49,7 @@ pub(crate) async fn read_card_form(
     let mut fields = read_multipart(mp).await?;
     let text = |k: &str| field_text(&fields, k);
     let mut f = CardFormData {
-        namespace: text("namespace"),
+        tags: text("tags"),
         front: text("front"),
         back: text("back"),
         remove_front_image: fields.contains_key("remove_front_image"),
@@ -63,6 +63,18 @@ pub(crate) async fn read_card_form(
         media::check_size(d)?;
     }
     Ok(f)
+}
+
+impl CardFormData {
+    /// The tags as sent, checked.
+    pub(crate) fn tag_set(&self) -> Result<Vec<String>, AppError> {
+        ainki_core::tag::set(&self.tags).map_err(AppError::bad)
+    }
+
+    /// The tags as sent, for the form shown again: the words as typed.
+    pub(crate) fn tag_words(&self) -> Vec<String> {
+        self.tags.split_whitespace().map(str::to_string).collect()
+    }
 }
 
 /// The "Add" section: one click to a new question, a new doc, or an
@@ -85,43 +97,6 @@ pub(crate) fn add_head(current: &str, title: &str, notice: Markup) -> Markup {
         }
         (notice)
         h1.sr-only[current == "card"] { (title) }
-    }
-}
-
-/// The path of namespace `id` for a form to start with: from the list,
-/// or looked up when the list leaves it out (an empty one, from a link).
-pub(crate) async fn path_of(
-    app: &App,
-    access: &Access,
-    decks: &[Deck],
-    id: Option<i64>,
-) -> Result<String, AppError> {
-    let Some(id) = id else { return Ok(String::new()) };
-    if let Some(d) = decks.iter().find(|d| d.id == id) {
-        return Ok(d.name.clone());
-    }
-    match app.deck(access, id).await {
-        Ok(d) => Ok(d.name),
-        Err(AppError::NotFound) => Ok(String::new()),
-        Err(e) => Err(e),
-    }
-}
-
-/// The namespace a question or doc goes into, as a path
-/// (`Science::Biology`); left empty, the top level. It completes the paths
-/// there are; a new one is made when the form is sent. `form` ties it to a form it isn't inside.
-pub(crate) fn namespace_field(
-    decks: &[Deck],
-    value: &str,
-    form: Option<&str>,
-) -> Markup {
-    html! {
-        input.namespace type="text" name="namespace" list="namespaces"
-            autocomplete="off" spellcheck="false" maxlength="200"
-            placeholder=(TOP_LEVEL) value=(value) form=[form];
-        datalist #namespaces {
-            @for d in decks.iter().filter(|d| !d.name.is_empty()) { option value=(d.name) {} }
-        }
     }
 }
 
@@ -165,8 +140,8 @@ pub(crate) fn face_field(
 pub(crate) struct CardDraft<'a> {
     /// The card being edited; none for a new one.
     pub(crate) id: Option<i64>,
-    /// The namespace's path.
-    pub(crate) namespace: &'a str,
+    /// Its tags.
+    pub(crate) tags: &'a [String],
     pub(crate) front: &'a str,
     pub(crate) back: &'a str,
     pub(crate) front_image: &'a Option<String>,
@@ -219,7 +194,7 @@ pub(crate) fn hint_lines(hints: &[WriteHint]) -> Markup {
 
 pub(crate) fn card_form(
     action: &str,
-    decks: &[crate::service::Deck],
+    known: &[String],
     c: &CardDraft,
     submit: &str,
     hints: &[WriteHint],
@@ -227,11 +202,6 @@ pub(crate) fn card_form(
 ) -> Markup {
     html! {
         form.card-form method="post" action=(action) enctype="multipart/form-data" data-card=[c.id] {
-            div.deck-line {
-                label.deck-pick { span.deck-label { "Into" }
-                    (namespace_field(decks, c.namespace, None))
-                }
-            }
             div.sheet {
                 (face_field("front", "Question", "What do you want to remember?", c.front, c.front_image.as_deref(), true))
                 hr.divider;
@@ -242,6 +212,7 @@ pub(crate) fn card_form(
                 button.link.preview-toggle type="button" hidden { "Preview" }
                 span.faint { "Markdown works. Paste or drop an image." }
             }
+            div.tags-line { span.tags-label { "Tags" } (tags_field(c.tags, known)) }
             div.write-hints aria-live="polite" { (hint_lines(hints)) }
             div.form-foot.add-foot {
                 @if c.id.is_none() {
@@ -259,14 +230,9 @@ pub(crate) fn card_form(
     }
 }
 
-#[derive(Deserialize)]
-pub(crate) struct NewCardQuery {
-    pub(crate) deck: Option<i64>,
-}
-
 pub(crate) fn card_new_view(
     user: &User,
-    decks: &[Deck],
+    known: &[String],
     c: &CardDraft,
     msg: Option<&str>,
     error: Option<&str>,
@@ -279,38 +245,32 @@ pub(crate) fn card_new_view(
         html! {
             (add_head("card", "Add question", flash(msg)))
             (form_error(error))
-            (card_form("/cards/new", decks, c, "Add question", &[], Some(added_today)))
+            (card_form("/cards/new", known, c, "Add question", &[], Some(added_today)))
         },
     )
 }
 
+/// The Add form. Its tags start empty every time: what a question is
+/// about is said for each one.
 pub(crate) async fn card_new_page(
     State(app): State<AppState>,
     user: WebUser,
     Flash(msg): Flash,
-    Query(q): Query<NewCardQuery>,
 ) -> WebResult {
     let access = user.access();
-    let decks = open_decks(app.namespaces(&access).await?, q.deck);
-    // The deck from the link, else the one last added to, else the first.
-    let deck = match q.deck {
-        Some(id) => Some(id),
-        None => app
-            .last_used_deck(&access)
-            .await?
-            .or_else(|| decks.first().map(|d| d.id)),
-    };
-    let namespace = path_of(&app, &access, &decks, deck).await?;
     let draft = CardDraft {
         id: None,
-        namespace: &namespace,
+        tags: &[],
         front: "",
         back: "",
         front_image: &None,
         back_image: &None,
     };
-    let added = app.cards_added_today(&access).await?;
-    Ok(card_new_view(&user.0, &decks, &draft, msg.as_deref(), None, added)
+    let (known, added) = tokio::try_join!(
+        app.tag_names(&access),
+        app.cards_added_today(&access),
+    )?;
+    Ok(card_new_view(&user.0, &known, &draft, msg.as_deref(), None, added)
         .into_response())
 }
 
@@ -327,14 +287,7 @@ pub(crate) async fn card_create(
     let access = user.access();
     let mut f = read_card_form(mp).await?;
     let result = async {
-        // A path not taken yet makes the namespace; the message says so.
-        let (ns, made) = app.namespace(&access, &f.namespace).await?;
-        let deck = ns.id;
-        let msg = if made && !ns.name.is_empty() {
-            format!("Question added to the new namespace {}.", deck_plain(&ns.name))
-        } else {
-            "Question added.".to_string()
-        };
+        let tags = f.tag_set()?;
         // No answer: an open question, never scheduled until it has one.
         if f.back.trim().is_empty() && f.back_upload.is_none() {
             if f.front_upload.is_some() {
@@ -342,15 +295,10 @@ pub(crate) async fn card_create(
                     "an open question is text only: write an answer to keep the image",
                 ));
             }
-            app.add_open_question(&access, deck, &f.front).await?;
-            let msg = msg.strip_prefix("Question added").map_or_else(
-                || msg.replacen("question added", "open question added", 1),
-                |rest| format!("Open question added{rest}"),
+            app.add_open_question(&access, &f.front, &tags).await?;
+            return Ok(
+                "Open question added. It waits in Library until it has an answer.",
             );
-            return Ok((
-                deck,
-                format!("{msg} It waits in Library until it has an answer."),
-            ));
         }
         let front_image = match f.front_upload.take() {
             Some(d) => Some(app.store_image(&access, d).await?.id),
@@ -363,22 +311,21 @@ pub(crate) async fn card_create(
         let new = NewCard {
             front_image,
             back_image,
+            tags,
             ..NewCard::new(&f.front, &f.back)
         };
-        app.create_card(&access, deck, new).await?;
-        Ok((deck, msg))
+        app.create_card(&access, new).await?;
+        Ok("Question added.")
     }
     .await;
     match result {
-        Ok((deck, msg)) => {
-            Ok(redirect_msg(format!("/cards/new?deck={deck}"), &msg))
-        }
+        Ok(msg) => Ok(redirect_msg("/cards/new", msg)),
         Err(e) => {
             let msg = with_image_hint(fixable(&e).ok_or(e)?, &f);
-            let decks = open_decks(app.namespaces(&access).await?, None);
+            let words = f.tag_words();
             let draft = CardDraft {
                 id: None,
-                namespace: &f.namespace,
+                tags: &words,
                 front: &f.front,
                 back: &f.back,
                 front_image: &None,
@@ -386,7 +333,7 @@ pub(crate) async fn card_create(
             };
             Ok(form_again(card_new_view(
                 &user.0,
-                &decks,
+                &app.tag_names(&access).await?,
                 &draft,
                 None,
                 Some(&msg),
@@ -401,14 +348,15 @@ pub(crate) async fn card_create(
 #[derive(Deserialize, Default)]
 pub(crate) struct CardFrom {
     pub(crate) study: Option<u8>,
-    pub(crate) deck: Option<i64>,
+    /// The tag the session studies, if any.
+    pub(crate) tag: Option<String>,
     /// `?edit=1`: the edit form instead of the card.
     pub(crate) edit: Option<u8>,
 }
 
 impl CardFrom {
-    pub(crate) const fn study(deck: Option<i64>) -> Self {
-        Self { study: Some(1), deck, edit: None }
+    pub(crate) fn study(tag: Option<&str>) -> Self {
+        Self { study: Some(1), tag: tag.map(str::to_string), edit: None }
     }
 
     /// Opened from studying, or asked for: the page is for editing.
@@ -417,15 +365,15 @@ impl CardFrom {
     }
 
     pub(crate) fn query(&self) -> String {
-        match (self.study, self.deck) {
-            (Some(1), Some(d)) => format!("?study=1&deck={d}"),
+        match (self.study, &self.tag) {
+            (Some(1), Some(t)) => format!("?study=1&tag={}", urlenc(t)),
             (Some(1), None) => "?study=1".into(),
             _ => String::new(),
         }
     }
 
     pub(crate) fn study_url(&self) -> Option<String> {
-        (self.study == Some(1)).then(|| study_url(self.deck))
+        (self.study == Some(1)).then(|| study_url(self.tag.as_deref()))
     }
 }
 
@@ -441,7 +389,7 @@ pub(crate) async fn card_view(
 ) -> Result<Markup, AppError> {
     let access = Access::web(user.clone());
     let card = app.card(&access, id).await?;
-    let decks = open_decks(app.namespaces(&access).await?, Some(card.deck_id));
+    let known = app.tag_names(&access).await?;
     let history = app.card_history(&access, id).await?;
     let items = app.card_items(&card).await?;
     let flags = app.card_flags(&access, &card).await?;
@@ -454,20 +402,21 @@ pub(crate) async fn card_view(
         .collect();
     let clock = user.clock();
     let decay = scheduler::decay_for(&user.params())?;
-    let namespace = decks
-        .iter()
-        .find(|d| d.id == card.deck_id)
-        .map_or("", |d| d.name.as_str());
-    let draft = edit_draft(&card, namespace, sent);
+    let words = sent.map(CardFormData::tag_words);
+    let draft = edit_draft(&card, words.as_deref(), sent);
     let editing = from.editing() || error.is_some() || sent.is_some();
     if !editing {
-        let deck = decks.iter().find(|d| d.id == card.deck_id);
+        let doc = match card.doc_id {
+            Some(d) => app.doc(&access, d).await.ok(),
+            None => None,
+        };
         let start_day = app.start_day(&access, &card).await?;
         return Ok(card_detail(
             user,
             &card,
             &CardDetail {
-                deck,
+                doc: doc.as_ref(),
+                known: &known,
                 items: &items,
                 flags: &flags,
                 history: &history,
@@ -478,7 +427,7 @@ pub(crate) async fn card_view(
         ));
     }
     Ok(layout_in(
-        Nav::Decks,
+        Nav::Library,
         "Edit question",
         Some(user),
         html! {
@@ -491,7 +440,7 @@ pub(crate) async fn card_view(
             h1 { "Edit question" }
             (form_error(error))
             (coach_box(&card, &flags))
-            (card_form(&format!("/cards/{id}{}", from.query()), &decks, &draft, "Save", &hints, None))
+            (card_form(&format!("/cards/{id}{}", from.query()), &known, &draft, "Save", &hints, None))
             (card_schedule(&card, &items, decay, &clock))
             (card_actions(&card))
             (card_log(&history, &clock))
@@ -501,13 +450,51 @@ pub(crate) async fn card_view(
 
 /// What the card page shows beside the card itself.
 struct CardDetail<'a> {
-    deck: Option<&'a Deck>,
+    /// The doc it is written in, if any.
+    doc: Option<&'a crate::service::Doc>,
+    /// Every tag in use, offered as tags are typed.
+    known: &'a [String],
     items: &'a [crate::cloze::CardItem],
     flags: &'a [coach::Flag],
     history: &'a [serde_json::Value],
     decay: f32,
     /// When it would first come up, while it waits (see `App::start_day`).
     start_day: Option<i64>,
+}
+
+/// What can be done with a question, under its two sides: edit, suspend,
+/// forget, start now, delete, and its own tags.
+fn card_tools(card: &Card, d: &CardDetail<'_>) -> Markup {
+    let id = card.id;
+    html! {
+        div.card-links {
+            a.btn.primary href=(format!("/cards/{id}?edit=1")) { "Edit" }
+            form.inline method="post" action=(format!("/cards/{id}/{}", if card.suspended { "unsuspend" } else { "suspend" })) {
+                button.link type="submit" { @if card.suspended { "Unsuspend" } @else { "Suspend" } }
+            }
+            @if card.card_state() != CardState::New {
+                form.inline method="post" action=(format!("/cards/{id}/forget")) {
+                    button.link type="submit" title="Make it new again. Its history stays." { "Forget progress" }
+                }
+            }
+            @if waiting(card) && d.start_day != Some(0) {
+                form.inline method="post" action=(format!("/cards/{id}/start")) {
+                    button.link type="submit" title="Learn it today, past your daily count of new questions" { "Start learning now" }
+                }
+            }
+            form.inline method="post" action=(format!("/cards/{id}/delete")) {
+                button.link.danger type="submit" title="Remove the question and its history" { "Delete" }
+            }
+        }
+        form.card-tags method="post" action=(format!("/cards/{id}/tags")) {
+            span.tags-label { "Tags" }
+            (tags_field(&card.tags, d.known))
+            button.link type="submit" { "Save tags" }
+        }
+        @if card.doc_id.is_some() {
+            p.faint.small { "Its own tags: the doc's are not passed on." }
+        }
+    }
 }
 
 /// The card to read: its two sides in the card's serif, what you can do
@@ -524,17 +511,17 @@ fn card_detail(
     let r = scheduler::retrievability(&card.sched(), d.decay, &clock);
     let aim = Some(card.desired_retention);
     layout_in(
-        Nav::Decks,
+        Nav::Library,
         &truncate(&card.front, 40),
         Some(user),
         html! {
             (flash(msg))
             p.crumb {
-                @if let Some(deck) = d.deck {
-                    a href=(format!("/decks/{}", deck.id)) { (deck_plain(&deck.name)) }
-                    " / "
+                @if let Some(doc) = d.doc {
+                    "From " a href=(format!("/docs/{}", doc.id)) { (doc.title) }
+                } @else {
+                    a href="/library" { "Library" } " / Question " (id)
                 }
-                "Question " (id)
             }
             (coach_box(card, d.flags))
             div.card-detail {
@@ -542,25 +529,7 @@ fn card_detail(
                     div.face.front { (face(&card.front, card.front_image.as_deref())) }
                     hr;
                     div.face.back { (face(&card.back, card.back_image.as_deref())) }
-                    div.card-links {
-                        a.btn.primary href=(format!("/cards/{id}?edit=1")) { "Edit" }
-                        form.inline method="post" action=(format!("/cards/{id}/{}", if card.suspended { "unsuspend" } else { "suspend" })) {
-                            button.link type="submit" { @if card.suspended { "Unsuspend" } @else { "Suspend" } }
-                        }
-                        @if card.card_state() != CardState::New {
-                            form.inline method="post" action=(format!("/cards/{id}/forget")) {
-                                button.link type="submit" title="Make it new again. Its history stays." { "Forget progress" }
-                            }
-                        }
-                        @if waiting(card) && d.start_day != Some(0) {
-                            form.inline method="post" action=(format!("/cards/{id}/start")) {
-                                button.link type="submit" title="Learn it today, past your daily count of new questions" { "Start learning now" }
-                            }
-                        }
-                        form.inline method="post" action=(format!("/cards/{id}/delete")) {
-                            button.link.danger type="submit" title="Remove the question and its history" { "Delete" }
-                        }
-                    }
+                    (card_tools(card, d))
                     (card_history_strip(d.history, &clock))
                 }
                 aside.detail-side {
@@ -632,7 +601,7 @@ fn start_words(user: &User, day: Option<i64>) -> String {
     }
 }
 
-/// "today", "3d", "2.1mo": when a card comes back, short, as on the deck.
+/// "today", "3d", "2.1mo": when a card comes back, short.
 fn due_short(clock: &scheduler::Clock, due: i64) -> String {
     let days = (clock.date_of(due) - clock.today()).num_days();
     if days <= 0 { "today".into() } else { format::days(days) }
@@ -768,13 +737,13 @@ fn forgetting_curve(
 /// The edit form's content: the card, or what was sent.
 fn edit_draft<'a>(
     card: &'a Card,
-    namespace: &'a str,
+    sent_tags: Option<&'a [String]>,
     sent: Option<&'a CardFormData>,
 ) -> CardDraft<'a> {
     match sent {
         Some(f) => CardDraft {
             id: Some(card.id),
-            namespace: &f.namespace,
+            tags: sent_tags.unwrap_or(&card.tags),
             front: &f.front,
             back: &f.back,
             front_image: if f.remove_front_image {
@@ -790,7 +759,7 @@ fn edit_draft<'a>(
         },
         None => CardDraft {
             id: Some(card.id),
-            namespace,
+            tags: &card.tags,
             front: &card.front,
             back: &card.back,
             front_image: &card.front_image,
@@ -911,8 +880,8 @@ pub(crate) async fn card_update(
     let access = user.access();
     let mut f = read_card_form(mp).await?;
     let result = async {
-        // The path first: a new one is made, an empty one stops the save.
-        let (ns, _) = app.namespace(&access, &f.namespace).await?;
+        // The tags first: one that isn't a tag stops the save.
+        let tags = f.tag_set()?;
         let front_image = match f.front_upload.take() {
             Some(d) => Patch::Set(Some(app.store_image(&access, d).await?.id)),
             None if f.remove_front_image => Patch::Set(None),
@@ -934,9 +903,8 @@ pub(crate) async fn card_update(
             },
         )
         .await?;
-        // A changed path moves the question.
-        if ns.id != app.card(&access, id).await?.deck_id {
-            app.move_card(&access, id, ns.id).await?;
+        if tags != app.card(&access, id).await?.tags {
+            app.set_card_tags(&access, id, &tags).await?;
         }
         Ok::<_, AppError>(())
     }
@@ -985,7 +953,8 @@ pub(crate) async fn card_action(
                 "delete" => {
                     let card = app.card(&access, id).await?;
                     app.delete_card(&access, id).await?;
-                    return Ok(redirect_msg(format!("/decks/{}", card.deck_id), "Question deleted."));
+                    let to = card.doc_id.map_or_else(|| "/library".to_string(), |d| format!("/docs/{d}"));
+                    return Ok(redirect_msg(to, "Question deleted."));
                 }
                 "learn-items" => {
                     let card = app.card(&access, id).await?;
@@ -1190,6 +1159,31 @@ pub(crate) async fn card_settings(
             )
             .await?;
             Ok(redirect_msg(back, "Saved."))
+        }
+        .await,
+    )
+}
+
+#[derive(Deserialize)]
+pub(crate) struct CardTagsForm {
+    #[serde(default)]
+    tags: String,
+}
+
+/// A question's own tags, set on its page.
+pub(crate) async fn card_tags(
+    State(app): State<AppState>,
+    user: WebUser,
+    Path(id): Path<i64>,
+    Form(f): Form<CardTagsForm>,
+) -> WebResult {
+    let back = format!("/cards/{id}");
+    or_back(
+        back.clone(),
+        async {
+            let tags = ainki_core::tag::set(&f.tags).map_err(AppError::bad)?;
+            app.set_card_tags(&user.access(), id, &tags).await?;
+            Ok(redirect_msg(back, "Tags saved."))
         }
         .await,
     )

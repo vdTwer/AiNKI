@@ -17,9 +17,9 @@ async fn come_due(app: &App, card_id: i64) {
 async fn a_first_look_rates_nothing_and_the_card_comes_back_new() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "German", "").await.unwrap();
+    let deck = "german";
     for (f, b) in [("Hund", "dog"), ("Katze", "cat")] {
-        app.create_card(&a, deck.id, NewCard::new(f, b)).await.unwrap();
+        app.create_card(&a, NewCard::new(f, b).tagged(deck)).await.unwrap();
     }
     let first = app.next_card(&a, None).await.unwrap().unwrap().card;
     assert!(first.first_look());
@@ -67,13 +67,13 @@ async fn a_looked_card_uses_the_daily_new_limit_once() {
     let a = user(&app, "kolja").await;
     app.set_new_per_day(a.user_id(), 1).await.unwrap();
     let a = reload(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Small", "").await.unwrap();
+    let deck = "small";
     for f in ["a", "b"] {
-        app.create_card(&a, deck.id, NewCard::new(f, "x")).await.unwrap();
+        app.create_card(&a, NewCard::new(f, "x").tagged(deck)).await.unwrap();
     }
-    let sc = app.next_card(&a, Some(deck.id)).await.unwrap().unwrap();
+    let sc = app.next_card(&a, Some(deck)).await.unwrap().unwrap();
     app.look_card(&a, sc.card.id, None).await.unwrap();
-    let s = &app.deck_summaries(&a).await.unwrap()[0];
+    let s = app.summary(&a, Some(deck)).await.unwrap();
     assert_eq!(
         (s.new, s.new_today, s.learning_due),
         (1, 0, 1),
@@ -82,13 +82,13 @@ async fn a_looked_card_uses_the_daily_new_limit_once() {
 
     // The looked card is the only one left today, also once rated.
     assert_eq!(
-        app.next_card(&a, Some(deck.id)).await.unwrap().unwrap().card.id,
+        app.next_card(&a, Some(deck)).await.unwrap().unwrap().card.id,
         sc.card.id
     );
     come_due(&app, sc.card.id).await;
     app.answer_card(&a, sc.card.id, Rating::Good, None, None).await.unwrap();
-    assert!(app.next_card(&a, Some(deck.id)).await.unwrap().is_none());
-    let s = &app.deck_summaries(&a).await.unwrap()[0];
+    assert!(app.next_card(&a, Some(deck)).await.unwrap().is_none());
+    let s = app.summary(&a, Some(deck)).await.unwrap();
     assert_eq!((s.new_today, s.due_total()), (0, 0));
 }
 
@@ -96,9 +96,9 @@ async fn a_looked_card_uses_the_daily_new_limit_once() {
 async fn a_card_is_looked_at_once_and_only_while_new() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "German", "").await.unwrap();
+    let deck = "german";
     let card = app
-        .create_card(&a, deck.id, NewCard::new("Hund", "dog"))
+        .create_card(&a, NewCard::new("Hund", "dog").tagged(deck))
         .await
         .unwrap();
     app.look_card(&a, card.id, None).await.unwrap();
@@ -122,9 +122,9 @@ async fn a_card_is_looked_at_once_and_only_while_new() {
 async fn a_looked_card_counts_half_done_in_the_session() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "German", "").await.unwrap();
+    let deck = "german";
     let card = app
-        .create_card(&a, deck.id, NewCard::new("Hund", "dog"))
+        .create_card(&a, NewCard::new("Hund", "dog").tagged(deck))
         .await
         .unwrap();
     assert_eq!(app.session_progress(&a, None).await.unwrap(), (0, 1));
@@ -136,9 +136,9 @@ async fn a_looked_card_counts_half_done_in_the_session() {
 async fn a_read_only_token_cannot_look() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "German", "").await.unwrap();
+    let deck = "german";
     let card = app
-        .create_card(&a, deck.id, NewCard::new("Hund", "dog"))
+        .create_card(&a, NewCard::new("Hund", "dog").tagged(deck))
         .await
         .unwrap();
     let (_, raw) = app

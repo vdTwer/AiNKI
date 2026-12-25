@@ -244,7 +244,6 @@ fn short(s: &str, n: usize) -> String {
 /// A card's front as the duplicate rules compare it.
 struct Front {
     id: i64,
-    deck: i64,
     text: String,
     /// The card this one was copied from, or its own id.
     family: i64,
@@ -254,7 +253,6 @@ struct Front {
 #[derive(Debug, Serialize)]
 pub struct Similar {
     pub card_id: i64,
-    pub deck_id: i64,
     pub front: String,
 }
 
@@ -303,28 +301,30 @@ impl App {
         Ok(rows.into_iter().map(|(id, ms)| (id, ms / 1000.0)).collect())
     }
 
-    /// Every visible card's id, deck and normalized front, with the card
-    /// it was copied from (itself if it is no copy).
+    /// Every card in reach: its id and normalized front, with the card it
+    /// was copied from (itself if it is no copy).
     async fn fronts(&self, access: &Access) -> Result<Vec<Front>> {
         // One row of JSON instead of a row per card: decoding rows one by
         // one is what costs time with tens of thousands of cards.
         let json: String = sqlx::query_scalar(
-            "SELECT COALESCE(json_group_array(json_array(id, deck_id, front, COALESCE(copy_of, id))), '[]')
-             FROM cards WHERE user_id = ?",
+            concat!(
+                "SELECT COALESCE(json_group_array(json_array(id, front, COALESCE(copy_of, id))), '[]')
+                 FROM cards c WHERE user_id = ?1 AND ",
+                crate::service::card_in!("c.id", "2")
+            ),
         )
         .bind(access.user_id())
+        .bind(access.scope_json())
         .fetch_one(&self.db)
         .await?;
-        let rows: Vec<(i64, i64, String, i64)> = serde_json::from_str(&json)
+        let rows: Vec<(i64, String, i64)> = serde_json::from_str(&json)
             .map_err(|e| {
                 AppError::Internal(anyhow::anyhow!("card fronts: {e}"))
             })?;
         Ok(rows
             .into_iter()
-            .filter(|(_, deck, _, _)| access.can_see_deck(*deck))
-            .map(|(id, deck, front, family)| Front {
+            .map(|(id, front, family)| Front {
                 id,
-                deck,
                 text: normalize(&front),
                 family,
             })
@@ -346,25 +346,25 @@ impl App {
         if want.is_empty() {
             return Ok(vec![]);
         }
-        let mut hits: Vec<(f64, i64, i64)> = self
+        let mut hits: Vec<(f64, i64)> = self
             .fronts(access)
             .await?
             .into_iter()
             .filter(|f| Some(f.id) != except && near_duplicate(&want, &f.text))
-            .map(|f| (similarity(&want, &f.text), f.id, f.deck))
+            .map(|f| (similarity(&want, &f.text), f.id))
             .collect();
         hits.sort_by(|a, b| {
             b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal)
         });
         hits.truncate(3);
         let mut out = Vec::new();
-        for (_, id, deck_id) in hits {
+        for (_, id) in hits {
             let front: String =
                 sqlx::query_scalar("SELECT front FROM cards WHERE id = ?")
                     .bind(id)
                     .fetch_one(&self.db)
                     .await?;
-            out.push(Similar { card_id: id, deck_id, front });
+            out.push(Similar { card_id: id, front });
         }
         Ok(out)
     }
@@ -426,24 +426,23 @@ impl App {
         .then_some(flag))
     }
 
-    /// Every flagged card, in one deck or all visible decks: leeches first,
-    /// then the rest, newest problems first.
+    /// Every flagged card in reach (carrying `tag`, or one nested under
+    /// it, if given): leeches first, then the rest, newest problems first.
     ///
     /// # Errors
     ///
-    /// - `NotFound` if a deck is given that the access doesn't see.
-    /// - `Internal` if the database fails.
+    /// `Internal` if the database fails.
     pub async fn attention(
         &self,
         access: &Access,
-        deck_id: Option<i64>,
+        tag: Option<&str>,
     ) -> Result<Vec<Attention>> {
-        if let Some(id) = deck_id {
-            self.deck(access, id).await?;
-        }
-        let in_scope = |deck: i64| {
-            deck_id.is_none_or(|d| d == deck) && access.can_see_deck(deck)
-        };
+        let reach: Option<HashSet<i64>> = self
+            .reach(access, tag)
+            .await?
+            .map(|Json(ids)| ids.into_iter().collect());
+        let in_scope =
+            |card: i64| reach.as_ref().is_none_or(|ids| ids.contains(&card));
 
         let (candidates, secs) =
             self.lapse_candidates(access, &in_scope).await?;
@@ -518,7 +517,7 @@ impl App {
         in_scope: &(impl Fn(i64) -> bool + Sync),
     ) -> Result<(Vec<Card>, HashMap<i64, f64>)> {
         let light: String = sqlx::query_scalar(
-            "SELECT COALESCE(json_group_array(json_array(id, deck_id, lapses, cloze,
+            "SELECT COALESCE(json_group_array(json_array(id, lapses, cloze,
                 CASE WHEN lapses >= ? AND cloze = 0 THEN back END)), '[]')
              FROM cards WHERE user_id = ? AND suspended = 0
              AND (lapses >= ? OR (cloze = 1 AND EXISTS
@@ -530,17 +529,17 @@ impl App {
         .bind(LEECH_LAPSES)
         .fetch_one(&self.db)
         .await?;
-        let light: Vec<(i64, i64, i64, i64, Option<String>)> =
+        let light: Vec<(i64, i64, i64, Option<String>)> =
             serde_json::from_str(&light).map_err(|e| {
                 AppError::Internal(anyhow::anyhow!("coach candidates: {e}"))
             })?;
         let light: Vec<_> =
-            light.into_iter().filter(|c| in_scope(c.1)).collect();
+            light.into_iter().filter(|c| in_scope(c.0)).collect();
         let ids: Vec<i64> = light.iter().map(|c| c.0).collect();
         let secs = self.answer_seconds(&ids).await?;
         let maybe: Vec<i64> = light
             .iter()
-            .filter(|(id, _, lapses, cloze, back)| {
+            .filter(|(id, lapses, cloze, back)| {
                 *lapses >= LEECH_LAPSES
                     || *cloze == 1
                     || back.as_deref().is_some_and(|b| list_items(b) >= 2)
@@ -565,7 +564,7 @@ impl App {
     /// # Errors
     ///
     /// - `Forbidden` if the token is read-only.
-    /// - `NotFound` if the card isn't the user's or lies outside the token's decks.
+    /// - `NotFound` if the card isn't the user's or is out of the token's reach.
     /// - `Internal` if the database fails.
     pub async fn dismiss_flag(
         &self,
@@ -601,7 +600,7 @@ impl App {
     /// # Errors
     ///
     /// - `Forbidden` if the token is read-only.
-    /// - `NotFound` if the card isn't the user's or lies outside the token's decks.
+    /// - `NotFound` if the card isn't the user's or is out of the token's reach.
     /// - `BadRequest` if fewer than two cards are given or one has no front.
     /// - `Internal` if the database fails.
     pub async fn split_card(
@@ -628,8 +627,10 @@ impl App {
             out.push(
                 self.create_card(
                     access,
-                    card.deck_id,
-                    crate::service::NewCard::new(front, back),
+                    crate::service::NewCard {
+                        tags: card.tags.clone(),
+                        ..crate::service::NewCard::new(front, back)
+                    },
                 )
                 .await?,
             );
@@ -660,8 +661,8 @@ fn lapses_for(card: &Card, items: &[cloze::CardItem], flag: &Flag) -> i64 {
     }
 }
 
-/// Near-duplicate fronts: the same words. Copies of one card (merged
-/// decks) are one family, not duplicates. Gives each card in scope its flag.
+/// Near-duplicate fronts: the same words. Copies of one card (shared or
+/// imported twice) are one family, not duplicates. Gives each card in scope its flag.
 fn duplicate_flags(
     fronts: &[Front],
     in_scope: &impl Fn(i64) -> bool,
@@ -672,7 +673,7 @@ fn duplicate_flags(
     }
     let mut out = Vec::new();
     for same in by_text.values() {
-        for me in same.iter().filter(|f| in_scope(f.deck)) {
+        for me in same.iter().filter(|f| in_scope(f.id)) {
             if let Some(other) = same.iter().find(|o| o.family != me.family) {
                 out.push((me.id, duplicate_flag(other.id)));
             }
