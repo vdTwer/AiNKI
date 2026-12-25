@@ -323,15 +323,9 @@ async fn clozes_are_matched_again_and_keep_their_memory() {
 async fn daily_new_limit_is_respected() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let preset = app
-        .create_preset(
-            &a,
-            Some("standard"),
-            PresetInput { new_per_day: Some(1), ..Default::default() },
-        )
-        .await
-        .unwrap();
-    let deck = app.create_deck(&a, "Small", "", Some(preset.id)).await.unwrap();
+    app.set_new_per_day(a.user_id(), 1).await.unwrap();
+    let a = reload(&app, "kolja").await;
+    let deck = app.create_deck(&a, "Small", "", None).await.unwrap();
     for f in ["a", "b", "c"] {
         app.create_card(&a, deck.id, NewCard::new(f, "x")).await.unwrap();
     }
@@ -341,6 +335,44 @@ async fn daily_new_limit_is_respected() {
     let summary = &app.deck_summaries(&a).await.unwrap()[0];
     assert_eq!(summary.new_today, 0);
     assert_eq!(summary.new, 2);
+}
+
+#[tokio::test]
+async fn the_daily_count_is_one_for_all_namespaces() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    app.set_new_per_day(a.user_id(), 3).await.unwrap();
+    let a = reload(&app, "kolja").await;
+    let one = app.create_deck(&a, "One", "", None).await.unwrap();
+    let two = app.create_deck(&a, "Two", "", None).await.unwrap();
+    // Written in this order: two in Two, then three in One.
+    for (d, f) in [(two.id, "t1"), (two.id, "t2"), (one.id, "o1")] {
+        app.create_card(&a, d, NewCard::new(f, "x")).await.unwrap();
+    }
+    for f in ["o2", "o3"] {
+        app.create_card(&a, one.id, NewCard::new(f, "x")).await.unwrap();
+    }
+    // The count goes to the questions written first, wherever they are.
+    let shares = |s: Vec<crate::service::DeckSummary>| {
+        s.iter().map(|s| (s.deck.name.clone(), s.new_today)).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        shares(app.deck_summaries(&a).await.unwrap()),
+        [("One".to_string(), 1), ("Two".to_string(), 2)]
+    );
+    // Studying One alone may use all of the count left.
+    let one_alone = app.study_summaries(&a, Some(one.id)).await.unwrap();
+    assert_eq!(one_alone[0].new_today, 3);
+    let sc = app.next_card(&a, Some(one.id)).await.unwrap().unwrap();
+    assert_eq!(sc.card.front, "o1");
+    app.answer_card(&a, sc.card.id, Rating::Good, None, None).await.unwrap();
+    // One used, two left for everything.
+    assert_eq!(
+        shares(app.deck_summaries(&a).await.unwrap()),
+        [("One".to_string(), 0), ("Two".to_string(), 2)]
+    );
+    assert!(app.set_new_per_day(a.user_id(), -1).await.is_err());
+    assert!(app.set_new_per_day(a.user_id(), 10_000).await.is_err());
 }
 
 #[tokio::test]
@@ -1538,6 +1570,47 @@ mod http {
             .await
             .unwrap();
         assert_eq!(duration(card.id).await.unwrap(), Some(2000));
+    }
+
+    #[tokio::test]
+    async fn settings_set_the_new_questions_a_day() {
+        let app = app().await;
+        user(&app, "kolja").await;
+        let cookie = login_cookie(&app, "kolja").await;
+        let page = text(
+            send(
+                &app,
+                Request::get("/settings")
+                    .header(header::COOKIE, cookie.clone())
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await,
+        )
+        .await;
+        assert!(page.contains("New questions a day"), "{page}");
+        assert!(page.contains(
+            r#"name="new_per_day" min="0" max="9999" required value="20""#
+        ));
+        let res = submit(
+            &app,
+            &cookie,
+            "/settings/study",
+            "session_minutes=0&catch_up_reviews=100&new_per_day=7",
+        )
+        .await;
+        assert_eq!(location(&res), "/settings#studying");
+        assert_eq!(app.find_user("kolja").await.unwrap().new_per_day, 7);
+        // Out of range: nothing changes, and the page says why.
+        let res = submit(
+            &app,
+            &cookie,
+            "/settings/study",
+            "session_minutes=0&catch_up_reviews=100&new_per_day=-3",
+        )
+        .await;
+        assert_eq!(res.status(), 303);
+        assert_eq!(app.find_user("kolja").await.unwrap().new_per_day, 7);
     }
 
     #[tokio::test]

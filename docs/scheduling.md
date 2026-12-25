@@ -8,20 +8,20 @@ By default there are two answer buttons, **Again** (forgot) and **Good** (rememb
 
 New accounts get these presets:
 
-| Preset | Retention | New/day | Reviews/day | Learning steps | Use for |
-| --- | --- | --- | --- | --- | --- |
-| Standard | 90% | 20 | 200 | 10m | Most material. |
-| Exam prep | 95% | 50 | 9999 | 1m 10m | An upcoming test. Set an exam date on the deck so no card is scheduled after it. |
-| Language vocabulary | 90% | 30 | 300 | 10m | Many small cards every day. |
-| Relaxed | 85% | 10 | 100 | 10m | Long-term learning on a small time budget. |
-| Maintenance | 80% | 0 | 100 | 10m | Keeping old knowledge with minimal effort. |
+| Preset | Retention | Learning steps | Use for |
+| --- | --- | --- | --- |
+| Standard | 90% | 10m | Most material. |
+| Exam prep | 95% | 1m 10m | An upcoming test. Set an exam date on the namespace so no question is scheduled after it. |
+| Language vocabulary | 90% | 10m | Many small questions, such as vocabulary. |
+| Relaxed | 85% | 10m | Long-term learning on a small time budget. |
+| Maintenance | 80% | 10m | Keeping old knowledge with minimal effort. |
 
 How these were chosen, following the FSRS project's guidance:
 
 - **Default parameters.** The FSRS-6 defaults are fitted on about 10,000 Anki collections. Once you have a few hundred reviews, AiNKI fits FSRS to your own history about once a month by itself (or press **Optimize now** in settings). New parameters are kept only when they predict your past reviews better than the old ones. A preset with about 400 reviews of its own gets its own parameters.
 - **Desired retention.** 0.80 to 0.95 is the useful range. Below about 0.80 you relearn so much that total work goes up. Above 0.95, work climbs steeply: 0.95 costs about twice the reviews of 0.90. Where the least work lies differs from person to person, so each preset's page simulates the next 30, 90 or 365 days at several retentions with your own memory and speed.
 - **Learning steps.** Keep them short (minutes, under a day). Spacing across days is FSRS's job; long learning steps work against the model.
-- **Daily limits.** Each new card leads to about 10 reviews in its first month, so the review limit should be at least 10 times the new card limit.
+- **New questions a day.** One count for the whole account, 20 unless you change it under **Settings › Studying**. New questions come in the order you wrote them, from all namespaces; studying one namespace alone may use all of what is left. Each new question leads to about 10 reviews in its first month, so 20 a day comes to about 200 reviews a day. Reviews have no limit: what is due is due.
 - **Fuzz.** Intervals get a small random spread so cards added together don't stay due together.
 
 ## Studying

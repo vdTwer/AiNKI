@@ -102,12 +102,7 @@ impl App {
         access: &Access,
         deck_id: Option<i64>,
     ) -> Result<Option<StudyCard>> {
-        let summaries: Vec<DeckSummary> = self
-            .deck_summaries(access)
-            .await?
-            .into_iter()
-            .filter(|s| deck_id.is_none_or(|id| s.deck.id == id))
-            .collect();
+        let summaries = self.study_summaries(access, deck_id).await?;
         if let Some(id) = deck_id
             && summaries.is_empty()
         {

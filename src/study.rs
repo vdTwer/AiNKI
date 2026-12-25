@@ -592,7 +592,30 @@ impl App {
             .await?;
         Ok(())
     }
+
+    /// How many new questions come a day, across all namespaces.
+    ///
+    /// # Errors
+    ///
+    /// - `BadRequest` if the count is below 0 or above 9999.
+    /// - `Internal` if the database fails.
+    pub async fn set_new_per_day(&self, user_id: i64, n: i64) -> Result<()> {
+        if !(0..=MAX_NEW_PER_DAY).contains(&n) {
+            return Err(AppError::bad(format!(
+                "new questions a day must be between 0 and {MAX_NEW_PER_DAY}"
+            )));
+        }
+        sqlx::query("UPDATE users SET new_per_day = ? WHERE id = ?")
+            .bind(n)
+            .bind(user_id)
+            .execute(&self.db)
+            .await?;
+        Ok(())
+    }
 }
+
+/// The most new questions a day there can be.
+pub const MAX_NEW_PER_DAY: i64 = 9999;
 
 #[cfg(test)]
 mod tests {

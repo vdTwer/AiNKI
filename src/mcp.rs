@@ -669,8 +669,6 @@ pub struct PresetFields {
     /// Target probability of recall when a question comes up, 0.70-0.99.
     /// 0.90 is the usual choice.
     pub desired_retention: Option<f64>,
-    pub new_per_day: Option<i64>,
-    pub reviews_per_day: Option<i64>,
     /// Space-separated steps for new questions, e.g. "10m" or "1m 10m".
     /// Keep under one day.
     pub learning_steps: Option<String>,
@@ -690,8 +688,6 @@ impl From<PresetFields> for PresetInput {
             name: p.name,
             description: p.description,
             desired_retention: p.desired_retention,
-            new_per_day: p.new_per_day,
-            reviews_per_day: p.reviews_per_day,
             learning_steps: p.learning_steps,
             relearning_steps: p.relearning_steps,
             max_interval: p.max_interval,
@@ -1460,7 +1456,7 @@ impl AinkiMcp {
     }
 
     #[tool(
-        description = "The next question to study (within the daily limits). Returns front AND back: show only the front until the user has answered; a first_look one is shown whole. When nothing is left, offers up to three open questions ready to answer. Read guide('studying') first."
+        description = "The next question to study (new ones within the daily count). Returns front AND back: show only the front until the user has answered; a first_look one is shown whole. When nothing is left, offers up to three open questions ready to answer. Read guide('studying') first."
     )]
     async fn get_next_question(
         &self,
@@ -1715,7 +1711,7 @@ impl AinkiMcp {
     }
 
     #[tool(
-        description = "List the user's presets (recall aim, daily limits, steps, time limit, typed answers) and the built-in templates."
+        description = "List the user's presets (recall aim, steps, time limit, typed answers) and the built-in templates."
     )]
     async fn list_presets(
         &self,

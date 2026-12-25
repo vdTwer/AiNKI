@@ -62,12 +62,11 @@ pub enum Rule {
     NeverFitted,
     AboveTarget,
     OddTarget,
-    TightLimit,
     ForgottenDeck,
 }
 
 impl Rule {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 20] = [
         Self::ExamClose,
         Self::PileUp,
         Self::CaughtUp,
@@ -87,7 +86,6 @@ impl Rule {
         Self::NeverFitted,
         Self::AboveTarget,
         Self::OddTarget,
-        Self::TightLimit,
         Self::ForgottenDeck,
     ];
 
@@ -112,7 +110,6 @@ impl Rule {
             Self::NeverFitted => "never_fitted",
             Self::AboveTarget => "above_target",
             Self::OddTarget => "odd_target",
-            Self::TightLimit => "tight_limit",
             Self::ForgottenDeck => "forgotten_deck",
         }
     }
@@ -170,8 +167,6 @@ pub struct PresetSignal {
     pub id: i64,
     pub name: String,
     pub desired_retention: f64,
-    pub new_per_day: i64,
-    pub reviews_per_day: i64,
     /// Whether FSRS was ever fitted to this user's reviews (the preset's own
     /// parameters or the user's).
     pub fitted: bool,
@@ -196,8 +191,6 @@ pub struct Signals {
     // Today.
     /// Everything studying would show today: learning, reviews, new.
     pub due_today: i64,
-    /// Review cards due today beyond the review limits.
-    pub held_back: i64,
     pub minutes_due: i64,
     pub reviews_today: i64,
 
@@ -211,6 +204,8 @@ pub struct Signals {
     /// Days with reviews in the last fourteen.
     pub study_days_14: i64,
     pub new_started_7d: i64,
+    /// The account's daily count of new questions.
+    pub new_per_day: i64,
     /// Median session length last week, in minutes.
     pub session_minutes: Option<f64>,
     /// Median thinking time last week, in seconds.
@@ -273,14 +268,13 @@ impl Signals {
         self.first_answer_ago.is_none_or(|a| a >= 6)
     }
 
-    /// The new-card limit of the presets in use, summed over decks.
+    /// The account's daily count of new questions, while some are left.
     fn new_limit(&self) -> i64 {
-        self.decks
-            .iter()
-            .filter(|d| d.new_left > 0)
-            .filter_map(|d| self.presets.iter().find(|p| p.id == d.preset_id))
-            .map(|p| p.new_per_day)
-            .sum()
+        if self.decks.iter().any(|d| d.new_left > 0) {
+            self.new_per_day
+        } else {
+            0
+        }
     }
 
     fn deck_preset(&self, d: &DeckSignal) -> Option<&PresetSignal> {
@@ -365,7 +359,6 @@ pub fn check(rule: Rule, s: &Signals) -> Option<Advice> {
         Rule::NeverFitted => never_fitted(s),
         Rule::AboveTarget => above_target(s),
         Rule::OddTarget => odd_target(s),
-        Rule::TightLimit => tight_limit(s),
         Rule::ForgottenDeck => forgotten_deck(s),
     }
 }
@@ -399,7 +392,7 @@ fn exam_close(s: &Signals) -> Option<Advice> {
             link(href, "Open the namespace"),
         ));
     }
-    let pace = s.deck_preset(d).map_or(0, |p| p.new_per_day);
+    let pace = s.new_per_day;
     // Two days before the exam are for reviewing only.
     let need = num::f64_i64(
         (num::i64_f64(d.new_left) / num::i64_f64((left - 2).max(1))).ceil(),
@@ -410,11 +403,11 @@ fn exam_close(s: &Signals) -> Option<Advice> {
     Some(note(
         Rule::ExamClose,
         format!(
-            "Your {} exam is {when} and {} are still new. That takes {need} new questions a day; the preset allows {pace}.",
+            "Your {} exam is {when} and {} are still new. That takes {need} new questions a day; you get {pace}.",
             d.name,
             cards(d.new_left)
         ),
-        link(href, "Open the namespace"),
+        link("/settings#studying", "Change new questions"),
     ))
 }
 
@@ -503,17 +496,13 @@ fn cause(s: &Signals, deck: Option<&DeckSignal>) -> (String, Option<Link>) {
             link("/attention", "Have a look"),
         );
     }
-    let (new_7d, limit) = match deck {
-        Some(d) => (
-            num::i64_f64(d.new_started_7d),
-            s.deck_preset(d).map_or(0, |p| p.new_per_day),
-        ),
-        None => (num::i64_f64(s.new_started_7d), s.new_limit()),
-    };
+    let new_7d =
+        num::i64_f64(deck.map_or(s.new_started_7d, |d| d.new_started_7d));
+    let limit = s.new_limit();
     if limit > 0 && new_7d / s.week_days() >= num::i64_f64(limit) * 0.8 {
         return (
             "Many new questions came in this week. Fewer new questions for a while usually brings it back.".into(),
-            link(deck.map_or_else(|| "/presets".into(), |d| format!("/decks/{}", d.id)), "Change new questions"),
+            link("/settings#studying", "Change new questions"),
         );
     }
     let fitted = match deck {
@@ -638,7 +627,7 @@ fn wave_coming(s: &Signals) -> Option<Advice> {
             num::f64_i64(ahead.round()),
             num::f64_i64((ahead - usual).round())
         ),
-        link("/presets", "Change new questions"),
+        link("/settings#studying", "Change new questions"),
     ))
 }
 
@@ -655,7 +644,7 @@ fn too_fast(s: &Signals) -> Option<Advice> {
             num::f64_i64(new.round()),
             num::f64_i64((new * REVIEWS_PER_NEW_CARD).round())
         ),
-        link("/presets", "Change new questions"),
+        link("/settings#studying", "Change new questions"),
     ))
 }
 
@@ -787,32 +776,6 @@ fn odd_target(s: &Signals) -> Option<Advice> {
     Some(note(
         Rule::OddTarget,
         text,
-        link(format!("/presets/{}", p.id), "Change it"),
-    ))
-}
-
-fn tight_limit(s: &Signals) -> Option<Advice> {
-    if s.held_back >= 20 {
-        return Some(note(
-            Rule::TightLimit,
-            format!(
-                "Your review limit held back {} today. They pile up and get harder the longer they wait.",
-                cards(s.held_back)
-            ),
-            link("/presets", "Raise the limit"),
-        ));
-    }
-    let p =
-        s.presets.iter().filter(|p| p.used && p.new_per_day > 0).find(|p| {
-            num::i64_f64(p.reviews_per_day)
-                < num::i64_f64(p.new_per_day) * REVIEWS_PER_NEW_CARD
-        })?;
-    Some(note(
-        Rule::TightLimit,
-        format!(
-            "{} allows {} new questions but only {} reviews a day. Each new question brings about ten reviews, so the limit will hold questions back.",
-            p.name, p.new_per_day, p.reviews_per_day
-        ),
         link(format!("/presets/{}", p.id), "Change it"),
     ))
 }
@@ -1041,7 +1004,7 @@ impl App {
         // Six weeks of answers: recall now and before, pace, sessions.
         let answers = self.answers_since(access, since);
         let last = self.last_reviews(access);
-        // Review cards due today, before the limits hold some back.
+        // Review cards due today, before catch-up mode holds some back.
         let uncapped = sqlx::query_as::<_, (i64, i64)>(
             "SELECT deck_id, COUNT(*) FROM cards WHERE user_id = ? AND suspended = 0 AND state = 2 AND due <= ?
              GROUP BY deck_id",
@@ -1131,6 +1094,7 @@ fn signals_with(
         reviews_today: known.stats.reviews_today,
         overdue: known.overdue,
         catch_up: user.catch_up,
+        new_per_day: user.new_per_day,
         breaks_on: user.session_minutes != 0,
         next_days: known
             .stats
@@ -1171,14 +1135,7 @@ fn signals_with(
         last: &last,
         uncapped: &uncapped,
     };
-    s.decks = per_deck.signals(
-        known,
-        user.catch_up,
-        today,
-        ago,
-        &mut s.due_today,
-        &mut s.held_back,
-    );
+    s.decks = per_deck.signals(known, today, ago, &mut s.due_today);
     s.minutes_due = known.stats.minutes_for(s.due_today);
     s.presets = presets
         .iter()
@@ -1192,8 +1149,6 @@ fn signals_with(
                 id: p.id,
                 name: p.name.clone(),
                 desired_retention: p.desired_retention,
-                new_per_day: p.new_per_day,
-                reviews_per_day: p.reviews_per_day,
                 fitted: p.fsrs_params_updated_at.is_some() || s.ever_optimized,
                 has_exam: decks.iter().any(|d| d.deck.exam_date.is_some()),
                 used: !decks.is_empty(),
@@ -1208,7 +1163,7 @@ struct Rows {
     answers: Vec<Answer>,
     /// When each deck was last reviewed.
     last: Vec<(i64, i64)>,
-    /// Review cards due now per deck, before the limits.
+    /// Review cards due now per deck, before catch-up mode's cap.
     uncapped: HashMap<i64, i64>,
     /// First looks of the last week: deck, when, and their time.
     looks: Vec<(i64, i64, i64)>,
@@ -1360,22 +1315,20 @@ struct PerDeck<'a> {
     target: &'a HashMap<i64, f64>,
     /// When each deck was last reviewed.
     last: &'a HashMap<i64, i64>,
-    /// Review cards due today per deck, before the limits.
+    /// Review cards due today per deck, before catch-up mode's cap.
     uncapped: &'a HashMap<i64, i64>,
 }
 
 impl PerDeck<'_> {
     /// One signal per active deck; a deck put to rest was set aside on
-    /// purpose, so the coach leaves it be. Adds up what is due today and
-    /// what the limits hold back on the way.
+    /// purpose, so the coach leaves it be. Adds up what is due today on
+    /// the way.
     fn signals(
         &self,
         known: &Known<'_>,
-        catch_up: bool,
         today: chrono::NaiveDate,
         ago: impl Fn(i64) -> i64,
         due_today: &mut i64,
-        held_back: &mut i64,
     ) -> Vec<DeckSignal> {
         let mut flagged: HashMap<i64, i64> = HashMap::new();
         for a in known.attention {
@@ -1387,10 +1340,6 @@ impl PerDeck<'_> {
             .map(|d| {
                 let id = d.deck.id;
                 *due_today += d.due_total();
-                if !catch_up {
-                    *held_back +=
-                        (get(self.uncapped, id) - d.review_due).max(0);
-                }
                 DeckSignal {
                     id,
                     // A nested deck by its own name: "Spanish", not the path.
@@ -1481,12 +1430,11 @@ mod tests {
                 id: 1,
                 name: "Standard".into(),
                 desired_retention: 0.9,
-                new_per_day: 20,
-                reviews_per_day: 200,
                 fitted: true,
                 used: true,
                 ..Default::default()
             }],
+            new_per_day: 20,
             ..Default::default()
         }
     }
@@ -1801,13 +1749,6 @@ mod tests {
         assert_eq!(first(&s), None);
         s.presets[0].desired_retention = 0.75;
         assert_eq!(first(&s), Some(Rule::OddTarget));
-
-        let mut s = steady();
-        s.presets[0].reviews_per_day = 100;
-        assert_eq!(first(&s), Some(Rule::TightLimit));
-        s.presets[0].reviews_per_day = 200;
-        s.held_back = 60;
-        assert!(advise(&s)[0].text.contains("held back 60 questions"));
     }
 
     #[test]
@@ -1846,7 +1787,6 @@ mod tests {
         s.decks[0].exam_in_days = Some(10);
         s.decks[1].flagged = 2;
         s.sure = Some(Recall { reviews: 100, remembered: 70 });
-        s.presets[0].reviews_per_day = 50;
         for a in advise(&s) {
             assert!(
                 !a.text.contains('—') && !a.text.contains(" - "),

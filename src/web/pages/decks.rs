@@ -52,7 +52,7 @@ pub(crate) fn goal_picker(
         section.set.goals {
             div.set-about {
                 h2 { "What is this namespace for?" }
-                p { "Sets how much you keep and how many new questions come a day. You can change it later. " a href="/presets" { "About presets" } }
+                p { "Sets how much you keep. You can change it later. " a href="/presets" { "About presets" } }
             }
             fieldset.set-rows {
                 legend.sr-only { "What is this namespace for?" }
@@ -61,8 +61,7 @@ pub(crate) fn goal_picker(
                         input type="radio" name="preset_id" value=(p.id) checked[Some(p.id) == selected];
                         span.name { (goal_words(p.template.as_deref()).unwrap_or(&p.name)) }
                         span.meta {
-                            (format!("{:.0}%", p.desired_retention * 100.0)) " remembered · "
-                            @if p.new_per_day == 0 { "no new questions" } @else { (count(p.new_per_day, "new question")) " a day" }
+                            (format!("{:.0}%", p.desired_retention * 100.0)) " remembered"
                             @if goal_words(p.template.as_deref()).is_some() { " · " (p.name) }
                         }
                     }
@@ -311,10 +310,10 @@ pub(crate) async fn deck_page(
 ) -> WebResult {
     let access = user.access();
     let summary = app
-        .deck_summaries(&access)
+        .study_summaries(&access, Some(id))
         .await?
         .into_iter()
-        .find(|d| d.deck.id == id)
+        .next()
         .ok_or(AppError::NotFound)?;
     let page = q.page.unwrap_or(0).max(0);
     let per_page = DECK_PAGE_SIZE;
@@ -357,7 +356,7 @@ pub(crate) async fn deck_page(
             (flash(msg.as_deref()))
             // On desktops: the deck and its one action on the left, its
             // settings beside it, the rest in a menu.
-            (deck_hero(&user.0, &summary, attention, recall, preset.new_per_day))
+            (deck_hero(&user.0, &summary, attention, recall))
             (deck_cards(&user.0, id, &q, &cards, decay, preset.desired_retention, total, page, &base))
             @if !docs.is_empty() { (deck_docs(id, &docs)) }
         },
@@ -372,7 +371,6 @@ fn deck_hero(
     summary: &DeckSummary,
     attention: i64,
     recall: Option<f64>,
-    new_a_day: i64,
 ) -> Markup {
     let (d, id) = (&summary.deck, summary.deck.id);
     let parts = deck_parts(&d.name);
@@ -415,10 +413,10 @@ fn deck_hero(
                 div { dt { "Questions" } dd { (format::number(summary.total)) } }
                 div.recall { dt { "Recall" } dd { a href=(format!("/stats?deck={id}")) title="This namespace's stats" { (format::percent(recall)) } } }
                 div { dt { "Due today" } dd { (format::number(summary.learning_due + summary.review_due)) } }
-                div { dt { "New a day" } dd { a href=(format!("/presets/{}", d.preset_id)) title=(format!("Set by the preset {}", summary.preset_name)) { (format::number(new_a_day)) } } }
+                div { dt { "New today" } dd { a href="/settings#studying" title=(format!("{} a day in all namespaces, set in Settings", count(user.new_per_day, "new question"))) { (format::number(summary.new_today)) } } }
             }
             @if attention > 0 {
-                p.deck-look.small { a.go href=(format!("/attention?deck={id}")) { (count(attention, "card")) " " (format::agree(attention, "needs", "need")) " a look" } }
+                p.deck-look.small { a.go href=(format!("/attention?deck={id}")) { (count(attention, "question")) " " (format::agree(attention, "needs", "need")) " a look" } }
             }
         }
     }

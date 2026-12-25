@@ -65,15 +65,9 @@ async fn a_first_look_rates_nothing_and_the_card_comes_back_new() {
 async fn a_looked_card_uses_the_daily_new_limit_once() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let preset = app
-        .create_preset(
-            &a,
-            Some("standard"),
-            PresetInput { new_per_day: Some(1), ..Default::default() },
-        )
-        .await
-        .unwrap();
-    let deck = app.create_deck(&a, "Small", "", Some(preset.id)).await.unwrap();
+    app.set_new_per_day(a.user_id(), 1).await.unwrap();
+    let a = reload(&app, "kolja").await;
+    let deck = app.create_deck(&a, "Small", "", None).await.unwrap();
     for f in ["a", "b"] {
         app.create_card(&a, deck.id, NewCard::new(f, "x")).await.unwrap();
     }

@@ -149,7 +149,7 @@ pub struct Workload {
     /// This is the preset's own setting.
     pub current: bool,
     /// New cards a day the simulation learns on average: those waiting,
-    /// and more at your pace lately, within the preset's limit.
+    /// and more at your pace lately, within the account's daily count.
     pub new_per_day: f64,
 }
 
@@ -254,7 +254,6 @@ struct SimPlan {
     max_ivl: i64,
     /// New cards learned a day.
     new_per_day: usize,
-    reviews_per_day: i64,
     learning_steps: usize,
     relearning_steps: usize,
     /// The preset's own desired retention.
@@ -275,7 +274,8 @@ impl SimPlan {
             max_cost_perday: f32::MAX,
             max_ivl: num::i64_f32(self.max_ivl),
             learn_limit: self.new_per_day,
-            review_limit: num::i64_usize(self.reviews_per_day.max(0)),
+            // Reviews have no daily limit: what is due is due.
+            review_limit: usize::MAX,
             learning_step_count: self.learning_steps,
             relearning_step_count: self.relearning_steps,
             first_rating_prob: h.first_rating_prob,
@@ -653,7 +653,7 @@ impl App {
     /// Simulate a preset's decks for `days` at several desired retentions:
     /// study time, reviews, and how much you would remember at the end. It
     /// answers as you do (your times and buttons, from your log), learns
-    /// the new cards there are within the preset's daily limit, and adds
+    /// the new cards there are within the account's daily count, and adds
     /// more at the pace new cards were started over the last four weeks.
     ///
     /// # Errors
@@ -679,8 +679,8 @@ impl App {
         let (existing, new_cards) =
             self.simulator_cards(access, &deck_ids).await?;
         let (habits, pace) = self.answer_habits(access, &deck_ids).await?;
-        let limit = num::i64_usize(preset.new_per_day.max(0));
-        // The new cards there are wait for the preset's daily limit; more
+        let limit = num::i64_usize(access.user.new_per_day.max(0));
+        // The new cards there are wait for the account's daily count; more
         // come at the pace new cards were started lately.
         let added = pace.map_or(0, |p| {
             num::i64_usize(num::f64_i64((p * num::usize_f64(days)).round()))
@@ -699,7 +699,6 @@ impl App {
             habits,
             max_ivl: preset.max_interval,
             new_per_day: limit,
-            reviews_per_day: preset.reviews_per_day,
             learning_steps: scheduler::parse_steps(&preset.learning_steps)
                 .map_err(AppError::BadRequest)?
                 .len(),

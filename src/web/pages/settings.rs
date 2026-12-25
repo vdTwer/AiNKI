@@ -59,6 +59,10 @@ fn studying_section(u: &User) -> Markup {
         section.set id="studying" {
             div.set-about { h2 { "Studying" } p { "How a session runs." } }
             div.set-rows {
+                label.set-row title="In all namespaces together. New questions come in the order you wrote them; reviews have no limit." {
+                    span { "New questions a day" }
+                    input.short type="number" form="study" name="new_per_day" min="0" max=(study::MAX_NEW_PER_DAY) required value=(u.new_per_day);
+                }
                 (switch("prefs", "four_buttons", u.four_buttons, "Show Hard and Easy buttons"))
                 (switch("study", "confidence_check", u.confidence_check, "Ask whether I'm sure before the answer"))
                 label.set-row {
@@ -283,6 +287,8 @@ pub(crate) struct StudySettingsForm {
     pub(crate) catch_up: Option<String>,
     #[serde(default)]
     pub(crate) catch_up_reviews: String,
+    #[serde(default)]
+    pub(crate) new_per_day: String,
 }
 
 pub(crate) async fn study_settings_update(
@@ -308,6 +314,11 @@ pub(crate) async fn study_settings_update(
                 f.catch_up.is_some(),
                 f.catch_up_reviews.trim().parse().unwrap_or(u.catch_up_reviews),
                 f.confidence_check.is_some(),
+            )
+            .await?;
+            app.set_new_per_day(
+                u.id,
+                f.new_per_day.trim().parse().unwrap_or(u.new_per_day),
             )
             .await?;
             Ok(redirect_msg("/settings#studying", "Settings saved."))

@@ -428,6 +428,8 @@ async fn a_v1_database_upgrades_without_losing_anything() {
     assert!(user.auto_optimize);
     assert!(!user.catch_up && !user.confidence_check && !user.is_admin);
     assert_eq!((user.session_minutes, user.catch_up_reviews), (0, 100));
+    // The daily count of new questions comes from the presets in use.
+    assert_eq!(user.new_per_day, 20);
     assert_eq!(
         (user.quiet_from, user.quiet_to, user.invited_by),
         (None, None, None)

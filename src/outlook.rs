@@ -160,24 +160,15 @@ impl App {
             };
             by_deck.entry(deck).or_default().push((id, sched));
         }
-        let plans = decks
+        let active: Vec<&DeckSummary> =
+            decks.iter().filter(|s| s.deck.status.is_active()).collect();
+        let new_by_deck = portion_new(&active, &access.user);
+        let plans = active
             .iter()
-            .filter(|s| s.deck.status.is_active())
-            .filter_map(|s| {
+            .zip(new_by_deck)
+            .filter_map(|(s, new_cards)| {
                 let preset = presets.get(&s.deck.preset_id)?;
                 let params = book.for_deck(s.deck.id);
-                // Today's new cards are what the home offers; later days take
-                // the daily limit from what is left (none in catch-up mode).
-                let mut left = (s.new - s.new_today).max(0);
-                let mut new_cards = [0u32; DAYS];
-                new_cards[0] = u32::try_from(s.new_today.max(0)).unwrap_or(0);
-                if !access.user.catch_up {
-                    for n in &mut new_cards[1..] {
-                        let today = preset.new_per_day.clamp(0, left);
-                        left -= today;
-                        *n = u32::try_from(today).unwrap_or(0);
-                    }
-                }
                 let mut plan = || -> Result<DeckPlan> {
                     Ok(DeckPlan {
                         fsrs: scheduler::fsrs_for(params)?,
@@ -194,6 +185,39 @@ impl App {
             .await
             .map_err(|e| crate::error::AppError::Internal(e.into()))??)
     }
+}
+
+/// New cards per deck and day. Today's are what the home offers; later
+/// days portion the account's daily count over what is left, deck after
+/// deck (none in catch-up mode).
+fn portion_new(
+    active: &[&DeckSummary],
+    user: &crate::auth::User,
+) -> Vec<[u32; DAYS]> {
+    let mut left: Vec<i64> =
+        active.iter().map(|s| (s.new - s.new_today).max(0)).collect();
+    let mut new_by_deck: Vec<[u32; DAYS]> = active
+        .iter()
+        .map(|s| {
+            let mut days = [0u32; DAYS];
+            days[0] = u32::try_from(s.new_today.max(0)).unwrap_or(0);
+            days
+        })
+        .collect();
+    if !user.catch_up {
+        for day in 1..DAYS {
+            let mut budget = user.new_per_day.max(0);
+            for (l, days) in left.iter_mut().zip(&mut new_by_deck) {
+                let today = budget.min(*l);
+                budget -= today;
+                *l -= today;
+                if let Some(n) = days.get_mut(day) {
+                    *n = u32::try_from(today).unwrap_or(0);
+                }
+            }
+        }
+    }
+    new_by_deck
 }
 
 /// What one card adds: visits per day, and the first two moments of its

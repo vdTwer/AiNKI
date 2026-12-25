@@ -86,6 +86,8 @@ pub struct User {
     /// Catch-up mode: no new cards, at most `catch_up_reviews` a day.
     pub catch_up: bool,
     pub catch_up_reviews: i64,
+    /// New questions a day, across all namespaces.
+    pub new_per_day: i64,
     /// Ask "sure or not?" before showing the answer.
     pub confidence_check: bool,
     /// The account whose invite link made this one, if any.
@@ -809,16 +811,14 @@ async fn insert_template_presets(
 ) -> Result<()> {
     for t in presets::TEMPLATES {
         sqlx::query(
-            "INSERT INTO presets (user_id, name, description, desired_retention, new_per_day,
-                reviews_per_day, learning_steps, relearning_steps, max_interval, created_at, template)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO presets (user_id, name, description, desired_retention, learning_steps,
+                relearning_steps, max_interval, created_at, template)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(user_id)
         .bind(t.name)
         .bind(t.description)
         .bind(t.desired_retention)
-        .bind(t.new_per_day)
-        .bind(t.reviews_per_day)
         .bind(t.learning_steps)
         .bind(t.relearning_steps)
         .bind(t.max_interval)

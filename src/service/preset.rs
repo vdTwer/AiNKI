@@ -33,8 +33,6 @@ pub struct Preset {
     pub name: String,
     pub description: String,
     pub desired_retention: f64,
-    pub new_per_day: i64,
-    pub reviews_per_day: i64,
     pub learning_steps: String,
     pub relearning_steps: String,
     pub max_interval: i64,
@@ -65,8 +63,6 @@ pub struct PresetInput {
     pub name: Option<String>,
     pub description: Option<String>,
     pub desired_retention: Option<f64>,
-    pub new_per_day: Option<i64>,
-    pub reviews_per_day: Option<i64>,
     pub learning_steps: Option<String>,
     pub relearning_steps: Option<String>,
     pub max_interval: Option<i64>,
@@ -111,9 +107,6 @@ impl App {
                 "desired retention must be between 0.70 and 0.99",
             ));
         }
-        if p.new_per_day < 0 || p.reviews_per_day < 0 {
-            return Err(AppError::bad("daily limits can't be negative"));
-        }
         if p.max_interval < 1 {
             return Err(AppError::bad(
                 "maximum interval must be at least 1 day",
@@ -143,12 +136,6 @@ impl App {
         if let Some(v) = input.desired_retention {
             p.desired_retention = v;
         }
-        if let Some(v) = input.new_per_day {
-            p.new_per_day = v;
-        }
-        if let Some(v) = input.reviews_per_day {
-            p.reviews_per_day = v;
-        }
         if let Some(v) = input.learning_steps {
             p.learning_steps = v;
         }
@@ -171,7 +158,7 @@ impl App {
     /// # Errors
     ///
     /// - `Forbidden` if the token is read-only or limited to some decks.
-    /// - `BadRequest` if the template is unknown or a value is out of range (name, retention 0.70–0.99, limits,
+    /// - `BadRequest` if the template is unknown or a value is out of range (name, retention 0.70–0.99,
     ///   interval, time limit).
     /// - `Internal` if the database fails.
     pub async fn create_preset(
@@ -190,8 +177,6 @@ impl App {
             name: format!("{} (custom)", t.name),
             description: t.description.to_string(),
             desired_retention: t.desired_retention,
-            new_per_day: t.new_per_day,
-            reviews_per_day: t.reviews_per_day,
             learning_steps: t.learning_steps.to_string(),
             relearning_steps: t.relearning_steps.to_string(),
             max_interval: t.max_interval,
@@ -205,17 +190,14 @@ impl App {
         Self::apply_preset_input(&mut p, input);
         Self::validate_preset(&mut p)?;
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO presets (user_id, name, description, desired_retention, new_per_day,
-                reviews_per_day, learning_steps, relearning_steps, max_interval, created_at,
-                time_limit, typed_answers)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            "INSERT INTO presets (user_id, name, description, desired_retention, learning_steps,
+                relearning_steps, max_interval, created_at, time_limit, typed_answers)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         )
         .bind(p.user_id)
         .bind(&p.name)
         .bind(&p.description)
         .bind(p.desired_retention)
-        .bind(p.new_per_day)
-        .bind(p.reviews_per_day)
         .bind(&p.learning_steps)
         .bind(&p.relearning_steps)
         .bind(p.max_interval)
@@ -245,16 +227,14 @@ impl App {
         Self::apply_preset_input(&mut p, input);
         Self::validate_preset(&mut p)?;
         sqlx::query(
-            "UPDATE presets SET name = ?, description = ?, desired_retention = ?, new_per_day = ?,
-                reviews_per_day = ?, learning_steps = ?, relearning_steps = ?, max_interval = ?,
+            "UPDATE presets SET name = ?, description = ?, desired_retention = ?,
+                learning_steps = ?, relearning_steps = ?, max_interval = ?,
                 time_limit = ?, typed_answers = ?
              WHERE id = ? AND user_id = ?",
         )
         .bind(&p.name)
         .bind(&p.description)
         .bind(p.desired_retention)
-        .bind(p.new_per_day)
-        .bind(p.reviews_per_day)
         .bind(&p.learning_steps)
         .bind(&p.relearning_steps)
         .bind(p.max_interval)

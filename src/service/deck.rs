@@ -60,10 +60,15 @@ pub struct DeckSummary {
     /// Learning cards due now, or soon enough that studying shows them
     /// already (see `LEARN_AHEAD_SECS`).
     pub learning_due: i64,
-    /// Review cards due now, capped by the daily limit.
+    /// Review cards due now.
     pub review_due: i64,
-    /// New cards still allowed today.
+    /// New cards still to come today: this namespace's share of the
+    /// account's daily count, in the order studying draws them.
     pub new_today: i64,
+    /// New cards the account's daily count still allows today, in all
+    /// namespaces together.
+    #[serde(skip)]
+    pub new_left_today: i64,
     #[serde(skip)]
     pub new_done_today: i64,
     #[serde(skip)]
@@ -99,8 +104,8 @@ struct DoneToday {
 }
 
 impl DeckSummary {
-    /// A deck's counts from the per-state rows, capped by its preset's
-    /// daily limits.
+    /// A deck's counts from the per-state rows. New cards are allotted
+    /// afterwards, from the account's daily count.
     fn tally(
         deck: Deck,
         preset: Option<&Preset>,
@@ -117,6 +122,7 @@ impl DeckSummary {
             learning_due: 0,
             review_due: 0,
             new_today: 0,
+            new_left_today: 0,
             new_done_today: 0,
             review_done_today: 0,
         };
@@ -146,11 +152,6 @@ impl DeckSummary {
                 CardState::Review => s.review_done_today += d.cnt,
                 _ => {}
             }
-        }
-        if let Some(p) = preset {
-            s.new_today = (p.new_per_day - s.new_done_today).clamp(0, s.new);
-            s.review_due = (p.reviews_per_day - s.review_done_today)
-                .clamp(0, s.review_due);
         }
         s
     }
@@ -297,18 +298,76 @@ impl App {
                 DeckSummary::tally(deck, preset, &rows, &done)
             })
             .collect();
-        // Catch-up mode: no new cards, and one review budget for all decks.
         let user = &access.user;
+        // The daily count is the account's: new cards introduced today in
+        // any deck, seen through this token or not, use it up.
+        let new_done: i64 = done
+            .iter()
+            .filter(|d| d.state_before == CardState::New)
+            .map(|d| d.cnt)
+            .sum();
+        let left = if user.catch_up {
+            0
+        } else {
+            (user.new_per_day - new_done).max(0)
+        };
+        let ids: Vec<i64> = out.iter().map(|s| s.deck.id).collect();
+        let shares: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT deck_id, COUNT(*) FROM (
+                SELECT deck_id FROM cards
+                WHERE user_id = ? AND suspended = 0 AND state = 0 AND first_look_at IS NULL
+                  AND deck_id IN (SELECT value FROM json_each(?))
+                ORDER BY position, id LIMIT ?)
+             GROUP BY deck_id",
+        )
+        .bind(access.user_id())
+        .bind(id_list(&ids))
+        .bind(left)
+        .fetch_all(&self.db)
+        .await?;
+        for s in &mut out {
+            s.new_left_today = left;
+            s.new_today = shares
+                .iter()
+                .find(|(id, _)| *id == s.deck.id)
+                .map_or(0, |(_, n)| *n);
+        }
+        // Catch-up mode: no new cards, and one review budget for all decks.
         if user.catch_up {
             let done: i64 = out.iter().map(|s| s.review_done_today).sum();
             let mut budget = (user.catch_up_reviews - done).max(0);
             for s in &mut out {
-                s.new_today = 0;
                 s.review_due = s.review_due.min(budget);
                 budget -= s.review_due;
             }
         }
         Ok(out)
+    }
+
+    /// The decks a session draws from: all of them, or one. Studying one
+    /// deck alone, its new cards may use all of the daily count still left,
+    /// not only its share.
+    ///
+    /// # Errors
+    ///
+    /// `Internal` if the database fails.
+    pub async fn study_summaries(
+        &self,
+        access: &Access,
+        deck_id: Option<i64>,
+    ) -> Result<Vec<DeckSummary>> {
+        let all = self.deck_summaries(access).await?;
+        let Some(id) = deck_id else {
+            return Ok(all);
+        };
+        Ok(all
+            .into_iter()
+            .filter(|s| s.deck.id == id)
+            .map(|mut s| {
+                s.new_today = s.new.min(s.new_left_today);
+                s
+            })
+            .collect())
     }
 
     /// How far into today's session, in half cards: (done, total cards).
@@ -325,12 +384,7 @@ impl App {
         access: &Access,
         deck_id: Option<i64>,
     ) -> Result<(i64, i64)> {
-        let summaries: Vec<DeckSummary> = self
-            .deck_summaries(access)
-            .await?
-            .into_iter()
-            .filter(|s| deck_id.is_none_or(|id| s.deck.id == id))
-            .collect();
+        let summaries = self.study_summaries(access, deck_id).await?;
         let clock = access.user.clock();
 
         #[derive(sqlx::FromRow)]

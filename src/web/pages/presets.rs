@@ -21,7 +21,7 @@ pub(crate) async fn presets_page(
             (parent("/settings", "Settings"))
             h1 { "Presets" }
             p.lede {
-                "A preset sets how much you want to remember (desired retention) and your daily limits. "
+                "A preset sets how much you want to remember (desired retention) and the steps new questions take. How many new questions come a day is set once, in " a href="/settings#studying" { "Settings" } ". "
                 "Scheduling uses FSRS-6, which predicts when you would forget each question."
             }
             section.set {
@@ -56,7 +56,6 @@ pub(crate) async fn presets_page(
                 ul.set-rows.prose {
                     li { strong { "Desired retention" } " is the chance you still remember a question when it comes up. 90% suits most people. Higher costs a lot more time: 95% needs about twice the reviews of 90%. Below 80% you relearn too much." }
                     li { strong { "Learning steps" } " are short waits for new questions, such as 10m. Keep them under a day; longer gaps are FSRS's job." }
-                    li { strong { "Daily limits" } ": each new question leads to about 10 reviews in its first month, so keep the review limit at least 10 times the new-question limit." }
                     li { "After about 1,000 reviews, run " a href="/settings#fsrs" { "Optimize" } " in settings to fit FSRS to your own memory." }
                 }
             }
@@ -82,13 +81,6 @@ pub(crate) fn preset_sheet(
                 }
                 input #aim type="range" name="desired_retention" min="70" max="97" step="1" value=(aim) data-show=".aim-value";
                 @if let Some(c) = cost { (c) }
-            }
-        }
-        section.set {
-            div.set-about { h2 { "Daily limits" } }
-            div.set-rows {
-                label.set-row { span { "New questions per day" } input.short type="number" name="new_per_day" min="0" required value=(p.new_per_day); }
-                label.set-row { span { "Reviews per day" } input.short type="number" name="reviews_per_day" min="0" required value=(p.reviews_per_day); }
             }
         }
         section.set {
@@ -149,8 +141,6 @@ pub(crate) fn preset_draft(
         name: format!("{} (custom)", t.name),
         description: t.description.to_string(),
         desired_retention: t.desired_retention,
-        new_per_day: t.new_per_day,
-        reviews_per_day: t.reviews_per_day,
         learning_steps: t.learning_steps.to_string(),
         relearning_steps: t.relearning_steps.to_string(),
         max_interval: t.max_interval,
@@ -349,8 +339,6 @@ pub(crate) struct PresetForm {
     pub(crate) name: String,
     pub(crate) description: String,
     pub(crate) desired_retention: f64,
-    pub(crate) new_per_day: i64,
-    pub(crate) reviews_per_day: i64,
     pub(crate) learning_steps: String,
     pub(crate) relearning_steps: String,
     pub(crate) max_interval: i64,
@@ -366,8 +354,6 @@ impl PresetForm {
             description: Some(self.description),
             // Typed as a percent, stored as a probability.
             desired_retention: Some(self.desired_retention / 100.0),
-            new_per_day: Some(self.new_per_day),
-            reviews_per_day: Some(self.reviews_per_day),
             learning_steps: Some(self.learning_steps),
             relearning_steps: Some(self.relearning_steps),
             max_interval: Some(self.max_interval),
@@ -388,8 +374,6 @@ impl PresetForm {
             name: self.name.clone(),
             description: self.description.clone(),
             desired_retention: self.desired_retention / 100.0,
-            new_per_day: self.new_per_day,
-            reviews_per_day: self.reviews_per_day,
             learning_steps: self.learning_steps.clone(),
             relearning_steps: self.relearning_steps.clone(),
             max_interval: self.max_interval,
