@@ -13,8 +13,6 @@ pub struct Deck {
     pub user_id: i64,
     pub name: String,
     pub description: String,
-    pub preset_id: i64,
-    pub exam_date: Option<NaiveDate>,
     pub created_at: i64,
     pub status: DeckStatus,
 }
@@ -53,17 +51,29 @@ impl DeckStatus {
 pub struct DeckSummary {
     #[serde(flatten)]
     pub deck: Deck,
-    pub preset_name: String,
+    /// The recall its questions aim for on average; the account's aim for
+    /// new questions when it holds none.
+    pub aim: f64,
+    /// The nearest exam date one of its questions has, today or later.
+    pub exam_date: Option<NaiveDate>,
     pub total: i64,
     pub new: i64,
     pub suspended: i64,
     /// Learning cards due now, or soon enough that studying shows them
     /// already (see `LEARN_AHEAD_SECS`).
     pub learning_due: i64,
-    /// Review cards due now, capped by the daily limit.
+    /// Review cards due now.
     pub review_due: i64,
-    /// New cards still allowed today.
+    /// New cards still to come today: this namespace's share of the
+    /// account's daily count, in the order studying draws them.
     pub new_today: i64,
+    /// New cards the account's daily count still allows today, in all
+    /// namespaces together.
+    #[serde(skip)]
+    pub new_left_today: i64,
+    /// New cards asked to start now, which come past the count.
+    #[serde(skip)]
+    pub started_today: i64,
     #[serde(skip)]
     pub new_done_today: i64,
     #[serde(skip)]
@@ -88,6 +98,10 @@ struct StateCount {
     due_now: i64,
     /// Due within the learn-ahead window.
     due_soon: i64,
+    /// The recall aims added up, for the deck's average.
+    aim_sum: f64,
+    /// The nearest exam date from today on.
+    exam: Option<NaiveDate>,
 }
 
 /// Cards of one deck answered today, by the state they were in.
@@ -99,29 +113,37 @@ struct DoneToday {
 }
 
 impl DeckSummary {
-    /// A deck's counts from the per-state rows, capped by its preset's
-    /// daily limits.
+    /// A deck's counts from the per-state rows. New cards are allotted
+    /// afterwards, from the account's daily count.
     fn tally(
         deck: Deck,
-        preset: Option<&Preset>,
         rows: &[StateCount],
         done: &[DoneToday],
+        default_aim: f64,
     ) -> Self {
         let mut s = Self {
-            preset_name: preset
-                .map_or_else(Default::default, |p| p.name.clone()),
             deck,
+            aim: default_aim,
+            exam_date: None,
             total: 0,
             new: 0,
             suspended: 0,
             learning_due: 0,
             review_due: 0,
             new_today: 0,
+            new_left_today: 0,
+            started_today: 0,
             new_done_today: 0,
             review_done_today: 0,
         };
+        let mut aim_sum = 0.0;
         for r in rows.iter().filter(|r| r.deck_id == s.deck.id) {
             s.total += r.cnt;
+            aim_sum += r.aim_sum;
+            s.exam_date = match (s.exam_date, r.exam) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
             if r.suspended {
                 s.suspended += r.cnt;
                 continue;
@@ -138,6 +160,9 @@ impl DeckSummary {
                 CardState::Review => s.review_due += r.due_now,
             }
         }
+        if s.total > 0 {
+            s.aim = aim_sum / num::i64_f64(s.total);
+        }
         // New cards looked at today and not yet rated come as rows of their
         // own, also of state New: introduced today either way.
         for d in done.iter().filter(|d| d.deck_id == s.deck.id) {
@@ -146,11 +171,6 @@ impl DeckSummary {
                 CardState::Review => s.review_done_today += d.cnt,
                 _ => {}
             }
-        }
-        if let Some(p) = preset {
-            s.new_today = (p.new_per_day - s.new_done_today).clamp(0, s.new);
-            s.review_due = (p.reviews_per_day - s.review_done_today)
-                .clamp(0, s.review_due);
         }
         s
     }
@@ -200,6 +220,25 @@ impl App {
         .fetch_all(&self.db)
         .await?;
         Ok(all.into_iter().filter(|d| access.can_see_deck(d.id)).collect())
+    }
+
+    /// The recall each deck's questions aim for on average. A deck with no
+    /// questions is left out; callers take the account's aim for those.
+    ///
+    /// # Errors
+    ///
+    /// `Internal` if the database fails.
+    pub async fn deck_aims(
+        &self,
+        access: &Access,
+    ) -> Result<HashMap<i64, f64>> {
+        let rows: Vec<(i64, f64)> = sqlx::query_as(
+            "SELECT deck_id, AVG(desired_retention) FROM cards WHERE user_id = ? GROUP BY deck_id",
+        )
+        .bind(access.user_id())
+        .fetch_all(&self.db)
+        .await?;
+        Ok(rows.into_iter().collect())
     }
 
     /// The visible deck a card was most recently added to.
@@ -258,57 +297,196 @@ impl App {
         access: &Access,
     ) -> Result<Vec<DeckSummary>> {
         let decks = self.decks(access).await?;
-        let presets: HashMap<i64, Preset> = self
-            .list_presets(access)
-            .await?
-            .into_iter()
-            .map(|p| (p.id, p))
-            .collect();
         let clock = access.user.clock();
         let rows: Vec<StateCount> = sqlx::query_as(
             "SELECT deck_id, state, suspended, first_look_at IS NOT NULL AS looked, COUNT(*) AS cnt,
-                    SUM(due <= ?) AS due_now, SUM(due <= ?) AS due_soon
+                    SUM(due <= ?) AS due_now, SUM(due <= ?) AS due_soon,
+                    TOTAL(desired_retention) AS aim_sum,
+                    MIN(CASE WHEN exam_date >= ? THEN exam_date END) AS exam
              FROM cards WHERE user_id = ? GROUP BY deck_id, state, suspended, looked",
         )
         .bind(clock.now)
         .bind(clock.now + LEARN_AHEAD_SECS)
+        .bind(clock.today().format("%Y-%m-%d").to_string())
         .bind(access.user_id())
         .fetch_all(&self.db)
         .await?;
         let done: Vec<DoneToday> = sqlx::query_as(
             "SELECT deck_id, state_before, COUNT(DISTINCT card_id) AS cnt FROM review_log
-             WHERE user_id = ? AND reviewed_at >= ? AND rating > 0 AND source != 'import'
+             WHERE user_id = ?1 AND reviewed_at >= ?2 AND rating > 0 AND source != 'import'
+               AND (state_before != 0 OR card_id NOT IN (SELECT id FROM cards WHERE user_id = ?1 AND start_now = 1))
              GROUP BY deck_id, state_before
              UNION ALL
              SELECT deck_id, 0, COUNT(*) FROM cards
-             WHERE user_id = ? AND state = 0 AND first_look_at >= ?
+             WHERE user_id = ?1 AND state = 0 AND first_look_at >= ?2 AND start_now = 0
              GROUP BY deck_id",
         )
         .bind(access.user_id())
         .bind(clock.start_of_today())
-        .bind(access.user_id())
-        .bind(clock.start_of_today())
         .fetch_all(&self.db)
         .await?;
+        let user = &access.user;
         let mut out: Vec<DeckSummary> = decks
             .into_iter()
             .map(|deck| {
-                let preset = presets.get(&deck.preset_id);
-                DeckSummary::tally(deck, preset, &rows, &done)
+                DeckSummary::tally(deck, &rows, &done, user.desired_retention)
             })
             .collect();
+        // The daily count is the account's: new cards introduced today in
+        // any deck, seen through this token or not, use it up.
+        let new_done: i64 = done
+            .iter()
+            .filter(|d| d.state_before == CardState::New)
+            .map(|d| d.cnt)
+            .sum();
+        let left = if user.catch_up {
+            0
+        } else {
+            (user.new_per_day - new_done).max(0)
+        };
+        let ids: Vec<i64> = out.iter().map(|s| s.deck.id).collect();
+        // Those asked to start now come on top of the count.
+        let shares: Vec<(i64, i64, i64)> = sqlx::query_as(
+            "SELECT deck_id, SUM(start_now = 0), SUM(start_now) FROM (
+                SELECT deck_id, 1 AS start_now FROM cards
+                WHERE user_id = ?1 AND suspended = 0 AND state = 0 AND first_look_at IS NULL
+                  AND start_now = 1 AND deck_id IN (SELECT value FROM json_each(?2))
+                UNION ALL
+                SELECT deck_id, 0 FROM (
+                  SELECT deck_id FROM cards
+                  WHERE user_id = ?1 AND suspended = 0 AND state = 0 AND first_look_at IS NULL
+                    AND start_now = 0 AND deck_id IN (SELECT value FROM json_each(?2))
+                  ORDER BY position, id LIMIT ?3))
+             GROUP BY deck_id",
+        )
+        .bind(access.user_id())
+        .bind(id_list(&ids))
+        .bind(left)
+        .fetch_all(&self.db)
+        .await?;
+        for s in &mut out {
+            let (counted, started) = shares
+                .iter()
+                .find(|(id, ..)| *id == s.deck.id)
+                .map_or((0, 0), |(_, c, n)| (*c, *n));
+            s.new_left_today = left;
+            s.started_today = started;
+            s.new_today = counted + s.started_today;
+        }
         // Catch-up mode: no new cards, and one review budget for all decks.
-        let user = &access.user;
         if user.catch_up {
             let done: i64 = out.iter().map(|s| s.review_done_today).sum();
             let mut budget = (user.catch_up_reviews - done).max(0);
             for s in &mut out {
-                s.new_today = 0;
                 s.review_due = s.review_due.min(budget);
                 budget -= s.review_due;
             }
         }
         Ok(out)
+    }
+
+    /// The decks a session draws from: all of them, or one. Studying one
+    /// deck alone, its new cards may use all of the daily count still left,
+    /// not only its share.
+    ///
+    /// # Errors
+    ///
+    /// `Internal` if the database fails.
+    pub async fn study_summaries(
+        &self,
+        access: &Access,
+        deck_id: Option<i64>,
+    ) -> Result<Vec<DeckSummary>> {
+        let all = self.deck_summaries(access).await?;
+        let Some(id) = deck_id else {
+            return Ok(all);
+        };
+        Ok(all
+            .into_iter()
+            .filter(|s| s.deck.id == id)
+            .map(|mut s| {
+                s.new_today = (s.new - s.started_today).min(s.new_left_today)
+                    + s.started_today;
+                s
+            })
+            .collect())
+    }
+
+    /// When a new card would first come up, in days from today (0 is
+    /// today), going by the account's daily count and the cards written
+    /// before it; one asked to start now starts today. `None` when it isn't
+    /// waiting (not new, looked at already, resting) or no new cards come at
+    /// all.
+    ///
+    /// # Errors
+    ///
+    /// `Internal` if the database fails.
+    pub async fn start_day(
+        &self,
+        access: &Access,
+        card: &Card,
+    ) -> Result<Option<i64>> {
+        if card.card_state() != CardState::New
+            || card.first_look_at.is_some()
+            || card.suspended
+        {
+            return Ok(None);
+        }
+        if card.start_now {
+            return Ok(Some(0));
+        }
+        let summaries = self.deck_summaries(access).await?;
+        let left = summaries.first().map_or(0, |s| s.new_left_today);
+        let ids: Vec<i64> = summaries.iter().map(|s| s.deck.id).collect();
+        let ahead: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM cards
+             WHERE user_id = ? AND suspended = 0 AND state = 0 AND first_look_at IS NULL
+               AND start_now = 0 AND deck_id IN (SELECT value FROM json_each(?))
+               AND (position < ? OR (position = ? AND id < ?))",
+        )
+        .bind(access.user_id())
+        .bind(id_list(&ids))
+        .bind(card.position)
+        .bind(card.position)
+        .bind(card.id)
+        .fetch_one(&self.db)
+        .await?;
+        let per_day = access.user.new_per_day;
+        Ok(if ahead < left {
+            Some(0)
+        } else if per_day <= 0 || access.user.catch_up {
+            None
+        } else {
+            Some(1 + (ahead - left) / per_day)
+        })
+    }
+
+    /// Start a new card today, past the daily count: it comes first among
+    /// the new ones and uses none of the count.
+    ///
+    /// # Errors
+    ///
+    /// - `Forbidden` if the token is read-only.
+    /// - `NotFound` if the card isn't the user's or lies outside the token's decks.
+    /// - `BadRequest` if it isn't new any more.
+    /// - `Internal` if the database fails.
+    pub async fn start_now(&self, access: &Access, id: i64) -> Result<()> {
+        access.require_write()?;
+        let card = self.card(access, id).await?;
+        if card.card_state() != CardState::New || card.first_look_at.is_some() {
+            return Err(AppError::bad(
+                "this question is being learned already",
+            ));
+        }
+        sqlx::query(
+            "UPDATE cards SET start_now = 1, updated_at = ? WHERE id = ? AND user_id = ?",
+        )
+        .bind(now())
+        .bind(id)
+        .bind(access.user_id())
+        .execute(&self.db)
+        .await?;
+        Ok(())
     }
 
     /// How far into today's session, in half cards: (done, total cards).
@@ -325,12 +503,7 @@ impl App {
         access: &Access,
         deck_id: Option<i64>,
     ) -> Result<(i64, i64)> {
-        let summaries: Vec<DeckSummary> = self
-            .deck_summaries(access)
-            .await?
-            .into_iter()
-            .filter(|s| deck_id.is_none_or(|id| s.deck.id == id))
-            .collect();
+        let summaries = self.study_summaries(access, deck_id).await?;
         let clock = access.user.clock();
 
         #[derive(sqlx::FromRow)]
@@ -392,7 +565,6 @@ impl App {
     /// # Errors
     ///
     /// - `Forbidden` if the token is read-only or limited to some decks.
-    /// - `NotFound` if the preset isn't the user's (when one is given).
     /// - `BadRequest` if the name is empty or too long.
     /// - `Conflict` if another deck already has the name.
     /// - `Internal` if the database fails.
@@ -401,7 +573,6 @@ impl App {
         access: &Access,
         name: &str,
         description: &str,
-        preset_id: Option<i64>,
     ) -> Result<Deck> {
         access.require_write()?;
         access.require_all_decks()?;
@@ -416,18 +587,13 @@ impl App {
                 "a deck called '{name}' already exists"
             )));
         }
-        let preset_id = match preset_id {
-            Some(id) => self.preset(access, id).await?.id,
-            None => self.default_preset_id(access.user_id()).await?,
-        };
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO decks (user_id, name, description, preset_id, created_at)
-             VALUES (?, ?, ?, ?, ?) RETURNING id",
+            "INSERT INTO decks (user_id, name, description, created_at)
+             VALUES (?, ?, ?, ?) RETURNING id",
         )
         .bind(access.user_id())
         .bind(name)
         .bind(description.trim())
-        .bind(preset_id)
         .bind(now())
         .fetch_one(&self.db)
         .await?;
@@ -455,36 +621,28 @@ impl App {
             return Ok((d, false));
         }
         if !path.is_empty() {
-            return Ok((
-                self.create_deck(access, &path, "", None).await?,
-                true,
-            ));
+            return Ok((self.create_deck(access, &path, "").await?, true));
         }
         // The top level: a namespace with no name, made the first time
         // something is written there.
         access.require_write()?;
         access.require_all_decks()?;
-        let preset = self.default_preset_id(access.user_id()).await?;
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO decks (user_id, name, description, preset_id, created_at)
-             VALUES (?, '', '', ?, ?) RETURNING id",
+            "INSERT INTO decks (user_id, name, description, created_at)
+             VALUES (?, '', '', ?) RETURNING id",
         )
         .bind(access.user_id())
-        .bind(preset)
         .bind(now())
         .fetch_one(&self.db)
         .await?;
         Ok((self.deck(access, id).await?, true))
     }
 
-    /// `exam_date`: `Some("")` clears it.
-    ///
     /// # Errors
     ///
     /// - `Forbidden` if the token is read-only.
     /// - `NotFound` if the deck isn't the user's or lies outside the token's decks.
-    /// - `NotFound` if the preset isn't the user's (when one is given).
-    /// - `BadRequest` if the name is empty or too long, or the exam date isn't `YYYY-MM-DD`.
+    /// - `BadRequest` if the name is empty or too long.
     /// - `Conflict` if another deck already has the name.
     /// - `Internal` if the database fails.
     pub async fn update_deck(
@@ -493,8 +651,6 @@ impl App {
         id: i64,
         name: Option<&str>,
         description: Option<&str>,
-        preset_id: Option<i64>,
-        exam_date: Option<&str>,
     ) -> Result<Deck> {
         access.require_write()?;
         let mut deck = self.deck(access, id).await?;
@@ -517,19 +673,6 @@ impl App {
             check_len("description", d, MAX_DESCRIPTION)?;
             deck.description = d.trim().to_string();
         }
-        if let Some(p) = preset_id {
-            deck.preset_id = self.preset(access, p).await?.id;
-        }
-        if let Some(e) = exam_date {
-            let e = e.trim();
-            deck.exam_date = if e.is_empty() {
-                None
-            } else {
-                Some(NaiveDate::parse_from_str(e, "%Y-%m-%d").map_err(
-                    |_| AppError::bad("exam date must look like 2026-12-31"),
-                )?)
-            };
-        }
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
         let renamed: bool = sqlx::query_scalar(
             "SELECT name != ? FROM decks WHERE id = ? AND user_id = ?",
@@ -546,12 +689,10 @@ impl App {
             Vec::new()
         };
         sqlx::query(
-            "UPDATE decks SET name = ?, description = ?, preset_id = ?, exam_date = ? WHERE id = ? AND user_id = ?",
+            "UPDATE decks SET name = ?, description = ? WHERE id = ? AND user_id = ?",
         )
         .bind(&deck.name)
         .bind(&deck.description)
-        .bind(deck.preset_id)
-        .bind(deck.exam_date)
         .bind(id)
         .bind(access.user_id())
         .execute(&mut *tx)

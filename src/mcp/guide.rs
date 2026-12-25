@@ -112,6 +112,10 @@ No answer yet? Leave the back empty: that is an open question (see guide('flow')
 Where questions go: inside the doc that explains them when there is one (see guide('docs')), so a miss \
 leads back to the passage; else add_questions into a fitting namespace path.
 
+Settings: each question can carry its own aim (0.70-0.99, the chance of recall it is scheduled for; 0.9 \
+unless set), exam date, time limit and typed answers. Leave them out unless the person asks; for many at \
+once use set_question_settings.
+
 Before writing, show the person the draft: each front and back, the namespace or doc, and anything you \
 could not verify. Write only once they agree.";
 
@@ -198,7 +202,10 @@ person, and how often they were right when they felt sure.
 - get_coach_advice: the rule-based coach's notes, most important first. Pass on the first one or two in \
 your own words when it fits; never change settings unless asked.
 - get_stats: counts, today's reviews, 30-day recall, streak, the load ahead.
-- get_workload: what a preset's recall aim would cost per day, from the person's own memory and speed.
+- get_workload: what different recall aims would cost per day, from the person's own memory and speed.
+- set_question_settings: a question's aim (the chance of recall it is scheduled for; 0.9 unless set), an \
+exam date (nothing is scheduled past it), a time limit and typed answers, for some questions, a doc or a \
+namespace at once. Set only what the person asks for: most questions need none.
 - optimize_fsrs: fits FSRS to the person's history. Worth it after about 1000 reviews, then monthly.
 
 Docs help too: an open question with nothing near it (readiness 'alone') becomes ready sooner once its \

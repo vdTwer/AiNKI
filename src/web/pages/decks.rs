@@ -7,79 +7,8 @@
 )]
 use crate::web::*;
 
-pub(crate) fn preset_select(
-    presets: &[crate::service::Preset],
-    selected: Option<i64>,
-) -> Markup {
-    html! {
-        select name="preset_id" {
-            @for p in presets {
-                option value=(p.id) selected[Some(p.id) == selected] {
-                    (p.name) " · " (format!("{:.0}%", p.desired_retention * 100.0))
-                }
-            }
-        }
-    }
-}
-
-/// What a built-in preset is for, as a goal: "Pass an exam on a date".
-pub(crate) fn goal_words(template: Option<&str>) -> Option<&'static str> {
-    Some(match template? {
-        "standard" => "Learn it for the long run",
-        "exam" => "Pass an exam on a date",
-        "language" => "Many small questions, like vocabulary",
-        "relaxed" => "Learn on a small time budget",
-        "maintenance" => "Keep what I already know",
-        _ => return None,
-    })
-}
-
-/// A merged namespace picks a preset by what it is for. Presets made by
-/// hand are offered by name after the goals.
-pub(crate) fn goal_picker(
-    presets: &[crate::service::Preset],
-    selected: Option<i64>,
-) -> Markup {
-    let order = ["standard", "exam", "language", "relaxed", "maintenance"];
-    let mut sorted: Vec<&crate::service::Preset> = presets.iter().collect();
-    sorted.sort_by_key(|p| {
-        p.template
-            .as_deref()
-            .and_then(|t| order.iter().position(|o| *o == t))
-            .unwrap_or(order.len())
-    });
-    html! {
-        section.set.goals {
-            div.set-about {
-                h2 { "What is this namespace for?" }
-                p { "Sets how much you keep and how many new questions come a day. You can change it later. " a href="/presets" { "About presets" } }
-            }
-            fieldset.set-rows {
-                legend.sr-only { "What is this namespace for?" }
-                @for p in sorted {
-                    label.choice {
-                        input type="radio" name="preset_id" value=(p.id) checked[Some(p.id) == selected];
-                        span.name { (goal_words(p.template.as_deref()).unwrap_or(&p.name)) }
-                        span.meta {
-                            (format!("{:.0}%", p.desired_retention * 100.0)) " remembered · "
-                            @if p.new_per_day == 0 { "no new questions" } @else { (count(p.new_per_day, "new question")) " a day" }
-                            @if goal_words(p.template.as_deref()).is_some() { " · " (p.name) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// A namespace's fields as sections: its path and description, then its
-/// schedule.
-pub(crate) fn deck_sheet(
-    deck: &crate::service::Deck,
-    presets: &[crate::service::Preset],
-    selected: Option<i64>,
-) -> Markup {
-    let exam = deck.exam_date.map_or_else(String::new, |d| d.to_string());
+/// A namespace's fields: its path and description.
+pub(crate) fn deck_sheet(deck: &crate::service::Deck) -> Markup {
     html! {
         section.set {
             div.set-about { h2 { "Namespace" } p { "Its path, and what it is for if you like. A new path renames or moves it, with its questions and docs." } }
@@ -92,15 +21,6 @@ pub(crate) fn deck_sheet(
                 }
             }
         }
-        section.set {
-            div.set-about { h2 { "Schedule" } p { "With an exam date, reviews bunch up so you peak on the day." } }
-            div.set-rows.set-pair {
-                label.set-field { "Preset" (preset_select(presets, selected)) }
-                label.set-field { "Exam date"
-                    input type="date" name="exam_date" value=(exam);
-                }
-            }
-        }
     }
 }
 
@@ -109,8 +29,6 @@ pub(crate) struct DeckEditForm {
     pub(crate) name: String,
     #[serde(default)]
     pub(crate) description: String,
-    pub(crate) preset_id: Option<i64>,
-    pub(crate) exam_date: Option<String>,
 }
 
 impl DeckEditForm {
@@ -121,10 +39,6 @@ impl DeckEditForm {
             user_id,
             name: self.name.clone(),
             description: self.description.clone(),
-            preset_id: self.preset_id.unwrap_or(0),
-            exam_date: self.exam_date.as_deref().and_then(|e| {
-                chrono::NaiveDate::parse_from_str(e.trim(), "%Y-%m-%d").ok()
-            }),
             created_at: 0,
             status: crate::service::DeckStatus::Active,
         }
@@ -136,26 +50,9 @@ impl DeckEditForm {
 pub(crate) fn deck_merge_view(
     user: &User,
     decks: &[crate::service::DeckSummary],
-    presets: &[crate::service::Preset],
     draft: &DeckMergeForm,
     error: Option<&str>,
 ) -> Markup {
-    let selected = draft
-        .preset_id
-        .or_else(|| {
-            draft
-                .decks
-                .first()
-                .and_then(|id| decks.iter().find(|d| d.deck.id == *id))
-                .map(|d| d.deck.preset_id)
-        })
-        .or_else(|| {
-            presets
-                .iter()
-                .find(|p| p.template.as_deref() == Some("standard"))
-                .map(|p| p.id)
-        })
-        .or_else(|| presets.first().map(|p| p.id));
     layout_in(
         Nav::Library,
         "Merge namespaces",
@@ -191,7 +88,6 @@ pub(crate) fn deck_merge_view(
                             }
                         }
                     }
-                    (goal_picker(presets, selected))
                     section.set {
                         div.set-about { h2 { "Progress" } p { "What happens to the questions and the old namespaces." } }
                         div.set-rows {
@@ -216,7 +112,6 @@ pub(crate) struct DeckMergeForm {
     pub(crate) name: String,
     #[serde(default)]
     pub(crate) description: String,
-    pub(crate) preset_id: Option<i64>,
     pub(crate) keep_progress: Option<String>,
     pub(crate) delete_sources: Option<String>,
 }
@@ -234,12 +129,11 @@ pub(crate) async fn deck_merge_page(
 ) -> WebResult {
     let access = user.access();
     let decks = app.deck_summaries(&access).await?;
-    let presets = app.list_presets(&access).await?;
     let draft = DeckMergeForm {
         decks: q.with.into_iter().collect(),
         ..Default::default()
     };
-    Ok(deck_merge_view(&user.0, &decks, &presets, &draft, None).into_response())
+    Ok(deck_merge_view(&user.0, &decks, &draft, None).into_response())
 }
 
 pub(crate) async fn deck_merge(
@@ -252,7 +146,6 @@ pub(crate) async fn deck_merge(
         sources: f.decks.clone(),
         name: f.name.clone(),
         description: f.description.clone(),
-        preset_id: f.preset_id,
         keep_progress: f.keep_progress.is_some(),
         delete_sources: f.delete_sources.is_some(),
     };
@@ -280,14 +173,7 @@ pub(crate) async fn deck_merge(
         Err(e) => {
             let msg = fixable(&e).ok_or(e)?;
             let decks = app.deck_summaries(&access).await?;
-            let presets = app.list_presets(&access).await?;
-            Ok(form_again(deck_merge_view(
-                &user.0,
-                &decks,
-                &presets,
-                &f,
-                Some(&msg),
-            )))
+            Ok(form_again(deck_merge_view(&user.0, &decks, &f, Some(&msg))))
         }
     }
 }
@@ -311,10 +197,10 @@ pub(crate) async fn deck_page(
 ) -> WebResult {
     let access = user.access();
     let summary = app
-        .deck_summaries(&access)
+        .study_summaries(&access, Some(id))
         .await?
         .into_iter()
-        .find(|d| d.deck.id == id)
+        .next()
         .ok_or(AppError::NotFound)?;
     let page = q.page.unwrap_or(0).max(0);
     let per_page = DECK_PAGE_SIZE;
@@ -333,16 +219,15 @@ pub(crate) async fn deck_page(
     let d = &summary.deck;
     let docs_filter =
         crate::service::DocFilter { deck_id: Some(id), tag: None };
-    let (flagged, stats, params, preset, mut docs) = tokio::try_join!(
+    let (flagged, stats, mut docs) = tokio::try_join!(
         app.attention(&access, Some(id)),
         app.stats(&access, Some(id)),
-        app.deck_params(&access, id),
-        app.preset(&access, d.preset_id),
         app.docs(&access, &docs_filter),
     )?;
     docs.sort_by_key(|d| d.title.to_lowercase());
     let attention = num::usize_i64(flagged.len());
-    let decay = scheduler::decay_for(&params).map_err(AppError::from)?;
+    let decay =
+        scheduler::decay_for(&user.0.params()).map_err(AppError::from)?;
     let recall = stats.average_retrievability;
     let base = format!(
         "/decks/{id}?q={}&state={}",
@@ -357,8 +242,8 @@ pub(crate) async fn deck_page(
             (flash(msg.as_deref()))
             // On desktops: the deck and its one action on the left, its
             // settings beside it, the rest in a menu.
-            (deck_hero(&user.0, &summary, attention, recall, preset.new_per_day))
-            (deck_cards(&user.0, id, &q, &cards, decay, preset.desired_retention, total, page, &base))
+            (deck_hero(&user.0, &summary, attention, recall))
+            (deck_cards(&user.0, id, &q, &cards, decay, total, page, &base))
             @if !docs.is_empty() { (deck_docs(id, &docs)) }
         },
     )
@@ -372,7 +257,6 @@ fn deck_hero(
     summary: &DeckSummary,
     attention: i64,
     recall: Option<f64>,
-    new_a_day: i64,
 ) -> Markup {
     let (d, id) = (&summary.deck, summary.deck.id);
     let parts = deck_parts(&d.name);
@@ -404,10 +288,10 @@ fn deck_hero(
                     }
                 }
             }
-            @if !d.description.is_empty() || d.exam_date.is_some() {
+            @if !d.description.is_empty() || summary.exam_date.is_some() {
                 p.muted.deck-about {
                     (d.description)
-                    @if let Some(exam) = &d.exam_date { " Exam " (exam_words(user, *exam)) "." }
+                    @if let Some(exam) = &summary.exam_date { " Exam " (exam_words(user, *exam)) "." }
                 }
             }
             @if !d.status.is_active() { p.rest-note.muted { (rest_words(d.status)) } }
@@ -415,10 +299,10 @@ fn deck_hero(
                 div { dt { "Questions" } dd { (format::number(summary.total)) } }
                 div.recall { dt { "Recall" } dd { a href=(format!("/stats?deck={id}")) title="This namespace's stats" { (format::percent(recall)) } } }
                 div { dt { "Due today" } dd { (format::number(summary.learning_due + summary.review_due)) } }
-                div { dt { "New a day" } dd { a href=(format!("/presets/{}", d.preset_id)) title=(format!("Set by the preset {}", summary.preset_name)) { (format::number(new_a_day)) } } }
+                div { dt { "New today" } dd { a href="/settings#studying" title=(format!("{} a day in all namespaces, set in Settings", count(user.new_per_day, "new question"))) { (format::number(summary.new_today)) } } }
             }
             @if attention > 0 {
-                p.deck-look.small { a.go href=(format!("/attention?deck={id}")) { (count(attention, "card")) " " (format::agree(attention, "needs", "need")) " a look" } }
+                p.deck-look.small { a.go href=(format!("/attention?deck={id}")) { (count(attention, "question")) " " (format::agree(attention, "needs", "need")) " a look" } }
             }
         }
     }
@@ -431,7 +315,6 @@ fn deck_cards(
     q: &DeckQuery,
     cards: &[Card],
     decay: f32,
-    aim: f64,
     total: i64,
     page: i64,
     base: &str,
@@ -469,7 +352,7 @@ fn deck_cards(
                         span.front { @if c.front.is_empty() { "[image]" } @else { (truncate(&c.front, 60)) } }
                         span.back { (truncate(&c.back, 60)) }
                         @let pct = r.map_or(0.0, |r| f64::from(r) * 100.0);
-                        span.recall-bar.low[r.is_some_and(|r| f64::from(r) < aim)] role="img" aria-label=(r.map_or_else(|| "New".to_string(), |r| format!("Recall {}", format::percent(Some(f64::from(r)))))) title=(r.map_or_else(|| "New".to_string(), |r| format!("Recall now {}", format::percent(Some(f64::from(r)))))) {
+                        span.recall-bar.low[r.is_some_and(|r| f64::from(r) < c.desired_retention)] role="img" aria-label=(r.map_or_else(|| "New".to_string(), |r| format!("Recall {}", format::percent(Some(f64::from(r)))))) title=(r.map_or_else(|| "New".to_string(), |r| format!("Recall now {}", format::percent(Some(f64::from(r)))))) {
                             span style=(format!("width: {pct:.0}%")) {}
                         }
                         @let due_today = !c.suspended && c.card_state() != CardState::New && clock.date_of(c.due) <= clock.today();
@@ -529,7 +412,9 @@ pub(crate) async fn deck_edit_view(
 ) -> Result<Markup, AppError> {
     let access = Access::web(user.clone());
     let deck = app.deck(&access, id).await?;
-    let presets = app.list_presets(&access).await?;
+    let held = num::usize_i64(
+        app.question_ids(&access, &Questions::Namespace(id)).await?.len(),
+    );
     let shares = app.outgoing_shares(&access, id).await?;
     let shown = draft.unwrap_or(&deck);
     Ok(layout_in(
@@ -542,8 +427,20 @@ pub(crate) async fn deck_edit_view(
             h1.page-title { "Edit namespace" }
             (form_error(error))
             form.deck-form method="post" action=(format!("/decks/{id}/edit")) {
-                (deck_sheet(shown, &presets, Some(shown.preset_id)))
+                (deck_sheet(shown))
                 div.form-foot.set-foot { button.btn.primary type="submit" { "Save" } a href=(format!("/decks/{id}")) { "Cancel" } }
+            }
+            @if held > 0 {
+                form.deck-form #settings method="post" action=(format!("/decks/{id}/settings")) {
+                    section.set {
+                        div.set-about {
+                            h2 { "Its questions" }
+                            p { "How " (count(held, "question")) " here and in the namespaces under it are asked. What you leave as it is stays as each question has it." }
+                        }
+                        div.set-rows { (settings_fields(None)) }
+                    }
+                    div.form-foot.set-foot { button.btn.primary type="submit" { "Set for all " (count(held, "question")) } }
+                }
             }
             (deck_more(&deck, &shares))
         },
@@ -613,6 +510,30 @@ fn deck_more(deck: &Deck, shares: &[crate::share::OutgoingShare]) -> Markup {
     }
 }
 
+/// Settings for every question of a namespace and those under it.
+pub(crate) async fn deck_settings(
+    State(app): State<AppState>,
+    user: WebUser,
+    Path(id): Path<i64>,
+    Form(f): Form<AskedForm>,
+) -> WebResult {
+    let back = format!("/decks/{id}/edit#settings");
+    or_back(
+        back.clone(),
+        async {
+            let n = app
+                .set_question_settings(
+                    &user.access(),
+                    &Questions::Namespace(id),
+                    &f.settings(false)?,
+                )
+                .await?;
+            Ok(redirect_msg(back, &settings_saved(n)))
+        }
+        .await,
+    )
+}
+
 pub(crate) async fn deck_edit_page(
     State(app): State<AppState>,
     user: WebUser,
@@ -631,14 +552,7 @@ pub(crate) async fn deck_update(
     Form(f): Form<DeckEditForm>,
 ) -> WebResult {
     let result = app
-        .update_deck(
-            &user.access(),
-            id,
-            Some(&f.name),
-            Some(&f.description),
-            f.preset_id,
-            Some(f.exam_date.as_deref().unwrap_or("")),
-        )
+        .update_deck(&user.access(), id, Some(&f.name), Some(&f.description))
         .await;
     match result {
         Ok(_) => {

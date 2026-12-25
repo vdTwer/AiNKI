@@ -30,7 +30,7 @@ async fn autosave(
 async fn a_doc_is_made_written_and_saved() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let deck = app.create_deck(&a, "Biology", "").await.unwrap();
     let cookie = login_cookie(&app, "kolja").await;
 
     let res =
@@ -159,7 +159,7 @@ async fn a_doc_is_made_written_and_saved() {
 async fn questions_keep_their_markup_on_the_doc_page() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    app.create_deck(&a, "Biology", "", None).await.unwrap();
+    app.create_deck(&a, "Biology", "").await.unwrap();
     let cookie = login_cookie(&app, "kolja").await;
     let res =
         submit(&app, &cookie, "/docs/new", "path=Biology%3A%3ALeaves").await;
@@ -201,7 +201,7 @@ async fn other_peoples_docs_stay_out_of_reach() {
     let app = app().await;
     let a = user(&app, "kolja").await;
     let m = user(&app, "mallory").await;
-    let deck = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let deck = app.create_deck(&a, "Biology", "").await.unwrap();
     let doc = app.create_doc(&a, deck.id, "Secret", "mine").await.unwrap();
     let theirs = login_cookie(&app, "mallory").await;
     let res = send(&app, get(&format!("/docs/{}", doc.id), &theirs)).await;
@@ -324,7 +324,7 @@ async fn an_answerless_card_is_an_open_question_answered_in_library() {
 async fn a_miss_shows_its_passage_and_the_way_into_the_doc() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let deck = app.create_deck(&a, "Biology", "").await.unwrap();
     let cookie = login_cookie(&app, "kolja").await;
     let doc = app
         .create_doc(
@@ -383,7 +383,7 @@ async fn a_miss_shows_its_passage_and_the_way_into_the_doc() {
 async fn all_done_offers_ready_open_questions() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let deck = app.create_deck(&a, "Biology", "").await.unwrap();
     let cookie = login_cookie(&app, "kolja").await;
     app.create_doc(
         &a,
@@ -414,7 +414,7 @@ async fn all_done_offers_ready_open_questions() {
 async fn a_docs_more_shows_what_you_remember() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let deck = app.create_deck(&a, "Biology", "").await.unwrap();
     let cookie = login_cookie(&app, "kolja").await;
     let doc = app
         .create_doc(

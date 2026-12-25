@@ -5,10 +5,9 @@ AiNKI is one Rust binary. `src/service/` holds everything a user can do; the web
 ## Server
 
 - `src/main.rs`: configuration from the environment, the admin commands, startup.
-- `src/service/`: everything a user can do, one file per area (presets, decks, cards, studying, stats, settings), each with its types.
+- `src/service/`: everything a user can do, one file per area (decks, cards, docs, open questions, studying, stats, settings), each with its types.
 - `src/scheduler.rs`: the card lifecycle around FSRS (learning steps, day boundaries, fuzz, exam caps).
-- `src/tuning.rs`: the optimizer, per-preset parameters, the monthly run, workload simulation and calibration.
-- `src/presets.rs`: the built-in presets and why they look the way they do.
+- `src/tuning.rs`: the optimizer, the monthly run, workload simulation and calibration.
 - `src/cloze.rs`: clozes, learned part by part (and how older multicards became clozes).
 - `src/study.rs`: quiet hours, breaks, catch-up mode and the sure check.
 - `src/breaks.rs`: when a study break is due, learned from each user's own rhythm.

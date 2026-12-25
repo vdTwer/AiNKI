@@ -10,8 +10,8 @@ use crate::{
 async fn titles_are_unique_per_deck_only() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
-    let chem = app.create_deck(&a, "Chemistry", "", None).await.unwrap();
+    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
+    let chem = app.create_deck(&a, "Chemistry", "").await.unwrap();
     let atp = app.create_doc(&a, bio.id, " ATP ", "Energy.").await.unwrap();
     assert_eq!(atp.title, "ATP");
     // Same title, other case: taken in Biology, free in Chemistry.
@@ -38,7 +38,7 @@ fn tags(t: &[&str]) -> DocEdit {
 async fn backlinks_follow_the_text_and_tags_are_the_docs_own() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
     let cells = app.create_doc(&a, bio.id, "Cells", "").await.unwrap();
     let atp = app
         .create_doc(&a, bio.id, "ATP", "Made in [[Cells]]. #notatag")
@@ -91,8 +91,8 @@ async fn backlinks_follow_the_text_and_tags_are_the_docs_own() {
 async fn renaming_a_doc_rewrites_the_links_to_it() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
-    let chem = app.create_deck(&a, "Chemistry", "", None).await.unwrap();
+    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
+    let chem = app.create_deck(&a, "Chemistry", "").await.unwrap();
     let cells = app.create_doc(&a, bio.id, "Cells", "").await.unwrap();
     let atp = app
         .create_doc(
@@ -119,7 +119,7 @@ async fn renaming_a_doc_rewrites_the_links_to_it() {
 
     // Moved to Chemistry while Physics has an "ATP" too: from Biology the
     // title alone would be ambiguous now, so the link names the deck.
-    let physics = app.create_deck(&a, "Physics", "", None).await.unwrap();
+    let physics = app.create_deck(&a, "Physics", "").await.unwrap();
     app.create_doc(&a, physics.id, "ATP", "").await.unwrap();
     let uses = app.create_doc(&a, bio.id, "Uses", "[[ATP]]").await.unwrap();
     let edit = DocEdit { deck_id: Patch::Set(chem.id), ..DocEdit::default() };
@@ -142,17 +142,15 @@ async fn renaming_a_doc_rewrites_the_links_to_it() {
 async fn renaming_a_deck_rewrites_links_that_name_it() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
-    let chem = app.create_deck(&a, "Chemistry", "", None).await.unwrap();
+    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
+    let chem = app.create_deck(&a, "Chemistry", "").await.unwrap();
     app.create_doc(&a, bio.id, "ATP", "").await.unwrap();
     app.create_doc(&a, chem.id, "ATP", "").await.unwrap();
     let from = app
         .create_doc(&a, chem.id, "From", "[[Biology/ATP]] and [[ATP]]")
         .await
         .unwrap();
-    app.update_deck(&a, bio.id, Some("Life::Biology"), None, None, None)
-        .await
-        .unwrap();
+    app.update_deck(&a, bio.id, Some("Life::Biology"), None).await.unwrap();
     assert_eq!(
         app.doc(&a, from.id).await.unwrap().body,
         "[[Life/Biology/ATP]] and [[ATP]]"
@@ -163,8 +161,8 @@ async fn renaming_a_deck_rewrites_links_that_name_it() {
 async fn merged_decks_keep_their_docs() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let es = app.create_deck(&a, "Spanish", "", None).await.unwrap();
-    let fr = app.create_deck(&a, "French", "", None).await.unwrap();
+    let es = app.create_deck(&a, "Spanish", "").await.unwrap();
+    let fr = app.create_deck(&a, "French", "").await.unwrap();
     app.create_doc(&a, es.id, "Verbs", "Like [[Nouns]].").await.unwrap();
     let nouns = app.create_doc(&a, es.id, "Nouns", "").await.unwrap();
     app.create_doc(&a, fr.id, "Verbs", "").await.unwrap();
@@ -175,7 +173,6 @@ async fn merged_decks_keep_their_docs() {
                 sources: vec![es.id, fr.id],
                 name: "Languages".into(),
                 description: String::new(),
-                preset_id: None,
                 keep_progress: true,
                 delete_sources: true,
             },
@@ -202,7 +199,7 @@ async fn merged_decks_keep_their_docs() {
 async fn deleting_a_deck_deletes_its_docs() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
     let doc = app.create_doc(&a, bio.id, "Cells", "#bio").await.unwrap();
     app.delete_deck(&a, bio.id).await.unwrap();
     assert!(matches!(app.doc(&a, doc.id).await, Err(AppError::NotFound)));

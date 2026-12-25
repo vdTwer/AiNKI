@@ -55,7 +55,7 @@ impl StatsPage {
             .collect();
         // The forecast is mostly arithmetic on its own thread, so it reads
         // first and then runs while the other reads wait on the database.
-        let (outlook, the_deck, s, cal, sure, retention, period, presets) = tokio::try_join!(
+        let (outlook, the_deck, s, cal, sure, retention, period) = tokio::try_join!(
             app.outlook(access, &active),
             the_deck,
             app.stats(access, deck),
@@ -63,7 +63,6 @@ impl StatsPage {
             app.confidence(access, deck),
             app.deck_retention(access),
             app.period(access, deck, days),
-            app.list_presets(access),
         )?;
         let total_due =
             active.iter().map(crate::service::DeckSummary::due_total).sum();
@@ -71,16 +70,7 @@ impl StatsPage {
             .into_iter()
             .filter(|d| d.reviews > 0 && deck.is_none_or(|id| id == d.deck_id))
             .collect();
-        let decks = active
-            .iter()
-            .map(|d| {
-                let aim = presets
-                    .iter()
-                    .find(|p| p.id == d.deck.preset_id)
-                    .map_or(0.9, |p| p.desired_retention);
-                (d.deck.clone(), aim)
-            })
-            .collect();
+        let decks = active.iter().map(|d| (d.deck.clone(), d.aim)).collect();
         Ok(Self {
             deck: the_deck,
             s,

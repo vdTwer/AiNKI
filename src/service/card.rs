@@ -9,6 +9,10 @@ use super::*;
 /// A card. Read one with `query_as`; read many with [`CARD_JSON`], which is
 /// several times quicker than a row per card.
 #[derive(Debug, Clone, sqlx::FromRow, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "a row of the cards table: each is a column of its own"
+)]
 pub struct Card {
     pub id: i64,
     #[serde(skip_serializing)]
@@ -46,6 +50,19 @@ pub struct Card {
     /// Its place among that doc's questions (for keeping them in step).
     #[serde(default, skip_serializing)]
     pub doc_pos: Option<i64>,
+    /// New and asked to start today, past the daily count of new cards
+    /// (see `App::start_now`).
+    #[serde(default, deserialize_with = "stored_bool")]
+    pub start_now: bool,
+    /// The chance of recall it is scheduled for, 0.70 to 0.99.
+    pub desired_retention: f64,
+    /// Nothing is scheduled past this day.
+    pub exam_date: Option<chrono::NaiveDate>,
+    /// Seconds to answer once seen before; 0 for no limit.
+    pub time_limit: i64,
+    /// Type the answer before it is shown.
+    #[serde(deserialize_with = "stored_bool")]
+    pub typed_answers: bool,
 }
 
 /// Every column of a card as one JSON object, for reading many cards in one
@@ -57,7 +74,9 @@ pub(crate) const CARD_JSON: &str = "json_object('id', id, 'user_id', user_id, 'd
     'stability', stability, 'difficulty', difficulty, 'due', due, 'last_review', last_review, 'reps', reps,
     'lapses', lapses, 'suspended', suspended, 'position', position, 'created_by', created_by,
     'created_at', created_at, 'updated_at', updated_at, 'cloze', cloze,
-    'first_look_at', first_look_at, 'doc_id', doc_id, 'doc_pos', doc_pos)";
+    'first_look_at', first_look_at, 'doc_id', doc_id, 'doc_pos', doc_pos, 'start_now', start_now,
+    'desired_retention', desired_retention, 'exam_date', exam_date, 'time_limit', time_limit,
+    'typed_answers', typed_answers)";
 
 /// A card state as stored, a number (the API writes it as a word).
 fn stored_state<'de, D: serde::Deserializer<'de>>(
@@ -276,11 +295,12 @@ impl App {
         };
         Ok(sqlx::query_scalar(
             "INSERT INTO cards (user_id, deck_id, front, back, front_image, back_image, position,
-                created_by, created_at, updated_at, suspended, held)
-             VALUES (?, ?, ?, ?, ?, ?,
-                (SELECT COALESCE(MAX(position), 0) + 1 FROM cards WHERE user_id = ?), ?, ?, ?,
-                (SELECT status != 'active' FROM decks WHERE id = ?),
-                (SELECT status != 'active' FROM decks WHERE id = ?))
+                created_by, created_at, updated_at, suspended, held, desired_retention)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6,
+                (SELECT COALESCE(MAX(position), 0) + 1 FROM cards WHERE user_id = ?1), ?7, ?8, ?8,
+                (SELECT status != 'active' FROM decks WHERE id = ?2),
+                (SELECT status != 'active' FROM decks WHERE id = ?2),
+                (SELECT desired_retention FROM users WHERE id = ?1))
              RETURNING id",
         )
         .bind(user_id)
@@ -289,12 +309,8 @@ impl App {
         .bind(cap(new.back))
         .bind(&new.front_image)
         .bind(&new.back_image)
-        .bind(user_id)
         .bind(created_by)
         .bind(t)
-        .bind(t)
-        .bind(deck_id)
-        .bind(deck_id)
         .fetch_one(&self.db)
         .await?)
     }
@@ -474,7 +490,7 @@ impl App {
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
         sqlx::query(
             "UPDATE cards SET state = 0, step = 0, stability = NULL, difficulty = NULL, due = 0, first_look_at = NULL,
-                last_review = NULL, reps = 0, lapses = 0, updated_at = ? WHERE id = ? AND user_id = ?",
+                last_review = NULL, reps = 0, lapses = 0, start_now = 0, updated_at = ? WHERE id = ? AND user_id = ?",
         )
         .bind(now())
         .bind(id)
@@ -547,7 +563,7 @@ impl App {
         studying: bool,
     ) -> Result<Value> {
         let clock = access.user.clock();
-        let params = self.deck_params(access, card.deck_id).await?;
+        let params = access.user.params();
         let decay = crate::scheduler::decay_for(&params)?;
         let mut v = card.to_json(&clock, decay);
         if card.cloze {
@@ -581,14 +597,9 @@ impl App {
     ) -> Result<Value> {
         let (cards, total) = self.list_cards(access, filter).await?;
         let clock = access.user.clock();
-        let book = self.param_book(access).await?;
-        let cards = cards
-            .iter()
-            .map(|c| {
-                crate::scheduler::decay_for(book.for_deck(c.deck_id))
-                    .map(|decay| c.to_json(&clock, decay))
-            })
-            .collect::<Result<Vec<Value>, _>>()?;
+        let decay = crate::scheduler::decay_for(&access.user.params())?;
+        let cards: Vec<Value> =
+            cards.iter().map(|c| c.to_json(&clock, decay)).collect();
         Ok(json!({ "total": total, "cards": cards }))
     }
 
@@ -678,5 +689,172 @@ impl App {
         let total = count_q.fetch_one(&self.db).await?;
         let cards = list_q.bind(limit).bind(offset).fetch_all(&self.db).await?;
         Ok((cards, total))
+    }
+}
+
+/// How questions are scheduled and asked, each their own. `None` keeps
+/// what a question has.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct QuestionSettings {
+    pub desired_retention: Option<f64>,
+    pub exam_date: Option<ExamChange>,
+    pub time_limit: Option<i64>,
+    pub typed_answers: Option<bool>,
+}
+
+impl QuestionSettings {
+    /// # Errors
+    ///
+    /// `BadRequest` if the aim is outside 0.70–0.99 or the time limit
+    /// outside 0–600 seconds.
+    pub fn check(&self) -> Result<()> {
+        if let Some(r) = self.desired_retention
+            && !(MIN_AIM..=MAX_AIM).contains(&r)
+        {
+            return Err(AppError::bad(
+                "the recall aim must be between 70% and 99%",
+            ));
+        }
+        if let Some(t) = self.time_limit
+            && !(0..=MAX_TIME_LIMIT).contains(&t)
+        {
+            return Err(AppError::bad(
+                "the time limit must be between 0 (none) and 600 seconds",
+            ));
+        }
+        Ok(())
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.desired_retention.is_none()
+            && self.exam_date.is_none()
+            && self.time_limit.is_none()
+            && self.typed_answers.is_none()
+    }
+}
+
+/// A new exam date for questions, or none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExamChange {
+    Set(NaiveDate),
+    Clear,
+}
+
+/// The recall a question may aim for.
+pub const MIN_AIM: f64 = 0.70;
+pub const MAX_AIM: f64 = 0.99;
+/// The longest time limit, in seconds.
+pub const MAX_TIME_LIMIT: i64 = 600;
+
+/// The questions a change of settings goes to.
+#[derive(Debug, Clone)]
+pub enum Questions {
+    These(Vec<i64>),
+    /// Those written in a doc.
+    Doc(i64),
+    /// Those in a namespace and in the namespaces under it.
+    Namespace(i64),
+}
+
+impl App {
+    /// The ids of the questions a change of settings would go to.
+    ///
+    /// # Errors
+    ///
+    /// - `NotFound` if a question, doc or namespace isn't the user's or lies
+    ///   outside the token's decks.
+    /// - `Internal` if the database fails.
+    pub async fn question_ids(
+        &self,
+        access: &Access,
+        which: &Questions,
+    ) -> Result<Vec<i64>> {
+        Ok(match which {
+            Questions::These(ids) => {
+                for id in ids {
+                    self.card(access, *id).await?;
+                }
+                ids.clone()
+            }
+            Questions::Doc(doc) => {
+                self.doc(access, *doc).await?;
+                sqlx::query_scalar(
+                    "SELECT id FROM cards WHERE user_id = ? AND doc_id = ?",
+                )
+                .bind(access.user_id())
+                .bind(doc)
+                .fetch_all(&self.db)
+                .await?
+            }
+            Questions::Namespace(deck) => {
+                let d = self.deck(access, *deck).await?;
+                let under: Vec<i64> = self
+                    .decks(access)
+                    .await?
+                    .into_iter()
+                    .filter(|o| {
+                        o.id == d.id
+                            || (!d.name.is_empty()
+                                && o.name.starts_with(&format!("{}::", d.name)))
+                    })
+                    .map(|o| o.id)
+                    .collect();
+                sqlx::query_scalar(
+                    "SELECT id FROM cards WHERE user_id = ? AND deck_id IN (SELECT value FROM json_each(?))",
+                )
+                .bind(access.user_id())
+                .bind(id_list(&under))
+                .fetch_all(&self.db)
+                .await?
+            }
+        })
+    }
+
+    /// Change how questions are scheduled and asked, all at once. A new
+    /// aim or exam date counts from the next review on; nothing is
+    /// rescheduled now. Returns how many questions changed.
+    ///
+    /// # Errors
+    ///
+    /// - `Forbidden` if the token is read-only.
+    /// - `NotFound` if a question, doc or namespace isn't the user's or lies
+    ///   outside the token's decks.
+    /// - `BadRequest` if a value is out of range.
+    /// - `Internal` if the database fails.
+    pub async fn set_question_settings(
+        &self,
+        access: &Access,
+        which: &Questions,
+        s: &QuestionSettings,
+    ) -> Result<u64> {
+        access.require_write()?;
+        s.check()?;
+        let ids = self.question_ids(access, which).await?;
+        if s.is_empty() || ids.is_empty() {
+            return Ok(0);
+        }
+        let done = sqlx::query(
+            "UPDATE cards SET
+                desired_retention = COALESCE(?, desired_retention),
+                exam_date = CASE WHEN ? THEN ? ELSE exam_date END,
+                time_limit = COALESCE(?, time_limit),
+                typed_answers = COALESCE(?, typed_answers),
+                updated_at = ?
+             WHERE user_id = ? AND id IN (SELECT value FROM json_each(?))",
+        )
+        .bind(s.desired_retention)
+        .bind(s.exam_date.is_some())
+        .bind(match s.exam_date {
+            Some(ExamChange::Set(d)) => Some(d),
+            _ => None,
+        })
+        .bind(s.time_limit)
+        .bind(s.typed_answers)
+        .bind(now())
+        .bind(access.user_id())
+        .bind(id_list(&ids))
+        .execute(&self.db)
+        .await?;
+        Ok(done.rows_affected())
     }
 }

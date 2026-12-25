@@ -24,7 +24,7 @@ const DECKS: usize = 5;
 /// times that, and on the slowest runner none is looser than the old
 /// budgets in milliseconds; on faster runners all are tighter. A page that
 /// starts to scale with the answers again fails here.
-const BUDGETS: [(&str, f64); 8] = [
+const BUDGETS: [(&str, f64); 7] = [
     ("/", 12.0),
     ("/stats", 18.0),
     ("/study", 2.5),
@@ -32,7 +32,6 @@ const BUDGETS: [(&str, f64); 8] = [
     ("/find?q=front+number+1999", 5.0),
     ("/attention", 4.0),
     ("/settings", 2.5),
-    ("/presets", 1.0),
 ];
 
 /// Runs of each page; the first warms up and is left out.
@@ -101,10 +100,7 @@ async fn seed(app: &App, a: &Access) -> i64 {
     let mut decks = Vec::with_capacity(DECKS);
     for n in 0..DECKS {
         decks.push(
-            app.create_deck(a, &format!("Big::Deck {n}"), "", None)
-                .await
-                .unwrap()
-                .id,
+            app.create_deck(a, &format!("Big::Deck {n}"), "").await.unwrap().id,
         );
     }
     let decks_json = serde_json::to_string(&decks).unwrap();

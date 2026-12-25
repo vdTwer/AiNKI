@@ -579,10 +579,8 @@ impl App {
         let clock = access.user.clock();
         let asked = asked(card, &items, clock.now);
         let missed = missed_flags(&asked, missed)?;
-        let deck = self.deck(access, card.deck_id).await?;
-        let cfg = self.sched_config(access, &deck).await?;
-        let fsrs =
-            scheduler::fsrs_for(&self.deck_params(access, deck.id).await?)?;
+        let cfg = crate::service::sched_config_for(&access.user, card)?;
+        let fsrs = scheduler::fsrs_for(&access.user.params())?;
         let before_items = serde_json::to_string(&items).ok();
         let item_logs =
             rate_items(&fsrs, &cfg, &mut items, &asked, &missed, &clock)?;

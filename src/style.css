@@ -876,22 +876,6 @@
     & .set-about h2 { margin: 0; font: 500 15px/1.55 var(--sans); letter-spacing: 0; text-transform: none; color: var(--ink); }
     & .set-about p { margin-top: 4px; font-size: 13px; color: var(--muted); }
     & .set-rows > * + * { margin-top: 0; }
-    & .set-row {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 16px;
-      min-height: 44px;
-      margin: 0;
-      font-weight: 400;
-      border-bottom: 1px solid var(--line);
-      & select, & input:not(.switch) { width: auto; min-height: 32px; margin: 0; padding: 0 .5rem; font: 400 13px var(--mono); }
-      & input[name=timezone] { width: 14rem; }
-      & input.short { width: 5rem; }
-      & .pair { display: inline-flex; align-items: center; gap: .4rem; font: 400 13px var(--mono); color: var(--muted); }
-      & .num { font: 400 13px var(--mono); }
-    }
-    & .set-rows > .set-row:last-child, & .set-rows > form:last-child .set-row { border-bottom: 0; }
     & .set-note { margin: 8px 0; font-size: 13px; color: var(--muted); }
     & .set-links {
       display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem 20px; margin-top: 10px; font-size: 14px;
@@ -924,6 +908,29 @@
     & ul.set-rows { list-style: none; margin: 0; padding: 0; }
     & ul.set-rows.prose { list-style: disc; padding-left: 1.1rem; & li + li { margin-top: .5rem; } }
     & ul.set-rows.list > li:first-child a.row { padding-top: 0; }
+  }
+  /* A row with its control at the right edge, in Settings and in the
+     folded forms that set how questions are asked. */
+  :is(main section.set, details.asked) .set-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+    min-height: 44px;
+    margin: 0;
+    font-weight: 400;
+    border-bottom: 1px solid var(--line);
+    & select, & input:not(.switch) { width: auto; min-height: 32px; margin: 0; padding: 0 .5rem; font: 400 13px var(--mono); }
+    & input[name=timezone] { width: 14rem; }
+    & input.short { width: 5rem; }
+    & .pair { display: inline-flex; align-items: center; gap: .4rem; font: 400 13px var(--mono); color: var(--muted); }
+    & .num { font: 400 13px var(--mono); }
+  }
+  :is(main section.set, details.asked) .set-rows > :is(.set-row:last-child, form:last-child .set-row) { border-bottom: 0; }
+  details.asked {
+    & .set-rows { margin-top: .5rem; & > * + * { margin-top: 0; } }
+    & .fold > button { margin-top: 1rem; }
+    & .set-row > span { white-space: nowrap; }
   }
   /* A form's buttons line up with the rows above them. */
   .set-foot {
@@ -975,16 +982,11 @@
 }
 
 @layer pages {
-  /* Preset, as drawn: the aim as a big blue number over a slider, what
-     each aim costs in four cells, the current one marked blue. */
-  p.used-by { margin-top: 6px; font-size: 13px; }
+  /* Remembering in Settings: what each aim costs in four cells, the one
+     new questions start with marked blue. */
   main section.set {
-    & .aim-row { display: flex; justify-content: space-between; align-items: baseline; margin: 0; font-weight: 400; }
-    & output.aim-value { font: 400 28px/1 var(--sans); letter-spacing: -.02em; color: var(--accent); }
-    & input[type=range] { width: 100%; margin: 14px 0 4px; accent-color: var(--accent); }
     & .set-row input:is([type=number], .mid) { min-height: 36px; text-align: right; }
     & .set-row input.mid { width: 8rem; }
-    & .set-row input.wide { width: 16rem; max-width: 60%; }
   }
   .cost {
     display: grid;

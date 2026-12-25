@@ -5,6 +5,7 @@
     reason = "an area of the service sees the service's shared imports and types"
 )]
 use super::*;
+use crate::auth::User;
 
 #[derive(Debug, Serialize)]
 pub struct AnswerResult {
@@ -82,32 +83,51 @@ fn prefer_new(summaries: &[DeckSummary]) -> bool {
 const LEARNING: &str =
     "(state IN (1, 3) OR (state = 0 AND first_look_at IS NOT NULL))";
 
-impl App {
-    pub(crate) async fn sched_config(
-        &self,
-        access: &Access,
-        deck: &Deck,
-    ) -> Result<SchedConfig> {
-        sched_config_for(&self.preset(access, deck.preset_id).await?, deck)
-    }
+/// How a card is scheduled: its own aim and exam date, the account's
+/// steps.
+///
+/// Steps are checked when they are saved, so steps that no longer parse
+/// mean a damaged row: that is an internal error, not "no steps".
+pub(crate) fn sched_config_for(
+    user: &User,
+    card: &Card,
+) -> Result<SchedConfig> {
+    sched_config_with(user, card.desired_retention, card.exam_date)
+}
 
+/// The same for a card's aim and exam date.
+pub(crate) fn sched_config_with(
+    user: &User,
+    desired_retention: f64,
+    exam_date: Option<NaiveDate>,
+) -> Result<SchedConfig> {
+    let steps = |s: &str| {
+        scheduler::parse_steps(s).map_err(|e| {
+            anyhow::anyhow!("account {} has broken steps {s:?}: {e}", user.id)
+        })
+    };
+    Ok(SchedConfig {
+        desired_retention: num::f64_f32(desired_retention),
+        learning_steps: steps(&user.learning_steps)?,
+        relearning_steps: steps(&user.relearning_steps)?,
+        max_interval: scheduler::MAX_INTERVAL,
+        exam_date,
+    })
+}
+
+impl App {
     /// Pick the next card to study, from one deck or all visible decks.
     ///
     /// # Errors
     ///
     /// - `NotFound` if a deck is given that the access doesn't see.
-    /// - `Internal` if the database fails or a preset is broken.
+    /// - `Internal` if the database fails or the account's steps or parameters are broken.
     pub async fn next_card(
         &self,
         access: &Access,
         deck_id: Option<i64>,
     ) -> Result<Option<StudyCard>> {
-        let summaries: Vec<DeckSummary> = self
-            .deck_summaries(access)
-            .await?
-            .into_iter()
-            .filter(|s| deck_id.is_none_or(|id| s.deck.id == id))
-            .collect();
+        let summaries = self.study_summaries(access, deck_id).await?;
         if let Some(id) = deck_id
             && summaries.is_empty()
         {
@@ -161,7 +181,7 @@ impl App {
         let new = pick(
             &new_ids,
             "state = 0 AND first_look_at IS NULL AND ? IS NOT NULL",
-            "position, id",
+            "start_now DESC, position, id",
         )
         .await?;
 
@@ -186,7 +206,7 @@ impl App {
             .find(|s| s.deck.id == card.deck_id)
             .map(|s| s.deck)
             .ok_or(AppError::NotFound)?;
-        let previews = self.previews(access, &card, &deck).await?;
+        let previews = Self::previews(access, &card)?;
         Ok(Some(StudyCard {
             card,
             deck,
@@ -197,16 +217,13 @@ impl App {
 
     /// # Errors
     ///
-    /// `Internal` if the database fails or the deck's preset or FSRS parameters are broken.
-    pub async fn previews(
-        &self,
+    /// `Internal` if the database fails or the account's steps or FSRS parameters are broken.
+    pub fn previews(
         access: &Access,
         card: &Card,
-        deck: &Deck,
     ) -> Result<Vec<(Rating, String)>> {
-        let cfg = self.sched_config(access, deck).await?;
-        let params = self.deck_params(access, deck.id).await?;
-        let fsrs = scheduler::fsrs_for(&params)?;
+        let cfg = sched_config_for(&access.user, card)?;
+        let fsrs = scheduler::fsrs_for(&access.user.params())?;
         let clock = access.user.clock();
         let sched = card.sched();
         Rating::ALL
@@ -254,10 +271,8 @@ impl App {
             };
             return self.answer_items(access, &card, missed, duration_ms).await;
         }
-        let deck = self.deck(access, card.deck_id).await?;
-        let cfg = self.sched_config(access, &deck).await?;
-        let params = self.deck_params(access, deck.id).await?;
-        let fsrs = scheduler::fsrs_for(&params)?;
+        let cfg = sched_config_for(&access.user, &card)?;
+        let fsrs = scheduler::fsrs_for(&access.user.params())?;
         let clock = access.user.clock();
         let before = card.sched();
         let out =
@@ -305,7 +320,7 @@ impl App {
     /// - `Forbidden` if the token may not submit reviews.
     /// - `NotFound` if the card isn't the user's or lies outside the token's decks.
     /// - `Conflict` if the card had its first look already, or is no longer new.
-    /// - `Internal` if the database fails or the deck's preset is broken.
+    /// - `Internal` if the database fails or the account's steps are broken.
     pub async fn look_card(
         &self,
         access: &Access,
@@ -319,8 +334,7 @@ impl App {
                 "this card was already seen".into(),
             ));
         }
-        let deck = self.deck(access, card.deck_id).await?;
-        let cfg = self.sched_config(access, &deck).await?;
+        let cfg = sched_config_for(&access.user, &card)?;
         let n = now();
         let wait = cfg.learning_steps.first().copied().unwrap_or(60);
         sqlx::query(

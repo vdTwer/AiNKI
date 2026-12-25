@@ -117,7 +117,6 @@ struct NewDeck {
     name: String,
     #[serde(default)]
     description: String,
-    preset_id: Option<i64>,
 }
 
 async fn create_deck(
@@ -125,8 +124,7 @@ async fn create_deck(
     Caller(a): Caller,
     Json(d): Json<NewDeck>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    let deck =
-        app.create_deck(&a, &d.name, &d.description, d.preset_id).await?;
+    let deck = app.create_deck(&a, &d.name, &d.description).await?;
     Ok((StatusCode::CREATED, to_json(deck)?))
 }
 

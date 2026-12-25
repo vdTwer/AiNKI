@@ -176,13 +176,12 @@ pub(crate) async fn study_card(
         .await;
     }
     let revealed = shown.revealed;
-    let previews = app.previews(access, card, deck).await?;
-    let preset = app.preset(access, deck.preset_id).await?;
+    let previews = App::previews(access, card)?;
     // Time limits, typing and the sure check are for cards seen before;
     // a new card can't be known yet.
     let seen = card.card_state() != CardState::New;
-    let limit = if seen { preset.time_limit } else { 0 };
-    let typed = seen && preset.typed_answers;
+    let limit = if seen { card.time_limit } else { 0 };
+    let typed = seen && card.typed_answers;
     let ask_sure = seen && user.confidence_check;
     // Without JavaScript the time counts until the answer is shown.
     let timed_out = revealed && limit > 0 && now() - shown.at > limit + 1;

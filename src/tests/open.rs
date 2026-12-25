@@ -8,7 +8,7 @@ use crate::service::{Counts, Readiness};
 async fn an_open_question_in_a_deck_becomes_a_card_when_answered() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
     let q = app
         .add_open_question(&a, bio.id, "  What is a stoma?  ")
         .await
@@ -40,7 +40,7 @@ async fn an_open_question_in_a_deck_becomes_a_card_when_answered() {
 async fn answering_one_in_a_doc_writes_the_answer_there() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
     let doc = app
         .create_doc(
             &a,
@@ -67,7 +67,7 @@ async fn answering_one_in_a_doc_writes_the_answer_there() {
 async fn dropping_one_in_a_doc_takes_it_out_of_the_text() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
     let doc = app
         .create_doc(
             &a,
@@ -91,7 +91,7 @@ async fn dropping_one_in_a_doc_takes_it_out_of_the_text() {
 async fn one_without_a_doc_can_start_a_doc_and_keeps_its_age() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
     let q =
         app.add_open_question(&a, bio.id, "What is a stoma?").await.unwrap();
     let doc = app.open_question_into_doc(&a, q.id, "Stomata").await.unwrap();
@@ -108,7 +108,7 @@ async fn one_without_a_doc_can_start_a_doc_and_keeps_its_age() {
 async fn the_next_open_questions_are_the_ready_ones() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
     let doc = app
         .create_doc(
             &a,
@@ -156,7 +156,7 @@ async fn the_next_open_questions_are_the_ready_ones() {
 async fn library_counts_questions_per_doc_and_the_rest_per_deck() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
     let doc = app
         .create_doc(
             &a,
@@ -179,7 +179,7 @@ async fn other_peoples_open_questions_are_not_found() {
     let app = app().await;
     let a = user(&app, "kolja").await;
     let b = user(&app, "other").await;
-    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
     let q = app.add_open_question(&a, bio.id, "Mine?").await.unwrap();
     assert!(matches!(
         app.open_question(&b, q.id).await,

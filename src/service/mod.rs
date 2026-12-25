@@ -17,7 +17,7 @@ use crate::{
     auth::{Access, Actor},
     cloze::Missed,
     error::{AppError, Result},
-    markdown, now, num, presets,
+    markdown, now, num,
     scheduler::{self, CardSched, CardState, Clock, Rating, SchedConfig},
 };
 
@@ -25,7 +25,6 @@ mod card;
 mod deck;
 mod doc;
 mod open;
-mod preset;
 mod question;
 mod settings;
 mod stats;
@@ -35,7 +34,6 @@ pub use card::*;
 pub use deck::*;
 pub use doc::*;
 pub use open::*;
-pub use preset::*;
 pub use question::card_block;
 pub use settings::*;
 pub use stats::*;

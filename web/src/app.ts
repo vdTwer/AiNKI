@@ -236,15 +236,6 @@
     });
   }
 
-  // A slider shows its value as it moves (the aim on a preset).
-  document.addEventListener('input', (e) => {
-    const t = e.target;
-    if (!(t instanceof HTMLInputElement)) return;
-    const sel = t.getAttribute('data-show');
-    const out = sel && document.querySelector(sel);
-    if (out) out.textContent = `${t.value}%`;
-  });
-
   // An open question opened in Library: straight to writing its answer.
   document.querySelectorAll<HTMLDetailsElement>('details.open-q').forEach((d) => {
     d.addEventListener('toggle', () => {

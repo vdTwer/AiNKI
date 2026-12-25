@@ -36,12 +36,11 @@ use crate::{
     format::{self, count},
     fuzzy, import, insight, invites, markdown, mcp, media, now, num, oauth,
     outlook::Outlook,
-    presets,
     scheduler::{self, CardState, Rating},
     security::{self, ClientIp, Flash},
     service::{
-        Card, CardFilter, CardInput, Deck, DeckStatus, DeckSummary, NewCard,
-        Patch, PresetInput, Settings,
+        Card, CardFilter, CardInput, Deck, DeckStatus, DeckSummary, ExamChange,
+        NewCard, Patch, QuestionSettings, Questions, Settings,
     },
     study,
 };
@@ -61,7 +60,6 @@ mod pages {
     pub mod invites;
     pub mod library;
     pub mod media;
-    pub mod presets;
     pub mod settings;
     pub mod sharing;
     pub mod stats;
@@ -74,8 +72,8 @@ mod pages {
 )]
 use pages::{
     admin::*, auth::*, cards::*, coach::*, decks::*, docs::*, find::*, home::*,
-    import::*, invites::*, library::*, media::*, presets::*, settings::*,
-    sharing::*, stats::*, study::*, tokens::*,
+    import::*, invites::*, library::*, media::*, settings::*, sharing::*,
+    stats::*, study::*, tokens::*,
 };
 // The consent page for OAuth clients asks for permissions the same way.
 pub(crate) use pages::tokens::permission_fields;
@@ -206,6 +204,7 @@ pub fn router(app: AppState) -> Router {
         .route("/decks/merge", get(deck_merge_page).post(deck_merge))
         .route("/decks/{id}", get(deck_page))
         .route("/decks/{id}/edit", get(deck_edit_page).post(deck_update))
+        .route("/decks/{id}/settings", post(deck_settings))
         .route("/decks/{id}/delete", post(deck_delete))
         .route("/decks/{id}/export.csv", get(deck_export))
         .route("/decks/{id}/share", post(deck_share))
@@ -213,18 +212,17 @@ pub fn router(app: AppState) -> Router {
         .route("/decks/archived", get(archived_page))
         .route("/shares/{id}/{action}", post(share_action))
         .route("/cards/{id}/split", get(split_page).post(split_submit))
+        .route("/cards/{id}/settings", post(card_settings))
         .route("/cards/{id}/{action}", post(card_action))
         .route("/attention", get(attention_page))
         .route("/coach/not-now", post(coach_not_now))
-        .route("/presets", get(presets_page))
-        .route("/presets/new", get(preset_new_page).post(preset_create))
-        .route("/presets/{id}", get(preset_page).post(preset_update))
-        .route("/presets/{id}/delete", post(preset_delete))
         .route("/settings", get(settings_page).post(settings_update))
         .route("/settings/password", post(password_update))
         .route("/settings/optimize", post(optimize))
         .route("/settings/auto-optimize", post(auto_optimize))
         .route("/settings/study", post(study_settings_update))
+        .route("/settings/learning", post(learning_update))
+        .route("/settings/costs", get(costs_page))
         .route("/settings/catch-up", post(catch_up_update))
         .route("/settings/reset-params", post(reset_params))
         .route("/access", get(access_page))
@@ -248,6 +246,7 @@ pub fn router(app: AppState) -> Router {
         .route("/open/{id}/doc", post(open_into_doc))
         .route("/docs/new", get(doc_new_page).post(doc_create))
         .route("/docs/{id}/delete", post(doc_delete))
+        .route("/docs/{id}/settings", post(doc_settings))
         .route(
             "/docs/{id}",
             get(doc_page).post(doc_save).layer(DefaultBodyLimit::max(

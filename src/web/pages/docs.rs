@@ -295,6 +295,16 @@ fn doc_sheet(
                 (remembered(&opened.memory, &opened.open))
             }
             p.doc-deck { span.muted { "In " } a href=(format!("/decks/{}", doc.deck_id)) { (deck_plain(deck_name)) } }
+            @if !opened.memory.is_empty() {
+                details.asked #settings {
+                    summary { "How its questions are asked" }
+                    form.fold method="post" action=(format!("/docs/{}/settings", doc.id)) {
+                        p.small.muted { "For its " (count(num::usize_i64(opened.memory.len()), "question")) ". What you leave as it is stays as each question has it." }
+                        div.set-rows { (settings_fields(None)) }
+                        button.btn type="submit" { "Set for all " (count(num::usize_i64(opened.memory.len()), "question")) }
+                    }
+                }
+            }
             @if !linked.is_empty() {
                 section.doc-linked {
                     h2.label { "Linked from" }
@@ -541,4 +551,28 @@ pub(crate) fn deck_docs(deck_id: i64, docs: &[DocSummary]) -> Markup {
             }
         }
     }
+}
+
+/// Settings for every question written in a doc.
+pub(crate) async fn doc_settings(
+    State(app): State<AppState>,
+    user: WebUser,
+    Path(id): Path<i64>,
+    Form(f): Form<AskedForm>,
+) -> WebResult {
+    let back = format!("/docs/{id}");
+    or_back(
+        back.clone(),
+        async {
+            let n = app
+                .set_question_settings(
+                    &user.access(),
+                    &Questions::Doc(id),
+                    &f.settings(false)?,
+                )
+                .await?;
+            Ok(redirect_msg(back, &settings_saved(n)))
+        }
+        .await,
+    )
 }

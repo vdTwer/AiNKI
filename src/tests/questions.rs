@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     merge::MergeInput,
-    service::{CardFilter, CardInput, DocEdit, Patch, PresetInput},
+    service::{CardFilter, CardInput, DocEdit, Patch},
 };
 
 async fn write(app: &App, a: &Access, id: i64, body: &str) {
@@ -34,7 +34,7 @@ fn pairs(p: &[(&str, &str)]) -> Vec<(String, String)> {
 async fn a_docs_questions_become_cards_and_open_questions() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
     let doc = app
         .create_doc(
             &a,
@@ -68,7 +68,7 @@ async fn a_docs_questions_become_cards_and_open_questions() {
 async fn rewording_keeps_the_card_and_its_memory() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
     let doc = app
         .create_doc(
             &a,
@@ -116,7 +116,7 @@ async fn rewording_keeps_the_card_and_its_memory() {
 async fn an_answered_open_question_becomes_a_card() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
     let doc = app
         .create_doc(&a, bio.id, "Cells", "> [!question] Why divide?")
         .await
@@ -163,7 +163,7 @@ async fn an_answered_open_question_becomes_a_card() {
 async fn an_answer_rewritten_while_saving_keeps_its_card() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
     let doc = app
         .create_doc(&a, bio.id, "Cells", "> [!question] Q?\n> > answer")
         .await
@@ -190,7 +190,7 @@ async fn an_answer_rewritten_while_saving_keeps_its_card() {
 async fn a_card_without_its_answer_in_the_doc_writes_back_in_place() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
     let doc = app
         .create_doc(
             &a,
@@ -216,7 +216,7 @@ async fn a_card_without_its_answer_in_the_doc_writes_back_in_place() {
 async fn a_question_taken_out_leaves_its_card() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
     let doc = app
         .create_doc(&a, bio.id, "Cells", "> [!question] Q?\n> A")
         .await
@@ -237,8 +237,8 @@ async fn a_question_taken_out_leaves_its_card() {
 async fn card_edits_write_into_the_doc() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
-    let chem = app.create_deck(&a, "Chemistry", "", None).await.unwrap();
+    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
+    let chem = app.create_deck(&a, "Chemistry", "").await.unwrap();
     let doc = app
         .create_doc(
             &a,
@@ -279,8 +279,8 @@ async fn card_edits_write_into_the_doc() {
 async fn questions_go_where_their_doc_goes() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
-    let chem = app.create_deck(&a, "Chemistry", "", None).await.unwrap();
+    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
+    let chem = app.create_deck(&a, "Chemistry", "").await.unwrap();
     let doc = app
         .create_doc(
             &a,
@@ -303,8 +303,8 @@ async fn questions_go_where_their_doc_goes() {
 async fn merging_decks_keeps_questions_in_their_docs() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let es = app.create_deck(&a, "Spanish", "", None).await.unwrap();
-    let fr = app.create_deck(&a, "French", "", None).await.unwrap();
+    let es = app.create_deck(&a, "Spanish", "").await.unwrap();
+    let fr = app.create_deck(&a, "French", "").await.unwrap();
     let doc = app
         .create_doc(
             &a,
@@ -319,7 +319,6 @@ async fn merging_decks_keeps_questions_in_their_docs() {
         sources: vec![es.id, fr.id],
         name: "Languages".into(),
         description: String::new(),
-        preset_id: None,
         keep_progress: true,
         delete_sources: true,
     };
@@ -337,16 +336,9 @@ async fn merging_decks_keeps_questions_in_their_docs() {
 async fn a_question_written_today_leaves_the_day_as_it_was() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let preset = app
-        .create_preset(
-            &a,
-            Some("standard"),
-            PresetInput { new_per_day: Some(1), ..Default::default() },
-        )
-        .await
-        .unwrap();
-    let bio =
-        app.create_deck(&a, "Biology", "", Some(preset.id)).await.unwrap();
+    app.set_new_per_day(a.user_id(), 1).await.unwrap();
+    let a = reload(&app, "kolja").await;
+    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
     let plain = app
         .create_card(&a, bio.id, NewCard::new("Plain?", "Yes"))
         .await
@@ -374,7 +366,7 @@ async fn a_question_written_today_leaves_the_day_as_it_was() {
 async fn questions_written_before_leave_today_as_well() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
     let doc = app
         .create_doc(&a, bio.id, "Cells", "> [!question] Q?\n> A")
         .await

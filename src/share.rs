@@ -254,9 +254,8 @@ impl App {
                 i += 1;
             }
         }
-        let deck = self
-            .create_deck(access, &name, &share.deck_description, None)
-            .await?;
+        let deck =
+            self.create_deck(access, &name, &share.deck_description).await?;
 
         let mut images = std::collections::HashMap::new();
         for c in cards {

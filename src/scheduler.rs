@@ -135,6 +135,10 @@ pub struct SchedConfig {
     pub exam_date: Option<NaiveDate>,
 }
 
+/// The longest gap between two reviews, in days: a hundred years, so in
+/// practice none.
+pub const MAX_INTERVAL: i64 = 36_500;
+
 /// User-local day arithmetic. A "day" starts at `rollover_hour` local time,
 /// like Anki's "next day starts at".
 #[derive(Debug, Clone, Copy)]

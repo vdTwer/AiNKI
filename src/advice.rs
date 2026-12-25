@@ -62,12 +62,11 @@ pub enum Rule {
     NeverFitted,
     AboveTarget,
     OddTarget,
-    TightLimit,
     ForgottenDeck,
 }
 
 impl Rule {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 20] = [
         Self::ExamClose,
         Self::PileUp,
         Self::CaughtUp,
@@ -87,7 +86,6 @@ impl Rule {
         Self::NeverFitted,
         Self::AboveTarget,
         Self::OddTarget,
-        Self::TightLimit,
         Self::ForgottenDeck,
     ];
 
@@ -112,7 +110,6 @@ impl Rule {
             Self::NeverFitted => "never_fitted",
             Self::AboveTarget => "above_target",
             Self::OddTarget => "odd_target",
-            Self::TightLimit => "tight_limit",
             Self::ForgottenDeck => "forgotten_deck",
         }
     }
@@ -146,8 +143,8 @@ impl Recall {
 pub struct DeckSignal {
     pub id: i64,
     pub name: String,
-    pub preset_id: i64,
-    /// Recall of learned cards, last 30 days, and what its preset aims for.
+    /// Recall of learned cards, last 30 days, and what its questions aim
+    /// for on average.
     pub recall: Recall,
     pub target: f64,
     /// Review and learning cards due now.
@@ -158,27 +155,12 @@ pub struct DeckSignal {
     pub new_started_7d: i64,
     /// Days until its exam, when it has one (0 is today).
     pub exam_in_days: Option<i64>,
+    /// Whether one of its questions has an exam date.
+    pub has_exam: bool,
     /// Days since any card of it was reviewed; `None` when never.
     pub days_since_review: Option<i64>,
     /// Cards in it the card coach flagged.
     pub flagged: i64,
-}
-
-/// One preset as the coach sees it.
-#[derive(Debug, Clone, Default)]
-pub struct PresetSignal {
-    pub id: i64,
-    pub name: String,
-    pub desired_retention: f64,
-    pub new_per_day: i64,
-    pub reviews_per_day: i64,
-    /// Whether FSRS was ever fitted to this user's reviews (the preset's own
-    /// parameters or the user's).
-    pub fitted: bool,
-    /// Whether one of its decks has an exam date.
-    pub has_exam: bool,
-    /// Whether any deck uses it.
-    pub used: bool,
 }
 
 /// Everything the rules look at, gathered once.
@@ -196,8 +178,6 @@ pub struct Signals {
     // Today.
     /// Everything studying would show today: learning, reviews, new.
     pub due_today: i64,
-    /// Review cards due today beyond the review limits.
-    pub held_back: i64,
     pub minutes_due: i64,
     pub reviews_today: i64,
 
@@ -211,6 +191,8 @@ pub struct Signals {
     /// Days with reviews in the last fourteen.
     pub study_days_14: i64,
     pub new_started_7d: i64,
+    /// The account's daily count of new questions.
+    pub new_per_day: i64,
     /// Median session length last week, in minutes.
     pub session_minutes: Option<f64>,
     /// Median thinking time last week, in seconds.
@@ -248,7 +230,6 @@ pub struct Signals {
     pub ever_optimized: bool,
     pub auto_optimize: bool,
     pub decks: Vec<DeckSignal>,
-    pub presets: Vec<PresetSignal>,
 }
 
 impl Signals {
@@ -273,18 +254,13 @@ impl Signals {
         self.first_answer_ago.is_none_or(|a| a >= 6)
     }
 
-    /// The new-card limit of the presets in use, summed over decks.
+    /// The account's daily count of new questions, while some are left.
     fn new_limit(&self) -> i64 {
-        self.decks
-            .iter()
-            .filter(|d| d.new_left > 0)
-            .filter_map(|d| self.presets.iter().find(|p| p.id == d.preset_id))
-            .map(|p| p.new_per_day)
-            .sum()
-    }
-
-    fn deck_preset(&self, d: &DeckSignal) -> Option<&PresetSignal> {
-        self.presets.iter().find(|p| p.id == d.preset_id)
+        if self.decks.iter().any(|d| d.new_left > 0) {
+            self.new_per_day
+        } else {
+            0
+        }
     }
 }
 
@@ -365,7 +341,6 @@ pub fn check(rule: Rule, s: &Signals) -> Option<Advice> {
         Rule::NeverFitted => never_fitted(s),
         Rule::AboveTarget => above_target(s),
         Rule::OddTarget => odd_target(s),
-        Rule::TightLimit => tight_limit(s),
         Rule::ForgottenDeck => forgotten_deck(s),
     }
 }
@@ -399,7 +374,7 @@ fn exam_close(s: &Signals) -> Option<Advice> {
             link(href, "Open the namespace"),
         ));
     }
-    let pace = s.deck_preset(d).map_or(0, |p| p.new_per_day);
+    let pace = s.new_per_day;
     // Two days before the exam are for reviewing only.
     let need = num::f64_i64(
         (num::i64_f64(d.new_left) / num::i64_f64((left - 2).max(1))).ceil(),
@@ -410,11 +385,11 @@ fn exam_close(s: &Signals) -> Option<Advice> {
     Some(note(
         Rule::ExamClose,
         format!(
-            "Your {} exam is {when} and {} are still new. That takes {need} new questions a day; the preset allows {pace}.",
+            "Your {} exam is {when} and {} are still new. That takes {need} new questions a day; you get {pace}.",
             d.name,
             cards(d.new_left)
         ),
-        link(href, "Open the namespace"),
+        link("/settings#studying", "Change new questions"),
     ))
 }
 
@@ -503,24 +478,16 @@ fn cause(s: &Signals, deck: Option<&DeckSignal>) -> (String, Option<Link>) {
             link("/attention", "Have a look"),
         );
     }
-    let (new_7d, limit) = match deck {
-        Some(d) => (
-            num::i64_f64(d.new_started_7d),
-            s.deck_preset(d).map_or(0, |p| p.new_per_day),
-        ),
-        None => (num::i64_f64(s.new_started_7d), s.new_limit()),
-    };
+    let new_7d =
+        num::i64_f64(deck.map_or(s.new_started_7d, |d| d.new_started_7d));
+    let limit = s.new_limit();
     if limit > 0 && new_7d / s.week_days() >= num::i64_f64(limit) * 0.8 {
         return (
             "Many new questions came in this week. Fewer new questions for a while usually brings it back.".into(),
-            link(deck.map_or_else(|| "/presets".into(), |d| format!("/decks/{}", d.id)), "Change new questions"),
+            link("/settings#studying", "Change new questions"),
         );
     }
-    let fitted = match deck {
-        Some(d) => s.deck_preset(d).is_some_and(|p| p.fitted),
-        None => s.ever_optimized,
-    };
-    if !fitted && s.optimizable_reviews >= 1000 {
+    if !s.ever_optimized && s.optimizable_reviews >= 1000 {
         return (
             "FSRS still uses its defaults. Fitting it to your reviews often helps.".into(),
             link("/settings#fsrs", "Optimize"),
@@ -638,7 +605,7 @@ fn wave_coming(s: &Signals) -> Option<Advice> {
             num::f64_i64(ahead.round()),
             num::f64_i64((ahead - usual).round())
         ),
-        link("/presets", "Change new questions"),
+        link("/settings#studying", "Change new questions"),
     ))
 }
 
@@ -655,7 +622,7 @@ fn too_fast(s: &Signals) -> Option<Advice> {
             num::f64_i64(new.round()),
             num::f64_i64((new * REVIEWS_PER_NEW_CARD).round())
         ),
-        link("/presets", "Change new questions"),
+        link("/settings#studying", "Change new questions"),
     ))
 }
 
@@ -767,53 +734,26 @@ fn above_target(s: &Signals) -> Option<Advice> {
 }
 
 fn odd_target(s: &Signals) -> Option<Advice> {
-    let p = s.presets.iter().filter(|p| p.used).find(|p| {
-        (p.desired_retention > 0.95 && !p.has_exam)
-            || p.desired_retention < 0.80
+    let d = s.decks.iter().find(|d| {
+        (d.target > 0.95 && !d.has_exam) || (d.target > 0.0 && d.target < 0.80)
     })?;
-    let text = if p.desired_retention > 0.95 {
+    let text = if d.target > 0.95 {
         format!(
-            "{} aims for {}. Above 95% the reviews grow steeply, about twice those of 90%. Worth it before an exam, rarely otherwise.",
-            p.name,
-            pct(p.desired_retention)
+            "Questions in {} aim for {}. Above 95% the reviews grow steeply, about twice those of 90%. Worth it before an exam, rarely otherwise.",
+            d.name,
+            pct(d.target)
         )
     } else {
         format!(
-            "{} aims for {}. Below 80% you forget so much that relearning costs more than it saves.",
-            p.name,
-            pct(p.desired_retention)
+            "Questions in {} aim for {}. Below 80% you forget so much that relearning costs more than it saves.",
+            d.name,
+            pct(d.target)
         )
     };
     Some(note(
         Rule::OddTarget,
         text,
-        link(format!("/presets/{}", p.id), "Change it"),
-    ))
-}
-
-fn tight_limit(s: &Signals) -> Option<Advice> {
-    if s.held_back >= 20 {
-        return Some(note(
-            Rule::TightLimit,
-            format!(
-                "Your review limit held back {} today. They pile up and get harder the longer they wait.",
-                cards(s.held_back)
-            ),
-            link("/presets", "Raise the limit"),
-        ));
-    }
-    let p =
-        s.presets.iter().filter(|p| p.used && p.new_per_day > 0).find(|p| {
-            num::i64_f64(p.reviews_per_day)
-                < num::i64_f64(p.new_per_day) * REVIEWS_PER_NEW_CARD
-        })?;
-    Some(note(
-        Rule::TightLimit,
-        format!(
-            "{} allows {} new questions but only {} reviews a day. Each new question brings about ten reviews, so the limit will hold questions back.",
-            p.name, p.new_per_day, p.reviews_per_day
-        ),
-        link(format!("/presets/{}", p.id), "Change it"),
+        link(format!("/decks/{}#settings", d.id), "Change it"),
     ))
 }
 
@@ -955,20 +895,13 @@ impl App {
                 Ok(None)
             }
         };
-        let (snoozed, presets, rows, optimizable_reviews, confidence) = tokio::try_join!(
+        let (snoozed, rows, optimizable_reviews, confidence) = tokio::try_join!(
             snoozed,
-            self.list_presets(access),
             self.coach_rows(access, since, clock.now),
             self.optimizable_reviews(access),
             confidence,
         )?;
-        Ok(CoachReads {
-            snoozed,
-            presets,
-            rows,
-            optimizable_reviews,
-            confidence,
-        })
+        Ok(CoachReads { snoozed, rows, optimizable_reviews, confidence })
     }
 
     /// "Not now": the rule stays quiet for three days.
@@ -1041,7 +974,7 @@ impl App {
         // Six weeks of answers: recall now and before, pace, sessions.
         let answers = self.answers_since(access, since);
         let last = self.last_reviews(access);
-        // Review cards due today, before the limits hold some back.
+        // Review cards due today, before catch-up mode holds some back.
         let uncapped = sqlx::query_as::<_, (i64, i64)>(
             "SELECT deck_id, COUNT(*) FROM cards WHERE user_id = ? AND suspended = 0 AND state = 2 AND due <= ?
              GROUP BY deck_id",
@@ -1075,7 +1008,6 @@ impl App {
 /// What the coach reads from the database (see `App::coach_reads`).
 pub struct CoachReads {
     snoozed: Vec<String>,
-    presets: Vec<crate::service::Preset>,
     rows: Rows,
     optimizable_reviews: i64,
     confidence: Option<crate::study::Confidence>,
@@ -1100,24 +1032,13 @@ fn signals_with(
     known: &Known<'_>,
     reads: CoachReads,
 ) -> Signals {
-    let CoachReads { presets, rows, optimizable_reviews, confidence, .. } =
-        reads;
+    let CoachReads { rows, optimizable_reviews, confidence, .. } = reads;
     let user = &access.user;
     let clock = user.clock();
     let today = clock.today();
 
-    let target_of: HashMap<i64, f64> =
-        presets.iter().map(|p| (p.id, p.desired_retention)).collect();
-    let deck_target: HashMap<i64, f64> = known
-        .decks
-        .iter()
-        .map(|d| {
-            (
-                d.deck.id,
-                target_of.get(&d.deck.preset_id).copied().unwrap_or(0.9),
-            )
-        })
-        .collect();
+    let deck_target: HashMap<i64, f64> =
+        known.decks.iter().map(|d| (d.deck.id, d.aim)).collect();
     let visible: HashSet<i64> = known.decks.iter().map(|d| d.deck.id).collect();
     let ago = |at: i64| (today - clock.date_of(at)).num_days();
 
@@ -1131,6 +1052,7 @@ fn signals_with(
         reviews_today: known.stats.reviews_today,
         overdue: known.overdue,
         catch_up: user.catch_up,
+        new_per_day: user.new_per_day,
         breaks_on: user.session_minutes != 0,
         next_days: known
             .stats
@@ -1171,35 +1093,8 @@ fn signals_with(
         last: &last,
         uncapped: &uncapped,
     };
-    s.decks = per_deck.signals(
-        known,
-        user.catch_up,
-        today,
-        ago,
-        &mut s.due_today,
-        &mut s.held_back,
-    );
+    s.decks = per_deck.signals(known, today, ago, &mut s.due_today);
     s.minutes_due = known.stats.minutes_for(s.due_today);
-    s.presets = presets
-        .iter()
-        .map(|p| {
-            let decks: Vec<&DeckSummary> = known
-                .decks
-                .iter()
-                .filter(|d| d.deck.preset_id == p.id)
-                .collect();
-            PresetSignal {
-                id: p.id,
-                name: p.name.clone(),
-                desired_retention: p.desired_retention,
-                new_per_day: p.new_per_day,
-                reviews_per_day: p.reviews_per_day,
-                fitted: p.fsrs_params_updated_at.is_some() || s.ever_optimized,
-                has_exam: decks.iter().any(|d| d.deck.exam_date.is_some()),
-                used: !decks.is_empty(),
-            }
-        })
-        .collect();
     s
 }
 
@@ -1208,7 +1103,7 @@ struct Rows {
     answers: Vec<Answer>,
     /// When each deck was last reviewed.
     last: Vec<(i64, i64)>,
-    /// Review cards due now per deck, before the limits.
+    /// Review cards due now per deck, before catch-up mode's cap.
     uncapped: HashMap<i64, i64>,
     /// First looks of the last week: deck, when, and their time.
     looks: Vec<(i64, i64, i64)>,
@@ -1360,22 +1255,20 @@ struct PerDeck<'a> {
     target: &'a HashMap<i64, f64>,
     /// When each deck was last reviewed.
     last: &'a HashMap<i64, i64>,
-    /// Review cards due today per deck, before the limits.
+    /// Review cards due today per deck, before catch-up mode's cap.
     uncapped: &'a HashMap<i64, i64>,
 }
 
 impl PerDeck<'_> {
     /// One signal per active deck; a deck put to rest was set aside on
-    /// purpose, so the coach leaves it be. Adds up what is due today and
-    /// what the limits hold back on the way.
+    /// purpose, so the coach leaves it be. Adds up what is due today on
+    /// the way.
     fn signals(
         &self,
         known: &Known<'_>,
-        catch_up: bool,
         today: chrono::NaiveDate,
         ago: impl Fn(i64) -> i64,
         due_today: &mut i64,
-        held_back: &mut i64,
     ) -> Vec<DeckSignal> {
         let mut flagged: HashMap<i64, i64> = HashMap::new();
         for a in known.attention {
@@ -1387,10 +1280,6 @@ impl PerDeck<'_> {
             .map(|d| {
                 let id = d.deck.id;
                 *due_today += d.due_total();
-                if !catch_up {
-                    *held_back +=
-                        (get(self.uncapped, id) - d.review_due).max(0);
-                }
                 DeckSignal {
                     id,
                     // A nested deck by its own name: "Spanish", not the path.
@@ -1402,7 +1291,7 @@ impl PerDeck<'_> {
                         .find(|p| !p.is_empty()))
                     .unwrap_or(&d.deck.name)
                     .to_string(),
-                    preset_id: d.deck.preset_id,
+                    has_exam: d.exam_date.is_some(),
                     recall: self
                         .tally
                         .recall_deck
@@ -1418,7 +1307,6 @@ impl PerDeck<'_> {
                         .get(&id)
                         .map_or(0, |c| num::usize_i64(c.len())),
                     exam_in_days: d
-                        .deck
                         .exam_date
                         .map(|e| (e - today).num_days())
                         .filter(|n| *n >= 0),
@@ -1468,7 +1356,6 @@ mod tests {
             decks: vec![DeckSignal {
                 id: 1,
                 name: "Spanish".into(),
-                preset_id: 1,
                 recall: Recall { reviews: 2000, remembered: 1800 },
                 target: 0.9,
                 due: 100,
@@ -1477,16 +1364,7 @@ mod tests {
                 days_since_review: Some(1),
                 ..Default::default()
             }],
-            presets: vec![PresetSignal {
-                id: 1,
-                name: "Standard".into(),
-                desired_retention: 0.9,
-                new_per_day: 20,
-                reviews_per_day: 200,
-                fitted: true,
-                used: true,
-                ..Default::default()
-            }],
+            new_per_day: 20,
             ..Default::default()
         }
     }
@@ -1517,14 +1395,14 @@ mod tests {
     }
 
     #[test]
-    fn exam_needs_more_new_cards_than_the_preset_allows() {
+    fn exam_needs_more_new_questions_than_the_daily_count_allows() {
         let mut s = steady();
         s.decks[0].exam_in_days = Some(12);
         s.decks[0].new_left = 300;
         let a = advise(&s);
         assert_eq!(a[0].rule, Rule::ExamClose);
         assert!(a[0].text.contains("30 new questions a day"), "{}", a[0].text);
-        // Enough time at the preset's pace: nothing to say.
+        // Enough time at the daily count: nothing to say.
         s.decks[0].new_left = 100;
         assert_eq!(first(&s), None);
         // Far away: nothing either.
@@ -1794,20 +1672,24 @@ mod tests {
         s.decks[0].recall = s.recall_30d;
         assert_eq!(first(&s), Some(Rule::AboveTarget));
 
+        // A deck's questions aiming oddly high or low, by the deck's
+        // average aim; recall is kept at the aim, so nothing else speaks.
         let mut s = steady();
-        s.presets[0].desired_retention = 0.97;
+        s.decks[0].target = 0.97;
+        s.decks[0].recall = Recall { reviews: 2000, remembered: 1940 };
+        s.recall_30d = s.decks[0].recall;
+        s.target = 0.97;
         assert_eq!(first(&s), Some(Rule::OddTarget));
-        s.presets[0].has_exam = true;
+        assert!(
+            advise(&s)[0].text.starts_with("Questions in Spanish aim for 97%.")
+        );
+        s.decks[0].has_exam = true;
         assert_eq!(first(&s), None);
-        s.presets[0].desired_retention = 0.75;
+        s.decks[0].target = 0.75;
+        s.target = 0.75;
+        s.decks[0].recall = Recall { reviews: 2000, remembered: 1500 };
+        s.recall_30d = s.decks[0].recall;
         assert_eq!(first(&s), Some(Rule::OddTarget));
-
-        let mut s = steady();
-        s.presets[0].reviews_per_day = 100;
-        assert_eq!(first(&s), Some(Rule::TightLimit));
-        s.presets[0].reviews_per_day = 200;
-        s.held_back = 60;
-        assert!(advise(&s)[0].text.contains("held back 60 questions"));
     }
 
     #[test]
@@ -1846,7 +1728,6 @@ mod tests {
         s.decks[0].exam_in_days = Some(10);
         s.decks[1].flagged = 2;
         s.sure = Some(Recall { reviews: 100, remembered: 70 });
-        s.presets[0].reviews_per_day = 50;
         for a in advise(&s) {
             assert!(
                 !a.text.contains('—') && !a.text.contains(" - "),

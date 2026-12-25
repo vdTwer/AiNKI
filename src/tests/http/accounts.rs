@@ -89,7 +89,7 @@ async fn logging_out_ends_only_this_session() {
 async fn deleting_a_deck_takes_its_cards_and_goes_home() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Old", "", None).await.unwrap();
+    let deck = app.create_deck(&a, "Old", "").await.unwrap();
     for i in 0..3 {
         app.create_card(&a, deck.id, NewCard::new(&format!("q{i}"), "a"))
             .await
@@ -109,7 +109,7 @@ async fn deleting_a_deck_takes_its_cards_and_goes_home() {
     app.create_user("anna", "password123", "UTC").await.unwrap();
     let theirs = {
         let anna = Access::web(app.find_user("anna").await.unwrap());
-        app.create_deck(&anna, "Anna's", "", None).await.unwrap()
+        app.create_deck(&anna, "Anna's", "").await.unwrap()
     };
     let res =
         submit(&app, &cookie, &format!("/decks/{}/delete", theirs.id), "")

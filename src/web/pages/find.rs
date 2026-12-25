@@ -26,9 +26,8 @@ pub(crate) const FIND_PLACES: &[(&str, &str, &str)] = &[
     (
         "Settings",
         "/settings",
-        "preferences options account password quiet hours breaks",
+        "preferences options account password quiet hours breaks new questions a day limit",
     ),
-    ("Presets", "/presets", "fsrs retention limits steps"),
     (
         "Connected apps",
         "/access",

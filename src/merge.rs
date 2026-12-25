@@ -21,8 +21,6 @@ pub struct MergeInput {
     pub sources: Vec<i64>,
     pub name: String,
     pub description: String,
-    /// `None` takes the preset of the first deck.
-    pub preset_id: Option<i64>,
     /// Copy each card's schedule (and its items'), so known cards stay known.
     /// Without it the copies are new cards. Review history is never copied:
     /// those reviews happened once, and stats would count them twice.
@@ -97,22 +95,12 @@ impl App {
         if sources.len() < 2 {
             return Err(AppError::bad("pick at least two decks to merge"));
         }
-        let mut decks = Vec::with_capacity(sources.len());
+        // Each must be the user's and within the token's decks.
         for id in &sources {
-            decks.push(self.deck(access, *id).await?);
+            self.deck(access, *id).await?;
         }
-        let first = decks
-            .first()
-            .ok_or_else(|| AppError::bad("pick decks to merge"))?;
-        let preset_id = input.preset_id.unwrap_or(first.preset_id);
-        let deck = self
-            .create_deck(
-                access,
-                &input.name,
-                &input.description,
-                Some(preset_id),
-            )
-            .await?;
+        let deck =
+            self.create_deck(access, &input.name, &input.description).await?;
         let how = Fill {
             keep_progress: input.keep_progress,
             delete_sources: input.delete_sources,
@@ -251,11 +239,12 @@ impl App {
         let id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "INSERT INTO cards (user_id, deck_id, front, back, front_image, back_image,
                 state, step, stability, difficulty, due, last_review, reps, lapses,
-                suspended, cloze, copy_of, position, created_by, created_at, updated_at)
+                suspended, cloze, copy_of, position, created_by, created_at, updated_at,
+                desired_retention, exam_date, time_limit, typed_answers)
              SELECT user_id, ?, front, back, front_image, back_image, {schedule},
                 ?, cloze, ?,
                 (SELECT COALESCE(MAX(position), 0) + 1 FROM cards WHERE user_id = ?),
-                'merged', ?, ?
+                'merged', ?, ?, desired_retention, exam_date, time_limit, typed_answers
              FROM cards WHERE id = ?
              RETURNING id"
         )))

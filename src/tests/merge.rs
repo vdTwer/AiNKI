@@ -8,8 +8,8 @@ const LIST: &str = "- {{one}}\n- {{two}}\n- {{three}}";
 
 /// Two decks with two cards each, one card answered once.
 async fn two_decks(app: &App, a: &Access) -> (i64, i64) {
-    let spanish = app.create_deck(a, "Spanish", "", None).await.unwrap();
-    let french = app.create_deck(a, "French", "", None).await.unwrap();
+    let spanish = app.create_deck(a, "Spanish", "").await.unwrap();
+    let french = app.create_deck(a, "French", "").await.unwrap();
     app.create_card(a, spanish.id, NewCard::new("hablar", "to speak"))
         .await
         .unwrap();
@@ -34,7 +34,6 @@ fn input(sources: Vec<i64>, keep_progress: bool) -> MergeInput {
         sources,
         name: "Languages".into(),
         description: "All of them".into(),
-        preset_id: None,
         keep_progress,
         delete_sources: false,
     }
@@ -248,31 +247,6 @@ async fn suspended_cards_stay_suspended() {
 }
 
 #[tokio::test]
-async fn the_merged_deck_uses_the_first_decks_preset_unless_one_is_picked() {
-    let app = app().await;
-    let a = user(&app, "kolja").await;
-    let (spanish, french) = two_decks(&app, &a).await;
-    let presets = app.list_presets(&a).await.unwrap();
-    let current = app.deck(&a, french).await.unwrap().preset_id;
-    let other = presets.iter().find(|p| p.id != current).unwrap();
-    app.update_deck(&a, french, None, None, Some(other.id), None)
-        .await
-        .unwrap();
-
-    let merged =
-        app.merge_decks(&a, input(vec![french, spanish], false)).await.unwrap();
-    assert_eq!(merged.deck.preset_id, other.id);
-
-    let mut picked = input(vec![french, spanish], false);
-    picked.name = "Picked".into();
-    picked.preset_id = Some(presets[0].id);
-    assert_eq!(
-        app.merge_decks(&a, picked).await.unwrap().deck.preset_id,
-        presets[0].id
-    );
-}
-
-#[tokio::test]
 async fn merging_needs_two_own_decks_and_a_free_name() {
     let app = app().await;
     let a = user(&app, "kolja").await;
@@ -297,7 +271,7 @@ async fn merging_needs_two_own_decks_and_a_free_name() {
 
     // Someone else's deck can't be merged in.
     let anna = user(&app, "anna").await;
-    let hers = app.create_deck(&anna, "Hers", "", None).await.unwrap();
+    let hers = app.create_deck(&anna, "Hers", "").await.unwrap();
     assert!(
         app.merge_decks(&a, input(vec![spanish, hers.id], false))
             .await
@@ -348,7 +322,7 @@ async fn deleting_the_old_decks_moves_their_cards_with_their_history() {
     let app = app().await;
     let a = user(&app, "kolja").await;
     let (spanish, french) = two_decks(&app, &a).await;
-    let other = app.create_deck(&a, "Other", "", None).await.unwrap();
+    let other = app.create_deck(&a, "Other", "").await.unwrap();
     let hablar = cards_of(&app, &a, spanish).await;
     assert_eq!(hablar[0], ("hablar".to_string(), 1, false));
     let filter = CardFilter {

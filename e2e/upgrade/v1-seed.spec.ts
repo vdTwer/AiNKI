@@ -5,7 +5,7 @@ import { makeAccount, logIn, sql } from '../support/fixtures.ts';
 import { png } from '../support/files.ts';
 import { save, storageFile } from './state.ts';
 
-const COUNTS = ['users', 'decks', 'cards', 'card_items', 'review_log', 'item_review_log', 'presets', 'media', 'api_tokens', 'deck_shares', 'sessions'];
+const COUNTS = ['users', 'decks', 'cards', 'card_items', 'review_log', 'item_review_log', 'media', 'api_tokens', 'deck_shares', 'sessions'];
 
 test('v1 writes a well-used account', async ({ page }) => {
   const user = makeAccount('veteran');

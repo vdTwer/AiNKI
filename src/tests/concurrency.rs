@@ -25,7 +25,7 @@ async fn writers_at_the_same_time_never_fail() {
     let mut people = Vec::new();
     for i in 0..8 {
         let a = user(&app, &format!("writer{i}")).await;
-        let deck = app.create_deck(&a, "Busy", "", None).await.unwrap();
+        let deck = app.create_deck(&a, "Busy", "").await.unwrap();
         people.push((a, deck.id));
     }
     let mut tasks = Vec::new();
