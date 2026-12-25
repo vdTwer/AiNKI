@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     App,
     error::{AppError, Result},
-    now, num, presets,
+    now, num,
 };
 
 pub const SESSION_DAYS: i64 = 90;
@@ -88,6 +88,11 @@ pub struct User {
     pub catch_up_reviews: i64,
     /// New questions a day, across all namespaces.
     pub new_per_day: i64,
+    /// The chance of recall a new question is scheduled for.
+    pub desired_retention: f64,
+    /// Waits for a new question and for a missed one, such as "1m 10m".
+    pub learning_steps: String,
+    pub relearning_steps: String,
     /// Ask "sure or not?" before showing the answer.
     pub confidence_check: bool,
     /// The account whose invite link made this one, if any.
@@ -206,7 +211,7 @@ impl Access {
     }
 
     /// Actions that affect the whole account (creating/deleting decks,
-    /// editing presets, optimizing parameters) need an unrestricted token.
+    /// optimizing parameters) need an unrestricted token.
     pub fn require_all_decks(&self) -> Result<()> {
         match &self.actor {
             Actor::Agent { decks: Some(_), .. } => Err(AppError::forbidden(
@@ -361,7 +366,6 @@ impl App {
                 .execute(&mut *tx)
                 .await?;
         }
-        insert_template_presets(&mut tx, id).await?;
         tx.commit().await?;
         self.user(id).await
     }
@@ -802,30 +806,4 @@ async fn claim_invite(
     .fetch_optional(&mut **tx)
     .await?;
     row.ok_or_else(|| AppError::bad("this invite has been used or has expired"))
-}
-
-/// Every new account starts with the built-in presets.
-async fn insert_template_presets(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    user_id: i64,
-) -> Result<()> {
-    for t in presets::TEMPLATES {
-        sqlx::query(
-            "INSERT INTO presets (user_id, name, description, desired_retention, learning_steps,
-                relearning_steps, max_interval, created_at, template)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(user_id)
-        .bind(t.name)
-        .bind(t.description)
-        .bind(t.desired_retention)
-        .bind(t.learning_steps)
-        .bind(t.relearning_steps)
-        .bind(t.max_interval)
-        .bind(now())
-        .bind(t.key)
-        .execute(&mut **tx)
-        .await?;
-    }
-    Ok(())
 }

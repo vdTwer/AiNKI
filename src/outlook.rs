@@ -18,9 +18,7 @@
 //! counts once a day however often it is shown, so in-day misses change
 //! the count very little.
 
-use std::collections::HashMap;
-
-use chrono::Duration;
+use chrono::{Duration, NaiveDate};
 use fsrs::FSRS;
 use sqlx::types::Json;
 
@@ -30,7 +28,7 @@ use crate::{
     error::{AppError, Result},
     num,
     scheduler::{self, CardSched, CardState, Clock, Rating, SchedConfig},
-    service::{DeckSummary, sched_config_for},
+    service::{DeckSummary, sched_config_with},
 };
 
 /// Days in the outlook, today included.
@@ -43,7 +41,16 @@ const MIN_MASS: f64 = 1e-4;
 /// Steps a card can take within one day before the forecast gives up on it.
 const MAX_STEPS_PER_DAY: usize = 16;
 
-/// One deck: its scheduler, its cards and the new cards it will start.
+/// Cards of one deck scheduled alike: the same aim and exam date.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Group {
+    deck: i64,
+    aim: f64,
+    exam: Option<NaiveDate>,
+}
+
+/// One deck, or a part of it scheduled alike: its scheduler, its cards and
+/// the new cards it will start.
 pub struct DeckPlan {
     pub fsrs: FSRS,
     pub cfg: SchedConfig,
@@ -97,90 +104,59 @@ impl App {
         decks: &[DeckSummary],
     ) -> Result<Outlook> {
         let clock = access.user.clock();
-        let presets: HashMap<i64, _> = self
-            .list_presets(access)
-            .await?
-            .into_iter()
-            .map(|p| (p.id, p))
-            .collect();
-        let book = self.param_book(access).await?;
-        let horizon = clock
-            .day_start(clock.today() + Duration::days(num::usize_i64(DAYS)));
+        let user = &access.user;
+        let (params, horizon) = (
+            user.params(),
+            clock.day_start(
+                clock.today() + Duration::days(num::usize_i64(DAYS)),
+            ),
+        );
         // Read as one JSON array: sqlx hands rows over one by one, which
         // costs more than the query once there are thousands.
-        type Row = (
-            i64,
-            i64,
-            i64,
-            i64,
-            Option<f32>,
-            Option<f32>,
-            i64,
-            Option<i64>,
-            i64,
-            i64,
-        );
         let Json(rows): Json<Vec<Row>> = sqlx::query_scalar(
             "SELECT json_group_array(json_array(id, deck_id, state, step, stability, difficulty, due, last_review,
-                 reps, lapses))
+                 reps, lapses, desired_retention, exam_date))
              FROM cards WHERE user_id = ? AND state != 0 AND suspended = 0 AND due < ?",
         )
         .bind(access.user_id())
         .bind(horizon)
         .fetch_one(&self.db)
         .await?;
-        let mut by_deck: HashMap<i64, Vec<(i64, CardSched)>> = HashMap::new();
-        for (
-            id,
-            deck,
-            state,
-            step,
-            stability,
-            difficulty,
-            due,
-            last_review,
-            reps,
-            lapses,
-        ) in rows
-        {
-            let state = CardState::from_stored(state).ok_or_else(|| {
-                AppError::Internal(anyhow::anyhow!(
-                    "card {id} has the unknown state {state}"
-                ))
-            })?;
-            let sched = CardSched {
-                state,
-                step,
-                stability,
-                difficulty,
-                due,
-                last_review,
-                reps,
-                lapses,
-            };
-            by_deck.entry(deck).or_default().push((id, sched));
-        }
+        let mut groups = grouped(rows)?;
         let active: Vec<&DeckSummary> =
             decks.iter().filter(|s| s.deck.status.is_active()).collect();
-        let new_by_deck = portion_new(&active, &access.user);
-        let plans = active
-            .iter()
-            .zip(new_by_deck)
-            .filter_map(|(s, new_cards)| {
-                let preset = presets.get(&s.deck.preset_id)?;
-                let params = book.for_deck(s.deck.id);
-                let mut plan = || -> Result<DeckPlan> {
-                    Ok(DeckPlan {
-                        fsrs: scheduler::fsrs_for(params)?,
-                        cfg: sched_config_for(preset, &s.deck)?,
-                        decay: scheduler::decay_for(params)?,
-                        cards: by_deck.remove(&s.deck.id).unwrap_or_default(),
-                        new_cards,
-                    })
-                };
-                Some(plan())
-            })
-            .collect::<Result<Vec<DeckPlan>>>()?;
+        let new_by_deck = portion_new(&active, user);
+        let fsrs = || scheduler::fsrs_for(&params);
+        let decay = scheduler::decay_for(&params)?;
+        let mut plans = Vec::new();
+        for (s, new_cards) in active.iter().zip(new_by_deck) {
+            // New cards go with the deck's first group, or with the aim
+            // new questions start with: in a week their aim hardly shows.
+            let mut new_cards = Some(new_cards);
+            let mine: Vec<(Group, Vec<(i64, CardSched)>)> =
+                groups.extract_if(.., |(g, _)| g.deck == s.deck.id).collect();
+            let mine = if mine.is_empty() {
+                vec![(
+                    Group {
+                        deck: s.deck.id,
+                        aim: user.desired_retention,
+                        exam: None,
+                    },
+                    Vec::new(),
+                )]
+            } else {
+                mine
+            };
+            for (g, cards) in mine {
+                plans.push(DeckPlan {
+                    fsrs: fsrs()?,
+                    cfg: sched_config_with(user, g.aim, g.exam)?,
+                    decay,
+                    cards,
+                    new_cards: new_cards.take().unwrap_or([0; DAYS]),
+                });
+            }
+        }
         Ok(tokio::task::spawn_blocking(move || forecast(&plans, &clock))
             .await
             .map_err(|e| crate::error::AppError::Internal(e.into()))??)
@@ -371,6 +347,67 @@ fn settle(
         .card;
     }
     Ok(out)
+}
+
+/// A card as the outlook reads it.
+type Row = (
+    i64,
+    i64,
+    i64,
+    i64,
+    Option<f32>,
+    Option<f32>,
+    i64,
+    Option<i64>,
+    i64,
+    i64,
+    f64,
+    Option<NaiveDate>,
+);
+
+/// Cards grouped by how they are scheduled.
+type Groups = Vec<(Group, Vec<(i64, CardSched)>)>;
+
+/// Cards scheduled alike plan together: one deck, one aim, one exam.
+fn grouped(rows: Vec<Row>) -> Result<Groups> {
+    let mut groups: Groups = Vec::new();
+    for (
+        id,
+        deck,
+        state,
+        step,
+        stability,
+        difficulty,
+        due,
+        last_review,
+        reps,
+        lapses,
+        aim,
+        exam,
+    ) in rows
+    {
+        let state = CardState::from_stored(state).ok_or_else(|| {
+            AppError::Internal(anyhow::anyhow!(
+                "card {id} has the unknown state {state}"
+            ))
+        })?;
+        let sched = CardSched {
+            state,
+            step,
+            stability,
+            difficulty,
+            due,
+            last_review,
+            reps,
+            lapses,
+        };
+        let key = Group { deck, aim, exam };
+        match groups.iter_mut().find(|(g, _)| *g == key) {
+            Some((_, cards)) => cards.push((id, sched)),
+            None => groups.push((key, vec![(id, sched)])),
+        }
+    }
+    Ok(groups)
 }
 
 #[cfg(test)]

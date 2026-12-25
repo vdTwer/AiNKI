@@ -43,12 +43,11 @@ use crate::{
     AppState,
     auth::{Access, Actor},
     error::AppError,
-    import, num, presets,
+    import, num,
     scheduler::Rating,
     service::namespace_path as path,
     service::{
         CardFilter, CardInput, Deck, DeckStatus, DocEdit, DocFilter, Patch,
-        PresetInput,
     },
 };
 
@@ -398,11 +397,6 @@ pub struct UpdateNamespaceParams {
     pub rename_to: Option<String>,
     /// What its questions should teach in the end.
     pub description: Option<String>,
-    /// Preset id (see `list_presets`).
-    pub preset_id: Option<i64>,
-    /// Exam date as YYYY-MM-DD; nothing is scheduled past it. Empty string
-    /// clears it.
-    pub exam_date: Option<String>,
     /// active, paused or archived. A paused namespace stays listed but none
     /// of its questions are studied; archived also puts it away. Back to
     /// active wakes the questions the pause suspended; questions suspended
@@ -437,8 +431,6 @@ pub struct MergeParams {
     /// Path of the new namespace; nothing may be there yet.
     pub into: String,
     pub description: Option<String>,
-    /// Preset id (see `list_presets`). Defaults to the first one's preset.
-    pub preset_id: Option<i64>,
     /// Copy each question's review progress, so known ones stay known (one
     /// may then come due in both places). Default false: the copies are new.
     #[serde(default)]
@@ -657,65 +649,8 @@ pub struct DismissFlagParams {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct WorkloadParams {
-    pub preset_id: i64,
     /// 30, 90 or 365. Default 30.
     pub days: Option<i64>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-pub struct PresetFields {
-    pub name: Option<String>,
-    pub description: Option<String>,
-    /// Target probability of recall when a question comes up, 0.70-0.99.
-    /// 0.90 is the usual choice.
-    pub desired_retention: Option<f64>,
-    /// Space-separated steps for new questions, e.g. "10m" or "1m 10m".
-    /// Keep under one day.
-    pub learning_steps: Option<String>,
-    pub relearning_steps: Option<String>,
-    /// Maximum interval in days.
-    pub max_interval: Option<i64>,
-    /// Seconds to answer a question seen before on the website, 0 for no
-    /// limit. A timeout counts as a miss.
-    pub time_limit: Option<i64>,
-    /// Ask for a typed answer on the website before the answer is shown.
-    pub typed_answers: Option<bool>,
-}
-
-impl From<PresetFields> for PresetInput {
-    fn from(p: PresetFields) -> Self {
-        Self {
-            name: p.name,
-            description: p.description,
-            desired_retention: p.desired_retention,
-            learning_steps: p.learning_steps,
-            relearning_steps: p.relearning_steps,
-            max_interval: p.max_interval,
-            time_limit: p.time_limit,
-            typed_answers: p.typed_answers,
-        }
-    }
-}
-
-#[derive(Deserialize, JsonSchema)]
-pub struct CreatePresetParams {
-    /// Built-in template to start from: standard, exam, language, relaxed
-    /// or maintenance.
-    pub template: Option<String>,
-    #[serde(flatten)]
-    pub fields: PresetFields,
-}
-
-#[derive(Deserialize, JsonSchema)]
-pub struct UpdatePresetParams {
-    pub preset_id: i64,
-    #[serde(flatten)]
-    pub fields: PresetFields,
-}
-
-#[derive(Deserialize, JsonSchema)]
-pub struct PresetIdParam {
-    pub preset_id: i64,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -912,7 +847,7 @@ impl AinkiMcp {
     }
 
     #[tool(
-        description = "Rename a namespace (a new path), change its description or preset, set or clear an exam date, or pause, archive or resume it."
+        description = "Rename a namespace (a new path), change its description, or pause, archive or resume it."
     )]
     async fn update_namespace(
         &self,
@@ -924,14 +859,7 @@ impl AinkiMcp {
         let rename = p.rename_to.as_deref().map(path);
         let mut deck = self
             .app
-            .update_deck(
-                &a,
-                ns.id,
-                rename.as_deref(),
-                p.description.as_deref(),
-                p.preset_id,
-                p.exam_date.as_deref(),
-            )
+            .update_deck(&a, ns.id, rename.as_deref(), p.description.as_deref())
             .await
             .map_err(err)?;
         if let Some(status) = p.status.map(DeckStatus::from)
@@ -963,7 +891,6 @@ impl AinkiMcp {
             sources,
             name: path(&p.into),
             description: p.description.unwrap_or_default(),
-            preset_id: p.preset_id,
             keep_progress: p.keep_progress,
             delete_sources: p.delete_old,
         };
@@ -1621,7 +1548,7 @@ impl AinkiMcp {
     }
 
     #[tool(
-        description = "How the user is doing: the last seven days (reviews, days studied, recall against the aim, one tip), recall per namespace over 30 days against each preset's aim, how well FSRS predicts their memory, and how often they were right when they felt sure."
+        description = "How the user is doing: the last seven days (reviews, days studied, recall against the aim, one tip), recall per namespace over 30 days against what its questions aim for, how well FSRS predicts their memory, and how often they were right when they felt sure."
     )]
     async fn get_insights(
         &self,
@@ -1711,69 +1638,7 @@ impl AinkiMcp {
     }
 
     #[tool(
-        description = "List the user's presets (recall aim, steps, time limit, typed answers) and the built-in templates."
-    )]
-    async fn list_presets(
-        &self,
-        Extension(parts): Extension<Parts>,
-    ) -> ToolResult {
-        let a = access(&parts)?;
-        let presets = self.app.list_presets(&a).await.map_err(err)?;
-        let templates: Vec<Value> = presets::TEMPLATES
-            .iter()
-            .map(|t| json!({ "key": t.key, "name": t.name, "description": crate::web::spoken(t.description), "desired_retention": t.desired_retention }))
-            .collect();
-        self.out(&a, json!({ "presets": presets, "templates": templates }))
-            .await
-    }
-
-    #[tool(
-        description = "Create a preset from a template, optionally overriding fields."
-    )]
-    async fn create_preset(
-        &self,
-        Parameters(p): Parameters<CreatePresetParams>,
-        Extension(parts): Extension<Parts>,
-    ) -> ToolResult {
-        let a = access(&parts)?;
-        let preset = self
-            .app
-            .create_preset(&a, p.template.as_deref(), p.fields.into())
-            .await
-            .map_err(err)?;
-        self.out(&a, preset).await
-    }
-
-    #[tool(
-        description = "Change a preset. Affects every namespace that uses it."
-    )]
-    async fn update_preset(
-        &self,
-        Parameters(p): Parameters<UpdatePresetParams>,
-        Extension(parts): Extension<Parts>,
-    ) -> ToolResult {
-        let a = access(&parts)?;
-        let preset = self
-            .app
-            .update_preset(&a, p.preset_id, p.fields.into())
-            .await
-            .map_err(err)?;
-        self.out(&a, preset).await
-    }
-
-    #[tool(description = "Delete a preset that no namespace uses.")]
-    async fn delete_preset(
-        &self,
-        Parameters(p): Parameters<PresetIdParam>,
-        Extension(parts): Extension<Parts>,
-    ) -> ToolResult {
-        let a = access(&parts)?;
-        self.app.delete_preset(&a, p.preset_id).await.map_err(err)?;
-        text(json!({ "deleted": true }))
-    }
-
-    #[tool(
-        description = "What a preset would cost: simulated minutes and reviews per day, and how much is remembered, at several recall aims over the next 30, 90 or 365 days, using the user's own memory and speed."
+        description = "What a recall aim would cost: simulated minutes and reviews per day, and how much is remembered, with all questions at several aims over the next 30, 90 or 365 days, using the user's own memory and speed. 'current' marks the aim new questions start with."
     )]
     async fn get_workload(
         &self,
@@ -1785,8 +1650,7 @@ impl AinkiMcp {
             d @ (30 | 90 | 365) => num::i64_usize(d),
             _ => return Err("days must be 30, 90 or 365".into()),
         };
-        let options =
-            self.app.workload(&a, p.preset_id, days).await.map_err(err)?;
+        let options = self.app.workload(&a, days).await.map_err(err)?;
         self.out(&a, json!({ "days": days, "options": options })).await
     }
 

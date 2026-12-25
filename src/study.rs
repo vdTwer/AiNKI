@@ -1,7 +1,7 @@
 //! How a study session runs, beyond picking cards: quiet hours, breaks,
 //! catch-up mode after time away, and the "sure or not?" check.
 //!
-//! Timed questions and typed answers are set per preset and handled on
+//! Timed questions and typed answers are set per question and handled on
 //! the study page; a timeout is recorded as Again (see `note_answer`).
 
 use chrono::{Duration, NaiveTime, TimeZone, Timelike};
@@ -610,6 +610,46 @@ impl App {
             .bind(user_id)
             .execute(&self.db)
             .await?;
+        Ok(())
+    }
+}
+
+impl App {
+    /// The aim new questions start with, and the short waits of learning:
+    /// steps for a new question and for a missed one, such as "1m 10m".
+    ///
+    /// # Errors
+    ///
+    /// - `BadRequest` if the aim is outside 70–99% or the steps don't parse.
+    /// - `Internal` if the database fails.
+    pub async fn set_learning(
+        &self,
+        user_id: i64,
+        desired_retention: f64,
+        learning_steps: &str,
+        relearning_steps: &str,
+    ) -> Result<()> {
+        if !(crate::service::MIN_AIM..=crate::service::MAX_AIM)
+            .contains(&desired_retention)
+        {
+            return Err(AppError::bad(
+                "the recall aim must be between 70% and 99%",
+            ));
+        }
+        let steps = |s: &str| {
+            crate::scheduler::parse_steps(s)
+                .map(|v| crate::scheduler::format_steps(&v))
+                .map_err(AppError::BadRequest)
+        };
+        sqlx::query(
+            "UPDATE users SET desired_retention = ?, learning_steps = ?, relearning_steps = ? WHERE id = ?",
+        )
+        .bind(desired_retention)
+        .bind(steps(learning_steps)?)
+        .bind(steps(relearning_steps)?)
+        .bind(user_id)
+        .execute(&self.db)
+        .await?;
         Ok(())
     }
 }

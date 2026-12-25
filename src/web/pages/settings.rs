@@ -13,7 +13,10 @@ pub(crate) async fn settings_page(
 ) -> WebResult {
     let access = user.access();
     let u = &user.0;
-    let reviews = app.optimizable_reviews(&access).await?;
+    let (reviews, workload) = tokio::try_join!(
+        app.optimizable_reviews(&access),
+        app.workload(&access, COST_DAYS),
+    )?;
     let custom = !u.params().is_empty();
     Ok(layout_in(
         Nav::Settings,
@@ -26,7 +29,9 @@ pub(crate) async fn settings_page(
             // each saves on any change (app.js).
             form #prefs method="post" action="/settings" data-autosubmit {}
             form #study method="post" action="/settings/study" data-autosubmit {}
+            form #learning method="post" action="/settings/learning" data-autosubmit {}
             (studying_section(u))
+            (remembering_section(u, &workload))
             (day_section(u))
             (fsrs_section(u, reviews, custom))
             (account_section(u))
@@ -93,6 +98,101 @@ fn studying_section(u: &User) -> Markup {
             }
         }
     }
+}
+
+/// Days the cost of an aim is simulated over.
+const COST_DAYS: usize = 30;
+
+fn remembering_section(
+    u: &User,
+    workload: &[crate::tuning::Workload],
+) -> Markup {
+    let aim = num::f64_i64((u.desired_retention * 100.0).round());
+    html! {
+        section.set id="remembering" {
+            div.set-about {
+                h2 { "Remembering" }
+                p { "What new questions start with. Each question keeps its own aim, exam date, time limit and typed answer; change them on the question, or for a namespace or doc at once." }
+            }
+            div.set-rows {
+                label.set-row title="The chance you still remember a question when it comes up. 90% suits most; 95% costs about twice the reviews of 90%; below 80% you relearn too much." {
+                    span { "Recall aim for new questions" }
+                    select form="learning" name="aim" {
+                        @for a in AIMS { option value=(a) selected[*a == aim] { (a) "%" } }
+                        @if !AIMS.contains(&aim) { option value=(aim) selected { (aim) "%" } }
+                    }
+                }
+                @if !workload.is_empty() { (aim_cost(workload)) }
+                label.set-row title="Short waits for a new question before it is asked again, such as 10m or 1m 10m. Keep them under a day: spacing across days is FSRS's job." {
+                    span { "Learning steps" }
+                    input.mid type="text" form="learning" name="learning_steps" value=(u.learning_steps);
+                }
+                label.set-row title="The same for a question you missed." {
+                    span { "Relearning steps" }
+                    input.mid type="text" form="learning" name="relearning_steps" value=(u.relearning_steps);
+                }
+            }
+        }
+    }
+}
+
+/// What each aim would cost, in reviews a day, the one new questions
+/// start with marked.
+fn aim_cost(workload: &[crate::tuning::Workload]) -> Markup {
+    let pace = workload.first().map_or(0.0, |w| w.new_per_day);
+    let new = if pace < 0.05 {
+        "no new questions".to_string()
+    } else if pace < 10.0 {
+        format!("about {pace:.1} new questions")
+    } else {
+        format!("about {pace:.0} new questions")
+    };
+    html! {
+        div.cost role="table" aria-label="What each aim costs" title=(format!("All your questions at each aim: a simulation of the next {COST_DAYS} days with your memory model, your own answer times, and {new} a day, the new questions you have and more at your pace of the last four weeks.")) {
+            @for w in workload {
+                div.current[w.current] role="row" {
+                    span role="cell" { (format!("{:.0}%", w.retention * 100.0)) }
+                    br;
+                    span role="cell" { (format::number(num::f64_i64(w.reviews_per_day.round()))) " / day" }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct LearningForm {
+    #[serde(default)]
+    pub(crate) aim: String,
+    #[serde(default)]
+    pub(crate) learning_steps: String,
+    #[serde(default)]
+    pub(crate) relearning_steps: String,
+}
+
+pub(crate) async fn learning_update(
+    State(app): State<AppState>,
+    user: WebUser,
+    Form(f): Form<LearningForm>,
+) -> WebResult {
+    let u = &user.0;
+    or_back(
+        "/settings#remembering",
+        async {
+            let aim = f.aim.trim().parse::<i64>().map_err(|_| {
+                AppError::bad("the recall aim must be a number")
+            })?;
+            app.set_learning(
+                u.id,
+                num::i64_f64(aim) / 100.0,
+                &f.learning_steps,
+                &f.relearning_steps,
+            )
+            .await?;
+            Ok(redirect_msg("/settings#remembering", "Settings saved."))
+        }
+        .await,
+    )
 }
 
 fn day_section(u: &User) -> Markup {
@@ -187,7 +287,6 @@ fn account_section(u: &User) -> Markup {
             div.set-about { h2 { "Account" } p { "Logged in as " (u.handle()) "." } }
             div.set-rows {
                 div.set-links {
-                    a.go href="/presets" { "Presets" }
                     a.go href="/access" { "Connected apps" }
                     a.go href="/invites" { "Invite someone" }
                     details.password {

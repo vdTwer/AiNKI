@@ -820,9 +820,7 @@ impl App {
             d.id
         } else {
             run.report.decks_created.push(name.clone());
-            self.create_deck(access, &name, "Imported from Anki", None)
-                .await?
-                .id
+            self.create_deck(access, &name, "Imported from Anki").await?.id
         };
         run.decks.insert(did, id);
         Ok(id)

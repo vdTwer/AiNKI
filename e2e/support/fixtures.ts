@@ -77,12 +77,11 @@ export class Seed {
   /** A namespace, as if a question had been written into it before. */
   async deck(name: string): Promise<number> {
     const [{ id }] = sql<{ id: number }>(
-      `INSERT INTO decks (user_id, name, description, preset_id, created_at)
-       VALUES (?, ?, '', (SELECT id FROM presets WHERE user_id = ? ORDER BY id LIMIT 1), unixepoch())
+      `INSERT INTO decks (user_id, name, description, created_at)
+       VALUES (?, ?, '', unixepoch())
        RETURNING id`,
       this.account.id,
       name,
-      this.account.id,
     );
     return id;
   }

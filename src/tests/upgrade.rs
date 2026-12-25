@@ -106,7 +106,7 @@ struct V1 {
     user: i64,
     friend: i64,
     spanish: i64,
-    renamed_preset: i64,
+    history: i64,
     review_card: i64,
     list_card: i64,
     suspended_card: i64,
@@ -325,7 +325,7 @@ async fn seed_v1(db: &SqlitePool) -> V1 {
         user,
         friend,
         spanish,
-        renamed_preset: presets[4],
+        history,
         review_card,
         list_card,
         suspended_card,
@@ -371,7 +371,6 @@ async fn a_v1_database_upgrades_without_losing_anything() {
         count("SELECT COUNT(*) FROM card_items").await,
         count("SELECT COUNT(*) FROM item_review_log").await,
         count("SELECT COUNT(*) FROM decks").await,
-        count("SELECT COUNT(*) FROM presets").await,
     ];
     let card_before: (f64, f64, i64, i64, i64) =
         sqlx::query_as("SELECT stability, difficulty, due, reps, lapses FROM cards WHERE id = ?")
@@ -402,7 +401,6 @@ async fn a_v1_database_upgrades_without_losing_anything() {
         count("SELECT COUNT(*) FROM card_items").await,
         count("SELECT COUNT(*) FROM item_review_log").await,
         count("SELECT COUNT(*) FROM decks").await,
-        count("SELECT COUNT(*) FROM presets").await,
     ];
     assert_eq!(before, after, "rows survive the upgrade");
     let card_after: (f64, f64, i64, i64, i64) =
@@ -435,32 +433,39 @@ async fn a_v1_database_upgrades_without_losing_anything() {
         (None, None, None)
     );
 
-    // The presets v1 made learn their template by name; renamed ones don't.
-    let templates: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT name, template FROM presets WHERE user_id = ? ORDER BY id",
+    // Presets are gone: each question keeps the aim its deck's preset
+    // gave it, and the account takes the aim and steps of the preset most
+    // questions were on.
+    let aims = |deck: i64| {
+        let db = db.clone();
+        async move {
+            sqlx::query_scalar::<_, f64>(
+                "SELECT DISTINCT desired_retention FROM cards WHERE deck_id = ?",
+            )
+            .bind(deck)
+            .fetch_all(&db)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(aims(v1.spanish).await, [0.9]);
+    assert_eq!(aims(v1.history).await, [0.88]);
+    assert!(
+        (user.desired_retention - 0.9).abs() < 1e-9
+            || (user.desired_retention - 0.88).abs() < 1e-9
+    );
+    assert_eq!(
+        (user.learning_steps.as_str(), user.relearning_steps.as_str()),
+        ("1m 10m", "10m")
+    );
+    let presets_left: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE name = 'presets'",
     )
-    .bind(v1.user)
-    .fetch_all(&db)
+    .fetch_one(&db)
     .await
     .unwrap();
-    assert_eq!(
-        templates,
-        vec![
-            ("Standard".into(), Some("standard".into())),
-            ("Exam prep".into(), Some("exam".into())),
-            ("Language vocabulary".into(), Some("language".into())),
-            ("Relaxed".into(), Some("relaxed".into())),
-            ("My own pace".into(), None),
-            ("Custom".into(), None),
-        ]
-    );
+    assert_eq!(presets_left, 0);
     let a = Access::web(user.clone());
-    let presets = app.list_presets(&a).await.unwrap();
-    assert_eq!(presets.len(), 6);
-    let renamed = presets.iter().find(|p| p.id == v1.renamed_preset).unwrap();
-    assert_eq!((renamed.time_limit, renamed.typed_answers), (0, false));
-    // Decks on a renamed preset still use the user's FSRS parameters.
-    assert_eq!(app.deck_params(&a, v1.spanish).await.unwrap(), user.params());
 
     // Studying picks up where v1 left off: two overdue reviews and the new
     // card are due; the suspended one is not.
@@ -503,7 +508,7 @@ async fn a_v1_database_upgrades_without_losing_anything() {
     app.deck_retention(&a).await.unwrap();
     app.calibration(&a, None).await.unwrap();
     app.attention(&a, None).await.unwrap();
-    app.workload(&a, v1.renamed_preset, 30).await.unwrap();
+    app.workload(&a, 30).await.unwrap();
     app.optimize_parameters(&a).await.unwrap();
 
     // Accounts older than a week may invite right away; the share made in

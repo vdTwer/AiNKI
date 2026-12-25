@@ -43,8 +43,7 @@ fn links(html: &str) -> Vec<String> {
 
 /// A deck with history, a cloze, a leech and a second deck.
 async fn well_used(app: &App, a: &Access) -> (i64, Vec<i64>) {
-    let deck =
-        app.create_deck(a, "Languages::Spanish", "", None).await.unwrap();
+    let deck = app.create_deck(a, "Languages::Spanish", "").await.unwrap();
     let mut ids = vec![];
     for (f, b) in [
         ("el perro", "the dog"),
@@ -56,7 +55,7 @@ async fn well_used(app: &App, a: &Access) -> (i64, Vec<i64>) {
             app.create_card(a, deck.id, NewCard::new(f, b)).await.unwrap().id,
         );
     }
-    let other = app.create_deck(a, "History", "", None).await.unwrap();
+    let other = app.create_deck(a, "History", "").await.unwrap();
     app.create_card(a, other.id, NewCard::new("Hastings", "1066"))
         .await
         .unwrap();
@@ -165,8 +164,6 @@ async fn every_page_of_a_well_used_account_answers() {
         "/import".into(),
         "/stats".into(),
         "/settings".into(),
-        "/presets".into(),
-        "/presets/new".into(),
         "/attention".into(),
         "/invites".into(),
         "/access".into(),
@@ -194,7 +191,7 @@ async fn a_brand_new_account_has_nothing_to_divide_by_zero() {
 async fn other_peoples_decks_and_cards_stay_out_of_reach() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Private", "", None).await.unwrap();
+    let deck = app.create_deck(&a, "Private", "").await.unwrap();
     let card = app
         .create_card(&a, deck.id, NewCard::new("secret", "diary"))
         .await
@@ -228,7 +225,7 @@ async fn other_peoples_decks_and_cards_stay_out_of_reach() {
 async fn an_answer_sent_twice_counts_once() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Spanish", "", None).await.unwrap();
+    let deck = app.create_deck(&a, "Spanish", "").await.unwrap();
     let card = app
         .create_card(&a, deck.id, NewCard::new("el perro", "the dog"))
         .await

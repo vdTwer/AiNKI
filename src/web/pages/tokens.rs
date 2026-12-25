@@ -11,7 +11,7 @@ use crate::web::*;
 const PERM_WRITE: &str = "Add, edit and delete questions and namespaces";
 const PERM_REVIEW: &str = "Quiz you and record your answers";
 const PERM_ALL_DECKS: &str =
-    "All namespaces (also lets it create namespaces, change presets and share)";
+    "All namespaces (also lets it create namespaces and share)";
 const PERM_SOME_DECKS: &str = "Only these:";
 
 pub(crate) fn mcp_url(app: &AppState, headers: &HeaderMap) -> String {

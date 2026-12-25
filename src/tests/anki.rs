@@ -226,7 +226,7 @@ async fn a_legacy_package_brings_cards_history_and_images() {
     let app = app().await;
     let a = user(&app, "kolja").await;
     // An existing deck with the same name is reused, not doubled.
-    app.create_deck(&a, "Languages::Spanish", "", None).await.unwrap();
+    app.create_deck(&a, "Languages::Spanish", "").await.unwrap();
     let crt = now() - 400 * DAY;
     let today_in_anki = (now() - crt) / DAY;
     let cards = [
@@ -423,7 +423,7 @@ async fn broken_packages_and_narrow_tokens_are_refused() {
     ));
 
     // A token limited to some decks may not import (it would make decks).
-    let deck = app.create_deck(&a, "Only this", "", None).await.unwrap();
+    let deck = app.create_deck(&a, "Only this", "").await.unwrap();
     let (_, raw) = app
         .create_token(a.user_id(), "narrow", true, true, Some(vec![deck.id]))
         .await

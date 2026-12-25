@@ -13,8 +13,6 @@ pub struct Deck {
     pub user_id: i64,
     pub name: String,
     pub description: String,
-    pub preset_id: i64,
-    pub exam_date: Option<NaiveDate>,
     pub created_at: i64,
     pub status: DeckStatus,
 }
@@ -53,7 +51,11 @@ impl DeckStatus {
 pub struct DeckSummary {
     #[serde(flatten)]
     pub deck: Deck,
-    pub preset_name: String,
+    /// The recall its questions aim for on average; the account's aim for
+    /// new questions when it holds none.
+    pub aim: f64,
+    /// The nearest exam date one of its questions has, today or later.
+    pub exam_date: Option<NaiveDate>,
     pub total: i64,
     pub new: i64,
     pub suspended: i64,
@@ -109,16 +111,11 @@ struct DoneToday {
 impl DeckSummary {
     /// A deck's counts from the per-state rows. New cards are allotted
     /// afterwards, from the account's daily count.
-    fn tally(
-        deck: Deck,
-        preset: Option<&Preset>,
-        rows: &[StateCount],
-        done: &[DoneToday],
-    ) -> Self {
+    fn tally(deck: Deck, rows: &[StateCount], done: &[DoneToday]) -> Self {
         let mut s = Self {
-            preset_name: preset
-                .map_or_else(Default::default, |p| p.name.clone()),
             deck,
+            aim: 0.9,
+            exam_date: None,
             total: 0,
             new: 0,
             suspended: 0,
@@ -207,6 +204,25 @@ impl App {
         Ok(all.into_iter().filter(|d| access.can_see_deck(d.id)).collect())
     }
 
+    /// The recall each deck's questions aim for on average. A deck with no
+    /// questions is left out; callers take the account's aim for those.
+    ///
+    /// # Errors
+    ///
+    /// `Internal` if the database fails.
+    pub async fn deck_aims(
+        &self,
+        access: &Access,
+    ) -> Result<HashMap<i64, f64>> {
+        let rows: Vec<(i64, f64)> = sqlx::query_as(
+            "SELECT deck_id, AVG(desired_retention) FROM cards WHERE user_id = ? GROUP BY deck_id",
+        )
+        .bind(access.user_id())
+        .fetch_all(&self.db)
+        .await?;
+        Ok(rows.into_iter().collect())
+    }
+
     /// The visible deck a card was most recently added to.
     ///
     /// # Errors
@@ -263,12 +279,6 @@ impl App {
         access: &Access,
     ) -> Result<Vec<DeckSummary>> {
         let decks = self.decks(access).await?;
-        let presets: HashMap<i64, Preset> = self
-            .list_presets(access)
-            .await?
-            .into_iter()
-            .map(|p| (p.id, p))
-            .collect();
         let clock = access.user.clock();
         let rows: Vec<StateCount> = sqlx::query_as(
             "SELECT deck_id, state, suspended, first_look_at IS NOT NULL AS looked, COUNT(*) AS cnt,
@@ -298,12 +308,25 @@ impl App {
         .await?;
         let mut out: Vec<DeckSummary> = decks
             .into_iter()
-            .map(|deck| {
-                let preset = presets.get(&deck.preset_id);
-                DeckSummary::tally(deck, preset, &rows, &done)
-            })
+            .map(|deck| DeckSummary::tally(deck, &rows, &done))
             .collect();
         let user = &access.user;
+        let aims: Vec<(i64, f64, Option<NaiveDate>)> = sqlx::query_as(
+            "SELECT deck_id, AVG(desired_retention), MIN(CASE WHEN exam_date >= ? THEN exam_date END)
+             FROM cards WHERE user_id = ? GROUP BY deck_id",
+        )
+        .bind(clock.today().format("%Y-%m-%d").to_string())
+        .bind(access.user_id())
+        .fetch_all(&self.db)
+        .await?;
+        for s in &mut out {
+            let (aim, exam) = aims
+                .iter()
+                .find(|(id, ..)| *id == s.deck.id)
+                .map_or((user.desired_retention, None), |(_, a, e)| (*a, *e));
+            s.aim = aim;
+            s.exam_date = exam;
+        }
         // The daily count is the account's: new cards introduced today in
         // any deck, seen through this token or not, use it up.
         let new_done: i64 = done
@@ -537,7 +560,6 @@ impl App {
     /// # Errors
     ///
     /// - `Forbidden` if the token is read-only or limited to some decks.
-    /// - `NotFound` if the preset isn't the user's (when one is given).
     /// - `BadRequest` if the name is empty or too long.
     /// - `Conflict` if another deck already has the name.
     /// - `Internal` if the database fails.
@@ -546,7 +568,6 @@ impl App {
         access: &Access,
         name: &str,
         description: &str,
-        preset_id: Option<i64>,
     ) -> Result<Deck> {
         access.require_write()?;
         access.require_all_decks()?;
@@ -561,18 +582,13 @@ impl App {
                 "a deck called '{name}' already exists"
             )));
         }
-        let preset_id = match preset_id {
-            Some(id) => self.preset(access, id).await?.id,
-            None => self.default_preset_id(access.user_id()).await?,
-        };
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO decks (user_id, name, description, preset_id, created_at)
-             VALUES (?, ?, ?, ?, ?) RETURNING id",
+            "INSERT INTO decks (user_id, name, description, created_at)
+             VALUES (?, ?, ?, ?) RETURNING id",
         )
         .bind(access.user_id())
         .bind(name)
         .bind(description.trim())
-        .bind(preset_id)
         .bind(now())
         .fetch_one(&self.db)
         .await?;
@@ -600,36 +616,28 @@ impl App {
             return Ok((d, false));
         }
         if !path.is_empty() {
-            return Ok((
-                self.create_deck(access, &path, "", None).await?,
-                true,
-            ));
+            return Ok((self.create_deck(access, &path, "").await?, true));
         }
         // The top level: a namespace with no name, made the first time
         // something is written there.
         access.require_write()?;
         access.require_all_decks()?;
-        let preset = self.default_preset_id(access.user_id()).await?;
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO decks (user_id, name, description, preset_id, created_at)
-             VALUES (?, '', '', ?, ?) RETURNING id",
+            "INSERT INTO decks (user_id, name, description, created_at)
+             VALUES (?, '', '', ?) RETURNING id",
         )
         .bind(access.user_id())
-        .bind(preset)
         .bind(now())
         .fetch_one(&self.db)
         .await?;
         Ok((self.deck(access, id).await?, true))
     }
 
-    /// `exam_date`: `Some("")` clears it.
-    ///
     /// # Errors
     ///
     /// - `Forbidden` if the token is read-only.
     /// - `NotFound` if the deck isn't the user's or lies outside the token's decks.
-    /// - `NotFound` if the preset isn't the user's (when one is given).
-    /// - `BadRequest` if the name is empty or too long, or the exam date isn't `YYYY-MM-DD`.
+    /// - `BadRequest` if the name is empty or too long.
     /// - `Conflict` if another deck already has the name.
     /// - `Internal` if the database fails.
     pub async fn update_deck(
@@ -638,8 +646,6 @@ impl App {
         id: i64,
         name: Option<&str>,
         description: Option<&str>,
-        preset_id: Option<i64>,
-        exam_date: Option<&str>,
     ) -> Result<Deck> {
         access.require_write()?;
         let mut deck = self.deck(access, id).await?;
@@ -662,19 +668,6 @@ impl App {
             check_len("description", d, MAX_DESCRIPTION)?;
             deck.description = d.trim().to_string();
         }
-        if let Some(p) = preset_id {
-            deck.preset_id = self.preset(access, p).await?.id;
-        }
-        if let Some(e) = exam_date {
-            let e = e.trim();
-            deck.exam_date = if e.is_empty() {
-                None
-            } else {
-                Some(NaiveDate::parse_from_str(e, "%Y-%m-%d").map_err(
-                    |_| AppError::bad("exam date must look like 2026-12-31"),
-                )?)
-            };
-        }
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
         let renamed: bool = sqlx::query_scalar(
             "SELECT name != ? FROM decks WHERE id = ? AND user_id = ?",
@@ -691,12 +684,10 @@ impl App {
             Vec::new()
         };
         sqlx::query(
-            "UPDATE decks SET name = ?, description = ?, preset_id = ?, exam_date = ? WHERE id = ? AND user_id = ?",
+            "UPDATE decks SET name = ?, description = ? WHERE id = ? AND user_id = ?",
         )
         .bind(&deck.name)
         .bind(&deck.description)
-        .bind(deck.preset_id)
-        .bind(deck.exam_date)
         .bind(id)
         .bind(access.user_id())
         .execute(&mut *tx)

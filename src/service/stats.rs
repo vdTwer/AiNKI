@@ -209,19 +209,11 @@ impl App {
         .bind(access.user_id())
         .bind(id_list(deck_ids));
         let Json(learned) = q.fetch_one(&self.db).await?;
-        let book = self.param_book(access).await?;
-        let decays: HashMap<i64, f32> = deck_ids
-            .iter()
-            .map(|&d| {
-                scheduler::decay_for(book.for_deck(d)).map(|decay| (d, decay))
-            })
-            .collect::<std::result::Result<_, _>>()?;
+        let decay = scheduler::decay_for(&access.user.params())?;
         let mut forecast = vec![0i64; horizon];
         let (mut r_sum, mut r_n) = (0.0, 0);
         let mut per_deck: HashMap<i64, (f64, u32)> = HashMap::new();
         for (deck, due, stability, last_review) in learned {
-            let decay =
-                decays.get(&deck).copied().unwrap_or(fsrs::FSRS6_DEFAULT_DECAY);
             if due < horizon_end {
                 let day = num::i64_usize(
                     (clock.date_of(due) - today).num_days().max(0),

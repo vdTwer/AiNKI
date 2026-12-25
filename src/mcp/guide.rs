@@ -198,7 +198,7 @@ person, and how often they were right when they felt sure.
 - get_coach_advice: the rule-based coach's notes, most important first. Pass on the first one or two in \
 your own words when it fits; never change settings unless asked.
 - get_stats: counts, today's reviews, 30-day recall, streak, the load ahead.
-- get_workload: what a preset's recall aim would cost per day, from the person's own memory and speed.
+- get_workload: what each recall aim would cost per day, from the person's own memory and speed.
 - optimize_fsrs: fits FSRS to the person's history. Worth it after about 1000 reviews, then monthly.
 
 Docs help too: an open question with nothing near it (readiness 'alone') becomes ready sooner once its \

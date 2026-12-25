@@ -492,14 +492,13 @@ impl App {
         doc_id: i64,
     ) -> Result<Vec<(Card, Memory)>> {
         let cards = self.doc_cards(access, doc_id).await?;
-        let book = self.param_book(access).await?;
+        let decay = scheduler::decay_for(&access.user.params())
+            .map_err(|e| AppError::Internal(e.into()))?;
         let clock = access.user.clock();
         let today_from = clock.day_start(clock.today());
         cards
             .into_iter()
             .map(|c| {
-                let decay = scheduler::decay_for(book.for_deck(c.deck_id))
-                    .map_err(|e| AppError::Internal(e.into()))?;
                 let recall =
                     scheduler::retrievability(&c.sched(), decay, &clock)
                         .map(f64::from);

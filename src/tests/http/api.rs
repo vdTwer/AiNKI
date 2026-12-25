@@ -119,7 +119,7 @@ async fn errors_map_to_statuses() {
     let app = app().await;
     let a = user(&app, "kolja").await;
     let b = user(&app, "anna").await;
-    let deck = app.create_deck(&a, "German", "", None).await.unwrap();
+    let deck = app.create_deck(&a, "German", "").await.unwrap();
     let card = app
         .create_card(&a, deck.id, NewCard::new("Hund", "dog"))
         .await
@@ -241,7 +241,7 @@ async fn upload(
 async fn images_upload_and_go_on_new_cards() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Birds", "", None).await.unwrap();
+    let deck = app.create_deck(&a, "Birds", "").await.unwrap();
     let w = token(&app, &a, true).await;
     let ro = token(&app, &a, false).await;
 

@@ -63,7 +63,7 @@ async fn log(app: &App, a: &Access, card: i64, deck: i64, l: Log) {
 async fn thinking_time_counts_only_measured_fronts() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Facts", "", None).await.unwrap();
+    let deck = app.create_deck(&a, "Facts", "").await.unwrap();
     let card =
         app.create_card(&a, deck.id, NewCard::new("q", "a")).await.unwrap();
     for (think, timed_out) in
@@ -95,8 +95,8 @@ async fn thinking_time_counts_only_measured_fronts() {
 async fn recall_is_what_was_remembered_when_due() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let one = app.create_deck(&a, "One", "", None).await.unwrap();
-    let two = app.create_deck(&a, "Two", "", None).await.unwrap();
+    let one = app.create_deck(&a, "One", "").await.unwrap();
+    let two = app.create_deck(&a, "Two", "").await.unwrap();
     let c1 = app.create_card(&a, one.id, NewCard::new("q", "a")).await.unwrap();
     let c2 = app.create_card(&a, two.id, NewCard::new("q", "a")).await.unwrap();
     // Deck one: 3 of 4 reviews remembered, plus a new card and a relearning
@@ -126,7 +126,7 @@ async fn recall_is_what_was_remembered_when_due() {
 async fn a_new_user_is_averaged_over_the_days_since_starting() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Facts", "", None).await.unwrap();
+    let deck = app.create_deck(&a, "Facts", "").await.unwrap();
     let card =
         app.create_card(&a, deck.id, NewCard::new("q", "a")).await.unwrap();
     // Started two days ago: 30 answers over three days.
@@ -165,7 +165,7 @@ async fn a_new_user_is_averaged_over_the_days_since_starting() {
 async fn time_a_day_counts_only_the_days_it_was_measured() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Facts", "", None).await.unwrap();
+    let deck = app.create_deck(&a, "Facts", "").await.unwrap();
     let card =
         app.create_card(&a, deck.id, NewCard::new("q", "a")).await.unwrap();
     // Answers from 44 days ago with only the server's guess of their
@@ -219,7 +219,7 @@ async fn time_a_day_counts_only_the_days_it_was_measured() {
 async fn a_year_is_shown_in_weeks() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Facts", "", None).await.unwrap();
+    let deck = app.create_deck(&a, "Facts", "").await.unwrap();
     let card =
         app.create_card(&a, deck.id, NewCard::new("q", "a")).await.unwrap();
     for days_ago in [0, 6, 7, 300, 363, 364] {
@@ -239,7 +239,7 @@ async fn a_year_is_shown_in_weeks() {
 async fn today_counts_cards_right_the_first_time_and_time_per_card() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Facts", "", None).await.unwrap();
+    let deck = app.create_deck(&a, "Facts", "").await.unwrap();
     let mut cards = vec![];
     for i in 0..4 {
         let front = format!("q{i}");
@@ -289,7 +289,7 @@ async fn today_counts_cards_right_the_first_time_and_time_per_card() {
 async fn the_simulation_learns_only_the_cards_you_have_or_add() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Facts", "", None).await.unwrap();
+    let deck = app.create_deck(&a, "Facts", "").await.unwrap();
     let mut cards = vec![];
     for i in 0..12 {
         let front = format!("q{i}");
@@ -297,7 +297,7 @@ async fn the_simulation_learns_only_the_cards_you_have_or_add() {
         cards.push(app.create_card(&a, deck.id, c).await.unwrap().id);
     }
     // No history: the twelve cards there are, not twenty new ones a day.
-    let w = app.workload(&a, deck.preset_id, 365).await.unwrap();
+    let w = app.workload(&a, 365).await.unwrap();
     for o in &w {
         assert!(o.remembered <= 12.0 + 1e-3, "{o:?}");
         assert!((o.new_per_day - 12.0 / 365.0).abs() < 1e-9, "{o:?}");
@@ -310,7 +310,7 @@ async fn the_simulation_learns_only_the_cards_you_have_or_add() {
         let l = Log { days_ago, state_before: 0, ..Log::default() };
         log(&app, &a, card, deck.id, l).await;
     }
-    let w = app.workload(&a, deck.preset_id, 30).await.unwrap();
+    let w = app.workload(&a, 30).await.unwrap();
     for o in &w {
         let twelve_and_two_a_day = (2.0..=3.0).contains(&o.new_per_day);
         assert!(twelve_and_two_a_day, "{o:?}");
@@ -322,7 +322,7 @@ async fn the_simulation_learns_only_the_cards_you_have_or_add() {
 async fn a_session_starts_when_its_first_card_showed() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Facts", "", None).await.unwrap();
+    let deck = app.create_deck(&a, "Facts", "").await.unwrap();
     let card =
         app.create_card(&a, deck.id, NewCard::new("q", "a")).await.unwrap();
     sqlx::query("UPDATE users SET session_minutes = 20 WHERE id = ?")
@@ -355,7 +355,7 @@ async fn a_session_starts_when_its_first_card_showed() {
 async fn first_looks_count_as_time_studied() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Facts", "", None).await.unwrap();
+    let deck = app.create_deck(&a, "Facts", "").await.unwrap();
     let card =
         app.create_card(&a, deck.id, NewCard::new("q", "a")).await.unwrap();
     let looked =
@@ -394,7 +394,7 @@ async fn first_looks_count_as_time_studied() {
 async fn a_new_learner_who_studied_every_day_gets_no_spread_tip() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Facts", "", None).await.unwrap();
+    let deck = app.create_deck(&a, "Facts", "").await.unwrap();
     let card =
         app.create_card(&a, deck.id, NewCard::new("q", "a")).await.unwrap();
     // Started yesterday, studied both days.

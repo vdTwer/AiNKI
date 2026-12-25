@@ -453,8 +453,7 @@ pub(crate) async fn card_view(
         .map(|text| WriteHint { text, href: None })
         .collect();
     let clock = user.clock();
-    let decay =
-        scheduler::decay_for(&app.deck_params(&access, card.deck_id).await?)?;
+    let decay = scheduler::decay_for(&user.params())?;
     let namespace = decks
         .iter()
         .find(|d| d.id == card.deck_id)
@@ -463,17 +462,12 @@ pub(crate) async fn card_view(
     let editing = from.editing() || error.is_some() || sent.is_some();
     if !editing {
         let deck = decks.iter().find(|d| d.id == card.deck_id);
-        let preset = match deck {
-            Some(d) => Some(app.preset(&access, d.preset_id).await?),
-            None => None,
-        };
         let start_day = app.start_day(&access, &card).await?;
         return Ok(card_detail(
             user,
             &card,
             &CardDetail {
                 deck,
-                preset: preset.as_ref(),
                 items: &items,
                 flags: &flags,
                 history: &history,
@@ -508,7 +502,6 @@ pub(crate) async fn card_view(
 /// What the card page shows beside the card itself.
 struct CardDetail<'a> {
     deck: Option<&'a Deck>,
-    preset: Option<&'a crate::service::Preset>,
     items: &'a [crate::cloze::CardItem],
     flags: &'a [coach::Flag],
     history: &'a [serde_json::Value],
@@ -529,7 +522,7 @@ fn card_detail(
     let clock = user.clock();
     let id = card.id;
     let r = scheduler::retrievability(&card.sched(), d.decay, &clock);
-    let aim = d.preset.map(|p| p.desired_retention);
+    let aim = Some(card.desired_retention);
     layout_in(
         Nav::Decks,
         &truncate(&card.front, 40),
@@ -589,8 +582,14 @@ fn card_detail(
                         @if let Some(s) = card.stability { dt { "Stability" } dd.num { (format!("{s:.1} d")) } }
                         @if let Some(x) = card.difficulty { dt { "Difficulty" } dd.num { (format!("{x:.1} / 10")) } }
                         @if let Some(t) = average_seconds(d.history) { dt { "Avg. time" } dd.num { (format!("{t:.1} s")) } }
-                        @if let (Some(p), Some(deck)) = (d.preset, d.deck) {
-                            dt { "Preset" } dd { a.go href=(format!("/presets/{}", deck.preset_id)) { (p.name) } }
+                        dt { "Aim" } dd.num { (format::percent(Some(card.desired_retention))) }
+                        @if let Some(exam) = card.exam_date { dt { "Exam" } dd.num { (exam.format("%-d %b %Y")) } }
+                    }
+                    details.asked #settings {
+                        summary { "How it's asked" }
+                        form.fold method="post" action=(format!("/cards/{id}/settings")) {
+                            div.set-rows { (settings_fields(Some(card))) }
+                            button.btn type="submit" { "Save" }
                         }
                     }
                     @if !d.items.is_empty() {
@@ -717,7 +716,7 @@ pub(crate) fn count_word(n: i64) -> String {
 }
 
 /// Recall falling from 100% at the last review, through now, and on, against
-/// the preset's aim: 90% sits 14px under the top, 10% a step.
+/// the question's aim: 90% sits 14px under the top, 10% a step.
 fn forgetting_curve(
     card: &Card,
     last: i64,
@@ -1047,4 +1046,151 @@ pub(crate) async fn card_preview_json(
         serde_json::json!({ "html": html, "hints": hint_lines(&hints).into_string() }).to_string(),
     )
         .into_response())
+}
+
+/// Time limits on offer, in seconds; 0 is none.
+pub(crate) const TIME_LIMITS: &[i64] = &[0, 5, 8, 10, 15, 20, 30, 45, 60];
+/// Recall aims on offer, in percent.
+pub(crate) const AIMS: &[i64] = &[80, 85, 90, 95];
+
+/// How questions are asked: aim, exam date, time limit, typed answer. For
+/// one question its values are set; for many (`None`) each starts at
+/// "as each is", which changes nothing.
+pub(crate) fn settings_fields(one: Option<&Card>) -> Markup {
+    let aim = one.map(|c| num::f64_i64((c.desired_retention * 100.0).round()));
+    let limit = one.map(|c| c.time_limit);
+    let typed = one.map(|c| c.typed_answers);
+    let exam = one
+        .and_then(|c| c.exam_date)
+        .map_or_else(String::new, |d| d.to_string());
+    let keep = one.is_none();
+    html! {
+        label.set-row title="The chance you still remember it when it comes up. 90% suits most; 95% costs about twice the reviews." {
+            span { "Recall aim" }
+            select name="aim" {
+                @if keep { option value="" selected { "As each is" } }
+                @for a in AIMS { option value=(a) selected[aim == Some(*a)] { (a) "%" } }
+                @if let Some(a) = aim.filter(|a| !AIMS.contains(a)) { option value=(a) selected { (a) "%" } }
+            }
+        }
+        label.set-row title="Nothing is scheduled past it, so you peak on the day." {
+            span { "Exam date" }
+            input type="date" name="exam_date" value=(exam);
+        }
+        @if keep {
+            label.set-row { span { "No exam date" } input.switch type="checkbox" role="switch" name="no_exam" value="1"; }
+        }
+        label.set-row title="Seconds to answer once you have seen it; time running out counts as a miss." {
+            span { "Time limit" }
+            select name="time_limit" {
+                @if keep { option value="" selected { "As each is" } }
+                @for t in TIME_LIMITS {
+                    option value=(t) selected[limit == Some(*t)] { @if *t == 0 { "None" } @else { (t) " seconds" } }
+                }
+                @if let Some(t) = limit.filter(|t| !TIME_LIMITS.contains(t)) { option value=(t) selected { (t) " seconds" } }
+            }
+        }
+        label.set-row title="Type the answer before it is shown." {
+            span { "Typed answer" }
+            select name="typed_answers" {
+                @if keep { option value="" selected { "As each is" } }
+                option value="0" selected[typed == Some(false)] { "No" }
+                option value="1" selected[typed == Some(true)] { "Yes" }
+            }
+        }
+    }
+}
+
+/// What `settings_fields` sends: how questions are asked.
+#[derive(Deserialize, Default)]
+pub(crate) struct AskedForm {
+    #[serde(default)]
+    pub(crate) aim: String,
+    #[serde(default)]
+    pub(crate) exam_date: String,
+    pub(crate) no_exam: Option<String>,
+    #[serde(default)]
+    pub(crate) time_limit: String,
+    #[serde(default)]
+    pub(crate) typed_answers: String,
+}
+
+impl AskedForm {
+    /// The settings as sent. For one question an empty exam date clears
+    /// it; for many it keeps each one's, and "No exam date" clears them.
+    pub(crate) fn settings(
+        &self,
+        one: bool,
+    ) -> Result<QuestionSettings, AppError> {
+        let number = |s: &str, what: &str| -> Result<Option<i64>, AppError> {
+            let s = s.trim();
+            if s.is_empty() {
+                return Ok(None);
+            }
+            s.parse()
+                .map(Some)
+                .map_err(|_| AppError::bad(format!("{what} must be a number")))
+        };
+        let exam = self.exam_date.trim();
+        let exam_date = if self.no_exam.is_some() || (one && exam.is_empty()) {
+            Some(ExamChange::Clear)
+        } else if exam.is_empty() {
+            None
+        } else {
+            Some(ExamChange::Set(
+                chrono::NaiveDate::parse_from_str(exam, "%Y-%m-%d").map_err(
+                    |_| {
+                        AppError::bad("the exam date must look like 2026-12-31")
+                    },
+                )?,
+            ))
+        };
+        Ok(QuestionSettings {
+            desired_retention: number(&self.aim, "the recall aim")?
+                .map(|a| num::i64_f64(a) / 100.0),
+            exam_date,
+            time_limit: number(&self.time_limit, "the time limit")?,
+            typed_answers: match self.typed_answers.trim() {
+                "" => None,
+                "1" => Some(true),
+                "0" => Some(false),
+                _ => return Err(AppError::bad("typed answer is yes or no")),
+            },
+        })
+    }
+}
+
+/// "Saved for 12 questions."
+pub(crate) fn settings_saved(n: u64) -> String {
+    match n {
+        0 => "Nothing changed.".into(),
+        1 => "Saved.".into(),
+        n => format!(
+            "Saved for {}.",
+            count(i64::try_from(n).unwrap_or(i64::MAX), "question")
+        ),
+    }
+}
+
+/// Settings for one question.
+pub(crate) async fn card_settings(
+    State(app): State<AppState>,
+    user: WebUser,
+    Path(id): Path<i64>,
+    Form(f): Form<AskedForm>,
+) -> WebResult {
+    let back = format!("/cards/{id}");
+    or_back(
+        back.clone(),
+        async {
+            app.set_question_settings(
+                &user.access(),
+                &Questions::These(vec![id]),
+                &f.settings(true)?,
+            )
+            .await?;
+            Ok(redirect_msg(back, "Saved."))
+        }
+        .await,
+    )
 }

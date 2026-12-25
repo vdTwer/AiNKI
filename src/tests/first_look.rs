@@ -17,7 +17,7 @@ async fn come_due(app: &App, card_id: i64) {
 async fn a_first_look_rates_nothing_and_the_card_comes_back_new() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "German", "", None).await.unwrap();
+    let deck = app.create_deck(&a, "German", "").await.unwrap();
     for (f, b) in [("Hund", "dog"), ("Katze", "cat")] {
         app.create_card(&a, deck.id, NewCard::new(f, b)).await.unwrap();
     }
@@ -67,7 +67,7 @@ async fn a_looked_card_uses_the_daily_new_limit_once() {
     let a = user(&app, "kolja").await;
     app.set_new_per_day(a.user_id(), 1).await.unwrap();
     let a = reload(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Small", "", None).await.unwrap();
+    let deck = app.create_deck(&a, "Small", "").await.unwrap();
     for f in ["a", "b"] {
         app.create_card(&a, deck.id, NewCard::new(f, "x")).await.unwrap();
     }
@@ -96,7 +96,7 @@ async fn a_looked_card_uses_the_daily_new_limit_once() {
 async fn a_card_is_looked_at_once_and_only_while_new() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "German", "", None).await.unwrap();
+    let deck = app.create_deck(&a, "German", "").await.unwrap();
     let card = app
         .create_card(&a, deck.id, NewCard::new("Hund", "dog"))
         .await
@@ -122,7 +122,7 @@ async fn a_card_is_looked_at_once_and_only_while_new() {
 async fn a_looked_card_counts_half_done_in_the_session() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "German", "", None).await.unwrap();
+    let deck = app.create_deck(&a, "German", "").await.unwrap();
     let card = app
         .create_card(&a, deck.id, NewCard::new("Hund", "dog"))
         .await
@@ -136,7 +136,7 @@ async fn a_looked_card_counts_half_done_in_the_session() {
 async fn a_read_only_token_cannot_look() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "German", "", None).await.unwrap();
+    let deck = app.create_deck(&a, "German", "").await.unwrap();
     let card = app
         .create_card(&a, deck.id, NewCard::new("Hund", "dog"))
         .await

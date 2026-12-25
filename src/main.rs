@@ -29,7 +29,6 @@ mod merge;
 mod num;
 mod oauth;
 mod outlook;
-mod presets;
 mod scheduler;
 mod security;
 mod service;

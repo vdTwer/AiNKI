@@ -1,5 +1,5 @@
 //! Looking back: the week in a few numbers with one tip, and how much of
-//! each deck you really remembered against what its preset aims for.
+//! each deck you really remembered against what its questions aim for.
 
 use std::collections::{HashMap, HashSet};
 
@@ -102,12 +102,7 @@ impl App {
         access: &Access,
     ) -> Result<Vec<DeckRetention>> {
         let decks = self.decks(access).await?;
-        let presets: HashMap<i64, f64> = self
-            .list_presets(access)
-            .await?
-            .into_iter()
-            .map(|p| (p.id, p.desired_retention))
-            .collect();
+        let aims = self.deck_aims(access).await?;
         let since = access.user.clock().start_of_today() - 30 * 86_400;
         let rows: Vec<(i64, i64, i64)> = sqlx::query_as(
             "SELECT deck_id, COUNT(*), COALESCE(SUM(rating > 1), 0) FROM review_log
@@ -129,7 +124,10 @@ impl App {
                 DeckRetention {
                     deck_id: d.id,
                     deck_name: d.name,
-                    target: presets.get(&d.preset_id).copied().unwrap_or(0.9),
+                    target: aims
+                        .get(&d.id)
+                        .copied()
+                        .unwrap_or(access.user.desired_retention),
                     actual: (n > 0).then(|| num::i64_f64(ok) / num::i64_f64(n)),
                     reviews: n,
                 }
@@ -161,17 +159,18 @@ impl App {
         let clock = access.user.clock();
         let today = clock.today();
         let start = clock.day_start(today - Duration::days(6));
-        let (presets, decks, rows) = tokio::try_join!(
-            self.list_presets(access),
+        let (aims, decks, rows) = tokio::try_join!(
+            self.deck_aims(access),
             self.decks(access),
             self.answers_since(access, start)
         )?;
-        let presets: HashMap<i64, f64> =
-            presets.into_iter().map(|p| (p.id, p.desired_retention)).collect();
         // The decks this access sees, with the retention each aims for.
         let targets: HashMap<i64, f64> = decks
             .into_iter()
-            .map(|d| (d.id, presets.get(&d.preset_id).copied().unwrap_or(0.9)))
+            .map(|d| {
+                let aim = aims.get(&d.id).copied();
+                (d.id, aim.unwrap_or(access.user.desired_retention))
+            })
             .collect();
 
         let (mut reviews, mut ms, mut sample, mut passed, mut target_sum) =

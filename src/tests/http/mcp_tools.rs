@@ -143,10 +143,6 @@ const TOOLS: &[&str] = &[
     "get_coach_advice",
     "list_questions_needing_attention",
     "dismiss_question_flag",
-    "list_presets",
-    "create_preset",
-    "update_preset",
-    "delete_preset",
     "get_workload",
     "optimize_fsrs",
     "import_csv",
@@ -330,19 +326,10 @@ async fn an_agent_can_run_a_whole_session() {
         &app,
         t,
         "update_namespace",
-        json!({ "namespace": "Languages::Spanish", "description": "Verbs I use", "exam_date": "2099-01-31" }),
+        json!({ "namespace": "Languages::Spanish", "description": "Verbs I use" }),
     )
     .await;
-    assert_eq!(renamed["exam_date"], "2099-01-31");
     assert_eq!(renamed["description"], "Verbs I use");
-    let cleared = ok(
-        &app,
-        t,
-        "update_namespace",
-        json!({ "namespace": "Languages::Spanish", "exam_date": "" }),
-    )
-    .await;
-    assert!(cleared["exam_date"].is_null(), "an empty exam date clears it");
     assert!(
         call(&app, t, "update_namespace", json!({ "namespace": "Nowhere" }))
             .await
@@ -496,49 +483,9 @@ async fn an_agent_can_run_a_whole_session() {
         1
     );
 
-    // Presets and the workload table.
-    let presets = ok(&app, t, "list_presets", json!({})).await;
-    assert_eq!(presets["presets"].as_array().unwrap().len(), 5);
-    assert_eq!(presets["templates"].as_array().unwrap().len(), 5);
-    let preset = ok(
-        &app,
-        t,
-        "create_preset",
-        json!({ "template": "exam", "name": "Finals", "time_limit": 20, "typed_answers": true }),
-    )
-    .await;
-    let preset_id = preset["id"].as_i64().unwrap();
-    assert_eq!(preset["time_limit"], 20);
-    let preset = ok(
-        &app,
-        t,
-        "update_preset",
-        json!({ "preset_id": preset_id, "desired_retention": 0.93 }),
-    )
-    .await;
-    assert_eq!(preset["desired_retention"], 0.93);
-    assert!(
-        call(
-            &app,
-            t,
-            "update_preset",
-            json!({ "preset_id": preset_id, "desired_retention": 1.5 })
-        )
-        .await
-        .is_err()
-    );
-    let work = ok(
-        &app,
-        t,
-        "get_workload",
-        json!({ "preset_id": preset_id, "days": 30 }),
-    )
-    .await;
+    // What each aim would cost.
+    let work = ok(&app, t, "get_workload", json!({ "days": 30 })).await;
     assert_eq!(work["days"], 30);
-    assert_eq!(
-        ok(&app, t, "delete_preset", json!({ "preset_id": preset_id })).await["deleted"],
-        true
-    );
 
     // Optimizing with almost no history is refused with the reason.
     let e = call(&app, t, "optimize_fsrs", json!({})).await.unwrap_err();
@@ -871,8 +818,8 @@ async fn open_questions_are_asked_answered_dropped_and_offered() {
 async fn tokens_only_do_what_they_were_given() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let mine = app.create_deck(&a, "Mine", "", None).await.unwrap();
-    let other = app.create_deck(&a, "Private", "", None).await.unwrap();
+    let mine = app.create_deck(&a, "Mine", "").await.unwrap();
+    let other = app.create_deck(&a, "Private", "").await.unwrap();
     let card = app
         .create_card(&a, mine.id, NewCard::new("Hund", "dog"))
         .await
@@ -1061,7 +1008,7 @@ async fn an_agent_can_pause_and_resume_a_namespace() {
 async fn empty_namespaces_are_not_listed() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    app.create_deck(&a, "Left empty", "", None).await.unwrap();
+    app.create_deck(&a, "Left empty", "").await.unwrap();
     let t = token(&app, &a).await;
     let t = t.as_str();
     assert_eq!(ok(&app, t, "list_namespaces", json!({})).await, json!([]));

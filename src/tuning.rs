@@ -1,15 +1,14 @@
-//! Fitting FSRS to the user and showing what settings cost: per-preset
-//! parameters, the optimizer (which only keeps parameters that fit better),
-//! monthly re-optimization, the workload simulator and the calibration view.
+//! Fitting FSRS to the user and showing what settings cost: the optimizer
+//! (which only keeps parameters that fit better), monthly re-optimization,
+//! the workload simulator and the calibration view.
 //!
 //! Following the FSRS project's and Anki's guidance (2025): re-optimize about
-//! once a month; give material that behaves differently its own preset and
-//! parameters once it has a few hundred reviews; and show the workload of a
-//! desired retention by simulation rather than suggest one "optimal" value
-//! (Anki 25.07 removed its "compute minimum recommended retention").
+//! once a month, and show the workload of a desired retention by simulation
+//! rather than suggest one "optimal" value (Anki 25.07 removed its "compute
+//! minimum recommended retention"). One set of parameters fits the account:
+//! a set per preset went with the presets.
 
 use sqlx::types::Json;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -24,8 +23,6 @@ use crate::{
     service::id_list,
 };
 
-/// A preset gets parameters of its own from this many reviews on.
-pub const PRESET_MIN_REVIEWS: usize = 400;
 /// Automatic optimization: at most this often...
 const AUTO_EVERY_SECS: i64 = 30 * 86_400;
 /// ...once there are this many reviews in all...
@@ -33,25 +30,11 @@ const AUTO_MIN_REVIEWS: i64 = 400;
 /// ...and this many new ones since the last run.
 const AUTO_MIN_NEW_REVIEWS: i64 = 100;
 
-/// Which FSRS parameters apply to which deck: its preset's own, or the
-/// user's (which may be the defaults, an empty list).
-pub struct ParamBook {
-    user: Vec<f32>,
-    by_deck: HashMap<i64, Vec<f32>>,
-}
-
-impl ParamBook {
-    pub fn for_deck(&self, deck_id: i64) -> &[f32] {
-        self.by_deck.get(&deck_id).map_or(&self.user, Vec::as_slice)
-    }
-}
-
 /// One review in the optimizer's input, keyed by card (negative: a part
 /// of a cloze).
 #[derive(sqlx::FromRow)]
 struct Row {
     card_id: i64,
-    deck_id: i64,
     rating: i64,
     reviewed_at: i64,
     state_before: CardState,
@@ -61,7 +44,6 @@ struct Row {
 /// was last reset, when they start from the card being new.
 struct History {
     card_id: i64,
-    deck_id: i64,
     reviews: Vec<fsrs::FSRSReview>,
 }
 
@@ -146,7 +128,7 @@ pub struct Workload {
     pub reviews_per_day: f64,
     /// Cards you would remember at the end, if asked about all of them.
     pub remembered: f64,
-    /// This is the preset's own setting.
+    /// This is the aim new questions start with.
     pub current: bool,
     /// New cards a day the simulation learns on average: those waiting,
     /// and more at your pace lately, within the account's daily count.
@@ -244,7 +226,7 @@ impl Habits {
     }
 }
 
-/// One preset's workload simulation, to run at several retentions.
+/// The account's workload simulation, to run at several retentions.
 struct SimPlan {
     existing: Vec<SimCard>,
     /// New cards to learn over the span.
@@ -256,7 +238,7 @@ struct SimPlan {
     new_per_day: usize,
     learning_steps: usize,
     relearning_steps: usize,
-    /// The preset's own desired retention.
+    /// The aim new questions start with.
     current: f64,
 }
 
@@ -362,81 +344,36 @@ fn optimize_note(global: &Fit, used: usize) -> String {
 }
 
 impl App {
-    /// The parameters for every visible deck, read once.
-    ///
-    /// # Errors
-    ///
-    /// `Internal` if the database fails.
-    pub async fn param_book(&self, access: &Access) -> Result<ParamBook> {
-        let rows: Vec<(i64, Json<Vec<f32>>)> = sqlx::query_as(
-            "SELECT d.id, p.fsrs_params FROM decks d JOIN presets p ON p.id = d.preset_id WHERE d.user_id = ?",
-        )
-        .bind(access.user_id())
-        .fetch_all(&self.db)
-        .await?;
-        Ok(ParamBook {
-            user: access.user.params(),
-            by_deck: rows
-                .into_iter()
-                .map(|(deck, Json(p))| (deck, p))
-                .filter(|(_, p)| !p.is_empty())
-                .collect(),
-        })
-    }
-
-    /// The parameters that schedule one deck.
-    ///
-    /// # Errors
-    ///
-    /// `Internal` if the database fails.
-    pub async fn deck_params(
-        &self,
-        access: &Access,
-        deck_id: i64,
-    ) -> Result<Vec<f32>> {
-        let own: Option<Json<Vec<f32>>> = sqlx::query_scalar(
-            "SELECT p.fsrs_params FROM decks d JOIN presets p ON p.id = d.preset_id WHERE d.id = ? AND d.user_id = ?",
-        )
-        .bind(deck_id)
-        .bind(access.user_id())
-        .fetch_optional(&self.db)
-        .await?;
-        Ok(own
-            .map(|Json(p)| p)
-            .filter(|p| !p.is_empty())
-            .unwrap_or_else(|| access.user.params()))
-    }
-
     async fn histories(&self, user: &User) -> Result<Vec<History>> {
         // A cloze's own rows only summarize its parts (items), so the optimizer
         // learns from the items instead: each item is a card of its own
         // (keyed by its negative id), reset along with its card.
         let rows: Vec<Row> = sqlx::query_as(
-            "SELECT r.card_id, c.deck_id, r.rating, r.reviewed_at, r.state_before
+            "SELECT r.card_id, r.rating, r.reviewed_at, r.state_before
              FROM review_log r JOIN cards c ON c.id = r.card_id
              WHERE r.user_id = ?1 AND (r.source != 'agent' OR ?2) AND r.items_asked IS NULL
              UNION ALL
-             SELECT -i.item_id, c.deck_id, i.rating, i.reviewed_at, i.state_before
+             SELECT -i.item_id, i.rating, i.reviewed_at, i.state_before
              FROM item_review_log i JOIN review_log r ON r.id = i.review_log_id JOIN cards c ON c.id = r.card_id
              WHERE r.user_id = ?1 AND (r.source != 'agent' OR ?2)
                AND i.reviewed_at > COALESCE((SELECT MAX(x.reviewed_at) FROM review_log x
                    WHERE x.card_id = r.card_id AND x.rating = 0), -1)
-             ORDER BY 1, 4",
+             ORDER BY 1, 3",
         )
         .bind(user.id)
         .bind(user.optimize_include_agent)
         .fetch_all(&self.db)
         .await?;
         let clock = user.clock();
-        let mut by_card: Vec<(i64, i64, Vec<&Row>)> = Vec::new();
+        let mut by_card: Vec<(i64, Vec<&Row>)> = Vec::new();
         for r in &rows {
             match by_card.last_mut() {
-                Some((id, _, v)) if *id == r.card_id => v.push(r),
-                _ => by_card.push((r.card_id, r.deck_id, vec![r])),
+                Some((id, v)) if *id == r.card_id => v.push(r),
+                _ => by_card.push((r.card_id, vec![r])),
             }
         }
         let mut out = Vec::new();
-        for (card_id, deck_id, logs) in by_card {
+        for (card_id, logs) in by_card {
             // Only history after the last reset, and only if it starts from
             // the card being new (otherwise the memory state is unknown).
             let start =
@@ -456,14 +393,13 @@ impl App {
                 });
                 prev = Some(l.reviewed_at);
             }
-            out.push(History { card_id, deck_id, reviews });
+            out.push(History { card_id, reviews });
         }
         Ok(out)
     }
 
-    /// Fit FSRS to the user's history: once for everything, and once more
-    /// for each preset with enough reviews of its own. New parameters are
-    /// only kept where they predict the history better than the ones in use.
+    /// Fit FSRS to the user's history. New parameters are only kept when
+    /// they predict the history better than the ones in use.
     ///
     /// # Errors
     ///
@@ -503,9 +439,6 @@ impl App {
                 .execute(&self.db)
                 .await?;
         }
-        let preset_results = self
-            .optimize_presets(user, &histories, &global.parameters, t)
-            .await?;
         let note = optimize_note(&global, used);
         let reviews_now = self.optimizable_reviews_of(user).await?;
         sqlx::query("UPDATE users SET optimized_at = ?, optimized_reviews = ?, optimize_note = ? WHERE id = ?")
@@ -522,80 +455,7 @@ impl App {
             "note": note,
             "reviews_used": used,
             "training_items": n_items,
-            "presets": preset_results,
         }))
-    }
-
-    /// Presets with enough reviews get their own parameters, starting from
-    /// the user's (`global`); the others drop theirs and use the user's.
-    async fn optimize_presets(
-        &self,
-        user: &User,
-        histories: &[History],
-        global: &[f32],
-        t: i64,
-    ) -> Result<Vec<Value>> {
-        #[derive(sqlx::FromRow)]
-        struct P {
-            id: i64,
-            name: String,
-            fsrs_params: Json<Vec<f32>>,
-        }
-        let presets: Vec<P> = sqlx::query_as(
-            "SELECT id, name, fsrs_params FROM presets WHERE user_id = ?",
-        )
-        .bind(user.id)
-        .fetch_all(&self.db)
-        .await?;
-        let deck_preset: HashMap<i64, i64> = sqlx::query_as::<_, (i64, i64)>(
-            "SELECT id, preset_id FROM decks WHERE user_id = ?",
-        )
-        .bind(user.id)
-        .fetch_all(&self.db)
-        .await?
-        .into_iter()
-        .collect();
-        let mut results = Vec::new();
-        for p in presets {
-            let mine: Vec<&History> = histories
-                .iter()
-                .filter(|h| deck_preset.get(&h.deck_id) == Some(&p.id))
-                .collect();
-            let reviews: usize = mine.iter().map(|h| h.reviews.len()).sum();
-            let Json(own) = p.fsrs_params;
-            if reviews < PRESET_MIN_REVIEWS {
-                if !own.is_empty() {
-                    sqlx::query("UPDATE presets SET fsrs_params = '[]', fsrs_params_updated_at = NULL WHERE id = ?")
-                        .bind(p.id)
-                        .execute(&self.db)
-                        .await?;
-                }
-                continue;
-            }
-            let (items, card_ids, used) = training_set(&mine);
-            if items.is_empty() {
-                continue;
-            }
-            // A preset starts from the user's parameters: its own must beat those.
-            let current = if own.is_empty() { global.to_vec() } else { own };
-            let Ok(f) =
-                fit_in_background(items, card_ids, current, used).await?
-            else {
-                continue;
-            };
-            if f.changed {
-                sqlx::query("UPDATE presets SET fsrs_params = ?, fsrs_params_updated_at = ? WHERE id = ?")
-                    .bind(Json(&f.parameters))
-                    .bind(t)
-                    .bind(p.id)
-                    .execute(&self.db)
-                    .await?;
-            }
-            results.push(
-                json!({ "preset": p.name, "reviews": f.reviews, "changed": f.changed, "improvement": f.improvement }),
-            );
-        }
-        Ok(results)
     }
 
     /// Count of reviews the optimizer would learn from.
@@ -650,32 +510,27 @@ impl App {
         Ok(())
     }
 
-    /// Simulate a preset's decks for `days` at several desired retentions:
-    /// study time, reviews, and how much you would remember at the end. It
-    /// answers as you do (your times and buttons, from your log), learns
-    /// the new cards there are within the account's daily count, and adds
-    /// more at the pace new cards were started over the last four weeks.
+    /// Simulate all of the account's questions for `days` at several
+    /// desired retentions: study time, reviews, and how much you would
+    /// remember at the end. It answers as you do (your times and buttons,
+    /// from your log), learns the new questions there are within the
+    /// account's daily count, and adds more at the pace new ones were
+    /// started over the last four weeks. "Current" is the aim new
+    /// questions start with.
     ///
     /// # Errors
     ///
-    /// - `NotFound` if the preset isn't the user's.
-    /// - `Internal` if the database fails or the FSRS parameters are broken.
+    /// `Internal` if the database fails or the FSRS parameters or the
+    /// account's steps are broken.
     pub async fn workload(
         &self,
         access: &Access,
-        preset_id: i64,
         days: usize,
     ) -> Result<Vec<Workload>> {
-        let preset = self.preset(access, preset_id).await?;
-        let deck_ids: Vec<i64> = self
-            .decks(access)
-            .await?
-            .into_iter()
-            .filter(|d| d.preset_id == preset_id)
-            .map(|d| d.id)
-            .collect();
-        let own = preset_params(self, preset_id).await?;
-        let params = if own.is_empty() { access.user.params() } else { own };
+        let user = &access.user;
+        let deck_ids: Vec<i64> =
+            self.decks(access).await?.into_iter().map(|d| d.id).collect();
+        let params = user.params();
         let (existing, new_cards) =
             self.simulator_cards(access, &deck_ids).await?;
         let (habits, pace) = self.answer_habits(access, &deck_ids).await?;
@@ -686,7 +541,7 @@ impl App {
             num::i64_usize(num::f64_i64((p * num::usize_f64(days)).round()))
         });
         let to_learn = new_cards + added;
-        let current = preset.desired_retention;
+        let current = user.desired_retention;
         let mut retentions = vec![0.80, 0.85, 0.90, 0.95];
         if !retentions.iter().any(|r: &f64| (r - current).abs() < 0.005) {
             retentions.push(current);
@@ -697,12 +552,12 @@ impl App {
             existing,
             days,
             habits,
-            max_ivl: preset.max_interval,
+            max_ivl: scheduler::MAX_INTERVAL,
             new_per_day: limit,
-            learning_steps: scheduler::parse_steps(&preset.learning_steps)
+            learning_steps: scheduler::parse_steps(&user.learning_steps)
                 .map_err(AppError::BadRequest)?
                 .len(),
-            relearning_steps: scheduler::parse_steps(&preset.relearning_steps)
+            relearning_steps: scheduler::parse_steps(&user.relearning_steps)
                 .map_err(AppError::BadRequest)?
                 .len(),
             current,
@@ -826,7 +681,7 @@ impl App {
         access: &Access,
         deck_id: Option<i64>,
     ) -> Result<Calibration> {
-        let book = self.param_book(access).await?;
+        let decay = scheduler::decay_for(&access.user.params())?;
         let deck_ids: Vec<i64> = match deck_id {
             Some(id) => vec![self.deck(access, id).await?.id],
             None => {
@@ -842,30 +697,26 @@ impl App {
         if deck_ids.is_empty() {
             return Ok(out);
         }
-        let sql = "SELECT deck_id, rating, reviewed_at,
+        let sql = "SELECT rating, reviewed_at,
                 json_extract(prev_card, '$.stability'), json_extract(prev_card, '$.last_review')
              FROM review_log
              WHERE user_id = ? AND reviewed_at >= ? AND rating > 0 AND state_before = 2
                AND items_asked IS NULL AND prev_card IS NOT NULL AND source != 'import'
                AND deck_id IN (SELECT value FROM json_each(?))";
-        let q =
-            sqlx::query_as::<_, (i64, i64, i64, Option<f64>, Option<i64>)>(sql)
-                .bind(access.user_id())
-                .bind(now() - 365 * 86_400)
-                .bind(id_list(&deck_ids));
+        let q = sqlx::query_as::<_, (i64, i64, Option<f64>, Option<i64>)>(sql)
+            .bind(access.user_id())
+            .bind(now() - 365 * 86_400)
+            .bind(id_list(&deck_ids));
         let mut sums = [(0.0f64, 0i64, 0i64); BANDS.len()];
-        for (deck, rating, at, s, last) in q.fetch_all(&self.db).await? {
+        for (rating, at, s, last) in q.fetch_all(&self.db).await? {
             let (Some(s), Some(last)) = (s, last) else { continue };
             let elapsed = num::i64_f32((at - last).max(0)) / 86_400.0;
             let memory = fsrs::MemoryState {
                 stability: num::f64_f32(s),
                 difficulty: 5.0,
             };
-            let r = f64::from(fsrs::current_retrievability(
-                memory,
-                elapsed,
-                scheduler::decay_for(book.for_deck(deck))?,
-            ));
+            let r =
+                f64::from(fsrs::current_retrievability(memory, elapsed, decay));
             let pct =
                 num::i64_u32(num::f64_i64((r * 100.0).clamp(0.0, 99.999)));
             let band = BANDS
@@ -917,15 +768,6 @@ impl App {
             .await?;
         Ok(())
     }
-}
-
-async fn preset_params(app: &App, preset_id: i64) -> Result<Vec<f32>> {
-    let Json(params) =
-        sqlx::query_scalar("SELECT fsrs_params FROM presets WHERE id = ?")
-            .bind(preset_id)
-            .fetch_one(&app.db)
-            .await?;
-    Ok(params)
 }
 
 #[cfg(test)]
