@@ -98,6 +98,10 @@ struct StateCount {
     due_now: i64,
     /// Due within the learn-ahead window.
     due_soon: i64,
+    /// The recall aims added up, for the deck's average.
+    aim_sum: f64,
+    /// The nearest exam date from today on.
+    exam: Option<NaiveDate>,
 }
 
 /// Cards of one deck answered today, by the state they were in.
@@ -111,10 +115,15 @@ struct DoneToday {
 impl DeckSummary {
     /// A deck's counts from the per-state rows. New cards are allotted
     /// afterwards, from the account's daily count.
-    fn tally(deck: Deck, rows: &[StateCount], done: &[DoneToday]) -> Self {
+    fn tally(
+        deck: Deck,
+        rows: &[StateCount],
+        done: &[DoneToday],
+        default_aim: f64,
+    ) -> Self {
         let mut s = Self {
             deck,
-            aim: 0.9,
+            aim: default_aim,
             exam_date: None,
             total: 0,
             new: 0,
@@ -127,8 +136,14 @@ impl DeckSummary {
             new_done_today: 0,
             review_done_today: 0,
         };
+        let mut aim_sum = 0.0;
         for r in rows.iter().filter(|r| r.deck_id == s.deck.id) {
             s.total += r.cnt;
+            aim_sum += r.aim_sum;
+            s.exam_date = match (s.exam_date, r.exam) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
             if r.suspended {
                 s.suspended += r.cnt;
                 continue;
@@ -144,6 +159,9 @@ impl DeckSummary {
                 }
                 CardState::Review => s.review_due += r.due_now,
             }
+        }
+        if s.total > 0 {
+            s.aim = aim_sum / num::i64_f64(s.total);
         }
         // New cards looked at today and not yet rated come as rows of their
         // own, also of state New: introduced today either way.
@@ -282,51 +300,38 @@ impl App {
         let clock = access.user.clock();
         let rows: Vec<StateCount> = sqlx::query_as(
             "SELECT deck_id, state, suspended, first_look_at IS NOT NULL AS looked, COUNT(*) AS cnt,
-                    SUM(due <= ?) AS due_now, SUM(due <= ?) AS due_soon
+                    SUM(due <= ?) AS due_now, SUM(due <= ?) AS due_soon,
+                    TOTAL(desired_retention) AS aim_sum,
+                    MIN(CASE WHEN exam_date >= ? THEN exam_date END) AS exam
              FROM cards WHERE user_id = ? GROUP BY deck_id, state, suspended, looked",
         )
         .bind(clock.now)
         .bind(clock.now + LEARN_AHEAD_SECS)
+        .bind(clock.today().format("%Y-%m-%d").to_string())
         .bind(access.user_id())
         .fetch_all(&self.db)
         .await?;
         let done: Vec<DoneToday> = sqlx::query_as(
             "SELECT deck_id, state_before, COUNT(DISTINCT card_id) AS cnt FROM review_log
-             WHERE user_id = ? AND reviewed_at >= ? AND rating > 0 AND source != 'import'
-               AND (state_before != 0 OR card_id NOT IN (SELECT id FROM cards WHERE start_now = 1))
+             WHERE user_id = ?1 AND reviewed_at >= ?2 AND rating > 0 AND source != 'import'
+               AND (state_before != 0 OR card_id NOT IN (SELECT id FROM cards WHERE user_id = ?1 AND start_now = 1))
              GROUP BY deck_id, state_before
              UNION ALL
              SELECT deck_id, 0, COUNT(*) FROM cards
-             WHERE user_id = ? AND state = 0 AND first_look_at >= ? AND start_now = 0
+             WHERE user_id = ?1 AND state = 0 AND first_look_at >= ?2 AND start_now = 0
              GROUP BY deck_id",
         )
         .bind(access.user_id())
         .bind(clock.start_of_today())
-        .bind(access.user_id())
-        .bind(clock.start_of_today())
         .fetch_all(&self.db)
         .await?;
+        let user = &access.user;
         let mut out: Vec<DeckSummary> = decks
             .into_iter()
-            .map(|deck| DeckSummary::tally(deck, &rows, &done))
+            .map(|deck| {
+                DeckSummary::tally(deck, &rows, &done, user.desired_retention)
+            })
             .collect();
-        let user = &access.user;
-        let aims: Vec<(i64, f64, Option<NaiveDate>)> = sqlx::query_as(
-            "SELECT deck_id, AVG(desired_retention), MIN(CASE WHEN exam_date >= ? THEN exam_date END)
-             FROM cards WHERE user_id = ? GROUP BY deck_id",
-        )
-        .bind(clock.today().format("%Y-%m-%d").to_string())
-        .bind(access.user_id())
-        .fetch_all(&self.db)
-        .await?;
-        for s in &mut out {
-            let (aim, exam) = aims
-                .iter()
-                .find(|(id, ..)| *id == s.deck.id)
-                .map_or((user.desired_retention, None), |(_, a, e)| (*a, *e));
-            s.aim = aim;
-            s.exam_date = exam;
-        }
         // The daily count is the account's: new cards introduced today in
         // any deck, seen through this token or not, use it up.
         let new_done: i64 = done
