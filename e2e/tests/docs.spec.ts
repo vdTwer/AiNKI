@@ -1,5 +1,6 @@
 // Docs: writing one in the editor, with a link completed from the titles,
-// a tag and a question, saved on its own, and rendered again after a reload.
+// a tag and a question, saved on its own, and rendered again after a reload
+// (a question folds there).
 import { test, expect, sql } from '../support/fixtures.ts';
 
 test('a doc is written, linked and saved as you type', async ({ page, seed, account }) => {
@@ -54,6 +55,11 @@ test('a doc is written, linked and saved as you type', async ({ page, seed, acco
   // Away from the editor every block is rendered; the link leads to ATP.
   await page.reload();
   await expect(page.locator('.doc-block h1')).toHaveText('Cells');
+  // A question folds at its chevron, without opening for writing.
+  const question = page.locator('.doc-block details.doc-q');
+  await question.locator('.doc-q-fold').click();
+  await expect(question).not.toHaveAttribute('open');
+  await expect(page.locator('.cm-line', { hasText: '[!question]' })).toHaveCount(0);
   await page.locator('.doc-block a.doc-link', { hasText: 'ATP' }).click();
   await expect(page.locator('input[name=title]')).toHaveValue('Biology::ATP');
   await page.getByText('More', { exact: true }).click();
