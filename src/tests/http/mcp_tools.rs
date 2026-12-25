@@ -143,6 +143,7 @@ const TOOLS: &[&str] = &[
     "get_coach_advice",
     "list_questions_needing_attention",
     "dismiss_question_flag",
+    "set_question_settings",
     "get_workload",
     "optimize_fsrs",
     "import_csv",
@@ -483,9 +484,10 @@ async fn an_agent_can_run_a_whole_session() {
         1
     );
 
-    // What each aim would cost.
+    // The workload table, for the whole account.
     let work = ok(&app, t, "get_workload", json!({ "days": 30 })).await;
     assert_eq!(work["days"], 30);
+    assert!(work["options"].as_array().unwrap().len() >= 4);
 
     // Optimizing with almost no history is refused with the reason.
     let e = call(&app, t, "optimize_fsrs", json!({})).await.unwrap_err();
@@ -1038,4 +1040,105 @@ async fn no_path_is_the_top_level() {
     let listed =
         ok(&app, t, "list_questions", json!({ "namespace": "" })).await;
     assert_eq!(listed["total"], 2, "both went into the one top level");
+}
+
+#[tokio::test]
+async fn each_question_carries_its_own_settings() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let t = token(&app, &a).await;
+    let t = t.as_str();
+
+    // The account's plan is in the overview; agents read it, never set it.
+    let overview = ok(&app, t, "get_overview", json!({})).await;
+    assert_eq!(overview["plan"]["new_per_day"], 20);
+
+    // Settings on writing: only what differs from the default is given.
+    let made = ok(
+        &app,
+        t,
+        "add_questions",
+        json!({ "namespace": "Law", "questions": [
+            { "front": "Article 1?", "back": "Dignity.", "aim": 0.95, "exam_date": "2099-06-30", "time_limit": 20, "typed_answers": true },
+            { "front": "Article 2?", "back": "Freedom." },
+        ] }),
+    )
+    .await;
+    let ids = ids(&made["question_ids"]);
+    let strict =
+        ok(&app, t, "get_question", json!({ "question_id": ids[0] })).await;
+    assert_eq!(
+        strict["settings"],
+        json!({ "aim": 0.95, "exam_date": "2099-06-30", "time_limit": 20, "typed_answers": true })
+    );
+    let plain =
+        ok(&app, t, "get_question", json!({ "question_id": ids[1] })).await;
+    assert_eq!(plain["settings"]["aim"], 0.9, "the default aim");
+    assert!(plain["settings"]["exam_date"].is_null());
+
+    // One question, then in bulk: by ids, a doc, a namespace.
+    let one = ok(
+        &app,
+        t,
+        "update_question",
+        json!({ "question_id": ids[1], "aim": 0.8 }),
+    )
+    .await;
+    assert_eq!(one["settings"]["aim"], 0.8);
+    let doc = ok(
+        &app,
+        t,
+        "create_doc",
+        json!({ "namespace": "Law", "title": "Basic law", "body": "> [!question] Article 3?\n> Equality." }),
+    )
+    .await;
+    let in_doc = doc["questions"][0]["question_id"].as_i64().unwrap();
+    let r = ok(
+        &app,
+        t,
+        "set_question_settings",
+        json!({ "doc_id": doc["id"], "exam_date": "2099-07-01" }),
+    )
+    .await;
+    assert_eq!(r["updated"], 1);
+    let r = ok(
+        &app,
+        t,
+        "set_question_settings",
+        json!({ "namespace": "Law", "typed_answers": false, "time_limit": 0 }),
+    )
+    .await;
+    assert_eq!(r["updated"], 3);
+    let r = ok(
+        &app,
+        t,
+        "set_question_settings",
+        json!({ "question_ids": [ids[0]], "exam_date": "" }),
+    )
+    .await;
+    assert_eq!(r["updated"], 1);
+    let strict =
+        ok(&app, t, "get_question", json!({ "question_id": ids[0] })).await;
+    assert_eq!(
+        strict["settings"],
+        json!({ "aim": 0.95, "exam_date": null, "time_limit": 0, "typed_answers": false }),
+        "an empty exam date clears it; what isn't given stays"
+    );
+    let three =
+        ok(&app, t, "get_question", json!({ "question_id": in_doc })).await;
+    assert_eq!(three["settings"]["exam_date"], "2099-07-01");
+
+    // Bad values and unclear targets are refused.
+    for args in [
+        json!({ "namespace": "Law", "aim": 1.5 }),
+        json!({ "namespace": "Law", "exam_date": "soon" }),
+        json!({ "aim": 0.9 }),
+        json!({ "namespace": "Law", "doc_id": doc["id"], "aim": 0.9 }),
+        json!({ "namespace": "Law" }),
+    ] {
+        assert!(
+            call(&app, t, "set_question_settings", args.clone()).await.is_err(),
+            "{args}"
+        );
+    }
 }
