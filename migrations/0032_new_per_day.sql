@@ -33,3 +33,8 @@ UPDATE presets SET description = 'Keep old knowledge around with minimal effort.
 WHERE template = 'maintenance' AND description IN (
     'Keep old knowledge around with minimal effort. 80% retention, no new cards.',
     'Keep old knowledge around with minimal effort. 80% retention, no new questions.');
+
+-- Today's new questions are the first waiting ones in the order written:
+-- an index of only those lets that read stop after the day's count.
+CREATE INDEX cards_waiting ON cards (user_id, position, id)
+WHERE state = 0 AND first_look_at IS NULL AND suspended = 0;

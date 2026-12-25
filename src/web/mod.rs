@@ -222,6 +222,7 @@ pub fn router(app: AppState) -> Router {
         .route("/settings/auto-optimize", post(auto_optimize))
         .route("/settings/study", post(study_settings_update))
         .route("/settings/learning", post(learning_update))
+        .route("/settings/costs", get(costs_page))
         .route("/settings/catch-up", post(catch_up_update))
         .route("/settings/reset-params", post(reset_params))
         .route("/access", get(access_page))
