@@ -1,4 +1,4 @@
-//! The quick find: fuzzy search over decks, cards, docs and places.
+//! The quick find: fuzzy search over tags, questions, docs and places.
 
 #[allow(
     clippy::wildcard_imports,
@@ -12,10 +12,10 @@ pub(crate) struct FindQuery {
     pub(crate) q: String,
 }
 
-/// Places the quick find knows besides decks and cards. The words
+/// Places the quick find knows besides tags, questions and docs. The words
 /// after the name are what people may type for it.
 pub(crate) const FIND_PLACES: &[(&str, &str, &str)] = &[
-    ("Today", "/", "home decks namespaces start"),
+    ("Today", "/", "home start streak"),
     ("Study", "/study", "review learn cards questions now"),
     ("Add a question", "/cards/new", "new card question write"),
     ("Library", "/library", "docs notes knowledge links tags wiki"),
@@ -52,7 +52,7 @@ pub(crate) struct Found {
 }
 
 /// The best of a name and its other words: the name counts more. The other
-/// words (a summary, a deck's description) are matched one word at a time,
+/// words (a summary, a doc's tags) are matched one word at a time,
 /// so letters scattered across a long text don't count.
 pub(crate) fn find_score(q: &str, name: &str, also: &str) -> Option<i32> {
     let by_name = fuzzy::score(q, name).map(|s| s + 6);
@@ -83,15 +83,6 @@ pub(crate) fn find_line(text: &str, max: usize) -> String {
     format!("{cut}…")
 }
 
-/// A deck's label in quick find.
-pub(crate) const fn deck_kind(status: DeckStatus) -> &'static str {
-    match status {
-        DeckStatus::Active => "Namespace",
-        DeckStatus::Paused => "Paused namespace",
-        DeckStatus::Archived => "Archived namespace",
-    }
-}
-
 /// The quick find as a page: a search field and what it finds. Works
 /// without JavaScript; with it, `<ainki-find>` (parts.js) opens the same
 /// form in a dialog from anywhere and swaps in `#find-results` as you type.
@@ -103,16 +94,16 @@ pub(crate) async fn find_page(
     let access = user.access();
     let q = f.q.trim();
     let q = &q[..q.char_indices().nth(64).map_or(q.len(), |(i, _)| i)];
-    let decks = app.namespaces(&access).await?;
+    let tags = app.tags(&access).await?;
     let found = if q.is_empty() {
-        browse(&decks)
+        browse(&tags)
     } else {
         let filter = crate::service::DocFilter::default();
         let (cards, docs) = tokio::try_join!(
             app.card_texts(&access),
             app.docs(&access, &filter)
         )?;
-        find(q, &decks, &cards, &docs)
+        find(q, &tags, &cards, &docs)
     };
     let body = html! {
         h1.sr-only { "Find" }
@@ -131,14 +122,14 @@ pub(crate) fn find_form(q: &str) -> Markup {
                 circle cx="7" cy="7" r="5" fill="none" stroke="currentColor" stroke-width="1.5" {}
                 path d="M11 11 L14.5 14.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" {}
             }
-            input type="search" name="q" value=(q) placeholder="Namespaces, questions, docs, places" aria-label="Find"
+            input type="search" name="q" value=(q) placeholder="Questions, docs, tags, places" aria-label="Find"
                 autocomplete="off" spellcheck="false";
             kbd.esc { "esc" }
         }
     }
 }
 
-/// Results under small labels: cards, decks, places, in the order of
+/// Results under small labels: questions, docs, tags, places, in the order of
 /// each group's best match.
 fn find_results(q: &str, found: &[Found]) -> Markup {
     let mut groups: Vec<&str> = Vec::new();
@@ -153,20 +144,17 @@ fn find_results(q: &str, found: &[Found]) -> Markup {
                 p.muted.nothing { "Nothing found." }
             }
             @for g in groups {
-                p.label { (match g { "card" => "Questions", "doc" => "Docs", "deck" => "Namespaces", _ => "Go to" }) }
+                p.label { (match g { "card" => "Questions", "doc" => "Docs", "tag" => "Tags", _ => "Go to" }) }
                 ul.find-list {
                     @for f in found.iter().filter(|f| f.kind == g) {
                         li {
                             a.row href=(f.href) {
                                 @if f.kind == "card" {
                                     span.grow { span.front { (marked(&f.title, q)) } " " span.back { (f.back) } }
-                                    span.where { (f.sub.rsplit(" › ").next().unwrap_or_default()) }
-                                } @else if f.kind == "doc" {
-                                    span.grow { (marked(&f.title, q)) }
-                                    span.where { (f.sub.rsplit(" › ").next().unwrap_or_default()) }
+                                    @if !f.sub.is_empty() { span.where { (f.sub) } }
                                 } @else {
                                     span.grow { (marked(&f.title, q)) }
-                                    @if f.kind == "deck" && f.sub != "Namespace" { span.where { (f.sub) } }
+                                    @if !f.sub.is_empty() { span.where { (f.sub) } }
                                 }
                             }
                         }
@@ -210,36 +198,36 @@ impl Found {
         }
     }
 
-    fn deck(d: &Deck, title: String, score: i32) -> Self {
+    fn tag(t: &crate::service::TagCount, score: i32) -> Self {
         Self {
-            kind: "deck",
-            title,
-            sub: deck_kind(d.status).into(),
+            kind: "tag",
+            title: t.tag.clone(),
+            sub: if t.paused { "paused".into() } else { String::new() },
             back: String::new(),
-            href: format!("/decks/{}", d.id),
+            href: tag_href(&t.tag),
             score,
         }
     }
 }
 
-/// Nothing typed yet: the main places, then the decks.
-fn browse(decks: &[Deck]) -> Vec<Found> {
+/// Nothing typed yet: the main places, then the tags.
+fn browse(tags: &[crate::service::TagCount]) -> Vec<Found> {
     let places = FIND_PLACES
         .iter()
         .filter(|p| matches!(p.1, "/" | "/stats" | "/settings"));
     let mut found: Vec<Found> =
         places.map(|(name, href, _)| Found::place(name, href, 0)).collect();
-    found.extend(decks.iter().map(|d| Found::deck(d, deck_plain(&d.name), 0)));
+    found.extend(tags.iter().map(|t| Found::tag(t, 0)));
     found.truncate(FIND_MAX);
     found
 }
 
-/// The best matches for `q` among places, decks and cards. Places
-/// rank above decks on a tie; cards come in by their own
+/// The best matches for `q` among places, tags, docs and questions.
+/// Places rank above tags on a tie; cards come in by their own
 /// score, at most `FIND_MAX_CARDS` of them.
 fn find(
     q: &str,
-    decks: &[Deck],
+    tags: &[crate::service::TagCount],
     cards: &[crate::service::CardText],
     docs: &[crate::service::DocSummary],
 ) -> Vec<Found> {
@@ -249,12 +237,11 @@ fn find(
             Some(Found::place(name, href, find_score(q, name, also)? + 4))
         })
         .collect();
-    let names: HashMap<i64, String> =
-        decks.iter().map(|d| (d.id, deck_plain(&d.name))).collect();
-    for d in decks {
-        let title = names.get(&d.id).cloned().unwrap_or_default();
-        if let Some(s) = find_score(q, &title, &d.description) {
-            found.push(Found::deck(d, title, s + 3));
+    for t in tags {
+        // "biology" finds "science/biology" by its last part too.
+        let last = t.tag.rsplit('/').next().unwrap_or_default();
+        if let Some(s) = find_score(q, &t.tag, last) {
+            found.push(Found::tag(t, s + 3));
         }
     }
     let mut matched: Vec<Found> = cards
@@ -266,7 +253,7 @@ fn find(
             Some(Found {
                 kind: "card",
                 title: find_line(&c.front, 80),
-                sub: names.get(&c.deck_id).cloned().unwrap_or_default(),
+                sub: String::new(),
                 back: find_line(
                     &c.back.replace("{{", "").replace("}}", ""),
                     60,
@@ -280,13 +267,13 @@ fn find(
     matched.sort_by_key(|b| std::cmp::Reverse(b.score));
     matched.truncate(FIND_MAX_CARDS);
     found.extend(matched);
-    // Docs by title, or by their tags; like decks, a little above cards.
+    // Docs by title, or by their tags; like tags, a little above cards.
     found.extend(docs.iter().filter_map(|d| {
         let s = find_score(q, &d.title, &d.tags.join(" "))?;
         Some(Found {
             kind: "doc",
             title: d.title.clone(),
-            sub: deck_plain(&d.deck),
+            sub: String::new(),
             back: String::new(),
             href: format!("/docs/{}", d.id),
             score: s + 2,
@@ -311,7 +298,6 @@ mod tests {
     fn a_place_comes_first_and_cards_follow_by_score() {
         let cards = [CardText {
             id: 7,
-            deck_id: 1,
             front: "Statistics of memory".into(),
             back: String::new(),
         }];

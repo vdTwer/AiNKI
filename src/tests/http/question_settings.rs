@@ -16,8 +16,9 @@ async fn a_question_page_sets_how_it_is_asked() {
     let app = app().await;
     let a = user(&app, "kolja").await;
     let cookie = login_cookie(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Facts", "").await.unwrap();
-    let c = app.create_card(&a, deck.id, NewCard::new("q", "a")).await.unwrap();
+    let deck = "facts";
+    let c =
+        app.create_card(&a, NewCard::new("q", "a").tagged(deck)).await.unwrap();
     let page =
         text(send(&app, get(&format!("/cards/{}", c.id), &cookie)).await).await;
     assert!(
@@ -64,15 +65,15 @@ async fn a_question_page_sets_how_it_is_asked() {
 }
 
 #[tokio::test]
-async fn a_namespace_sets_all_its_questions_and_keeps_what_is_left_alone() {
+async fn a_tag_sets_all_its_questions_and_keeps_what_is_left_alone() {
     let app = app().await;
     let a = user(&app, "kolja").await;
     let cookie = login_cookie(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Spanish", "").await.unwrap();
+    let deck = "spanish";
     let mut ids = vec![];
     for f in ["uno", "dos"] {
         ids.push(
-            app.create_card(&a, deck.id, NewCard::new(f, "x"))
+            app.create_card(&a, NewCard::new(f, "x").tagged(deck))
                 .await
                 .unwrap()
                 .id,
@@ -85,21 +86,19 @@ async fn a_namespace_sets_all_its_questions_and_keeps_what_is_left_alone() {
     )
     .await
     .unwrap();
-    let edit = text(
-        send(&app, get(&format!("/decks/{}/edit", deck.id), &cookie)).await,
-    )
-    .await;
+    let edit =
+        text(send(&app, get(&format!("/tags/{deck}"), &cookie)).await).await;
     assert!(edit.contains("Set for all 2 questions"), "{edit}");
 
     // "As each is" sends nothing: the time limit stays each question's.
     let res = submit(
         &app,
         &cookie,
-        &format!("/decks/{}/settings", deck.id),
-        "aim=85&exam_date=2030-06-01&time_limit=&typed_answers=",
+        "/tag/settings",
+        "tag=spanish&aim=85&exam_date=2030-06-01&time_limit=&typed_answers=",
     )
     .await;
-    assert_eq!(location(&res), format!("/decks/{}/edit#settings", deck.id));
+    assert_eq!(location(&res), "/tags/spanish#settings");
     assert_eq!(flash(&res), "Saved for 2 questions.");
     let one = app.card(&a, ids[0]).await.unwrap();
     let two = app.card(&a, ids[1]).await.unwrap();
@@ -110,16 +109,9 @@ async fn a_namespace_sets_all_its_questions_and_keeps_what_is_left_alone() {
     }
 
     // An empty exam date keeps each one's; "No exam date" clears them.
-    submit(
-        &app,
-        &cookie,
-        &format!("/decks/{}/settings", deck.id),
-        "exam_date=",
-    )
-    .await;
+    submit(&app, &cookie, "/tag/settings", "tag=spanish&exam_date=").await;
     assert!(app.card(&a, ids[0]).await.unwrap().exam_date.is_some());
-    submit(&app, &cookie, &format!("/decks/{}/settings", deck.id), "no_exam=1")
-        .await;
+    submit(&app, &cookie, "/tag/settings", "tag=spanish&no_exam=1").await;
     assert!(app.card(&a, ids[0]).await.unwrap().exam_date.is_none());
 }
 
@@ -128,13 +120,13 @@ async fn a_doc_sets_the_questions_written_in_it() {
     let app = app().await;
     let a = user(&app, "kolja").await;
     let cookie = login_cookie(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Biology", "").await.unwrap();
+    let deck = "biology";
     let doc = app
         .create_doc(
             &a,
-            deck.id,
             "Leaves",
             "> [!question] Green?\n> Chlorophyll.",
+            &tags(deck),
         )
         .await
         .unwrap();

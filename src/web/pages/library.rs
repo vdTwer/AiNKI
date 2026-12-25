@@ -1,13 +1,16 @@
-//! Library: everything you know and want to know, by namespace (deck).
-//! All lists each namespace's docs with how many questions and open
-//! questions each holds, and what is in no doc. Open lists every open
-//! question, the ones ready to answer first, with a field to ask a new
-//! one; each is answered, dropped or put in a doc right where it is.
+//! Library: everything you know and want to know. All lists the docs
+//! with how many questions and open questions each holds; a tag picked
+//! in the tag row narrows it to what carries the tag (or one under it):
+//! its docs, and its questions and open questions, those in docs
+//! included. Untagged narrows it to what carries none. Open lists every
+//! open question, the ones ready to answer first, with a field to ask a
+//! new one; each is answered, dropped or put in a doc right where it is.
 
 use std::collections::HashMap;
 
 use crate::service::{
-    Counts, DocFilter, DocSummary, Offer, OpenQuestion, Readiness,
+    Counts, DocFilter, DocSummary, LibraryCounts, Offer, OpenQuestion,
+    Readiness, TagCount,
 };
 #[allow(
     clippy::wildcard_imports,
@@ -17,32 +20,60 @@ use crate::web::*;
 
 /// How many ready open questions Open shows on top.
 const READY_SHOWN: usize = 3;
+/// Questions a filtered Library lists.
+const QUESTIONS_SHOWN: i64 = 100;
 
 /// The two tabs under the title.
-fn tabs(open: bool) -> Markup {
+fn tabs(open: bool, tag: Option<&str>) -> Markup {
+    let q = tag.map_or_else(String::new, |t| format!("?tag={}", urlenc(t)));
     html! {
         nav.tabs aria-label="Library" {
-            a href="/library" aria-current=[(!open).then_some("page")] { "All" }
-            a href="/library/open" aria-current=[open.then_some("page")] { "Open" }
+            a href=(format!("/library{q}")) aria-current=[(!open).then_some("page")] { "All" }
+            a href=(format!("/library/open{q}")) aria-current=[open.then_some("page")] { "Open" }
         }
     }
 }
 
-/// The page title, with what a Library grows by. Namespaces come along
-/// on their own, typed where a question or doc is written.
-fn head(new_doc: &str) -> Markup {
+/// The page title, with what a Library grows by; with a tag picked, its
+/// study button and page.
+fn head(tag: Option<&str>, due: i64) -> Markup {
     html! {
         div.lib-head {
             h1 { "Library" }
             p.lib-new {
-                a href="/cards/new" { "New question" }
-                a href=(new_doc) { "New doc" }
+                @if let Some(t) = tag.filter(|t| *t != UNTAGGED) {
+                    @if due > 0 { a href=(format!("/study?tag={}", urlenc(t))) { "Study " (t) } }
+                    a href=(tag_href(t)) { "Tag settings" }
+                } @else {
+                    a href="/cards/new" { "New question" }
+                    a href="/docs/new" { "New doc" }
+                }
             }
         }
     }
 }
 
-/// A doc's or a deck's counts, as Library shows them: "14 · 1".
+/// The filter that picks what carries no tag; no tag can be called so.
+const UNTAGGED: &str = "Untagged";
+
+/// The tag row: every tag in use, and Untagged.
+fn tag_row(tags: &[TagCount], on: Option<&str>, open: bool) -> Markup {
+    let base = if open { "/library/open" } else { "/library" };
+    html! {
+        @if !tags.is_empty() {
+            nav.doc-tags aria-label="Tags" {
+                @for t in tags {
+                    a.tag href=(format!("{base}?tag={}", urlenc(&t.tag))) aria-current=[(on == Some(t.tag.as_str())).then_some("page")]
+                        title=(format!("{}, {}, {}", count(t.questions, "question"), count(t.open_questions, "open question"), count(t.docs, "doc"))) { (t.tag) }
+                }
+                a.untagged href=(format!("{base}?tag={UNTAGGED}")) aria-current=[(on == Some(UNTAGGED)).then_some("page")] { "Untagged" }
+                @if on.is_some() { a.quiet href=(base) { "Everything" } }
+            }
+        }
+    }
+}
+
+/// A doc's counts, as Library shows them: "14 · 1".
 fn counts(c: Counts) -> Markup {
     html! {
         span.counts title=(format!("{}, {}", count(c.questions, "question"), count(c.open, "open question"))) {
@@ -54,21 +85,56 @@ fn counts(c: Counts) -> Markup {
 #[derive(Deserialize)]
 pub(crate) struct LibraryQuery {
     tag: Option<String>,
-    deck: Option<i64>,
+}
+
+impl LibraryQuery {
+    /// The tag asked for, as the server keeps it, or Untagged.
+    fn tag(&self) -> Option<String> {
+        let t = self.tag.as_deref().map(str::trim).filter(|t| !t.is_empty())?;
+        if t == UNTAGGED {
+            Some(UNTAGGED.into())
+        } else {
+            ainki_core::tag::tag(t)
+        }
+    }
 }
 
 /// The old address of the docs list leads to Library.
 pub(crate) async fn docs_moved(Query(q): Query<LibraryQuery>) -> Response {
-    let mut to = "/library".to_string();
-    let mut sep = '?';
-    if let Some(t) = q.tag.filter(|t| !t.trim().is_empty()) {
-        to.push_str(&format!("{sep}tag={}", urlenc(&t)));
-        sep = '&';
-    }
-    if let Some(d) = q.deck {
-        to.push_str(&format!("{sep}deck={d}"));
-    }
+    let to = q.tag().map_or_else(
+        || "/library".to_string(),
+        |t| format!("/library?tag={}", urlenc(&t)),
+    );
     Redirect::permanent(&to).into_response()
+}
+
+/// The docs, by title, each with its tags (unless one tag is picked) and
+/// its counts.
+fn docs_shelf(
+    docs: &[DocSummary],
+    with_tags: bool,
+    numbers: &LibraryCounts,
+) -> Markup {
+    html! {
+        @if !docs.is_empty() {
+            section.shelf {
+                div.shelf-head {
+                    h2.label { "Docs · " (format::number(num::usize_i64(docs.len()))) }
+                    span.kicker aria-hidden="true" { "Questions · open" }
+                }
+                ul.list.shelf-list {
+                    @for d in docs {
+                        li { a.row href=(format!("/docs/{}", d.id)) {
+                            span.mark.doc aria-hidden="true" {}
+                            span.grow { (d.title) }
+                            @if with_tags { @for t in &d.tags { span.tag.small { (t) } } }
+                            (counts(numbers.docs.get(&d.id).copied().unwrap_or_default()))
+                        } }
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub(crate) async fn library_page(
@@ -78,92 +144,104 @@ pub(crate) async fn library_page(
     Query(q): Query<LibraryQuery>,
 ) -> WebResult {
     let access = user.access();
-    let tag =
-        q.tag.filter(|t| !t.trim().is_empty()).map(|t| t.trim().to_lowercase());
-    let filter = DocFilter { deck_id: q.deck, tag: tag.clone() };
-    let (docs, tags, decks, numbers) = tokio::try_join!(
+    let tag = q.tag();
+    let untagged = tag.as_deref() == Some(UNTAGGED);
+    let real = tag.as_deref().filter(|_| !untagged);
+    let filter =
+        DocFilter { tag: real.map(str::to_string), untagged, limit: None };
+    let cards = CardFilter {
+        tag: real.map(str::to_string),
+        untagged,
+        // Unfiltered, the docs hold theirs: only the free ones are listed.
+        free: tag.is_none(),
+        limit: Some(QUESTIONS_SHOWN),
+        ..CardFilter::default()
+    };
+    let (mut docs, tags, numbers, (questions, total), offers, summary) = tokio::try_join!(
         app.docs(&access, &filter),
-        app.doc_tags(&access),
-        app.namespaces(&access),
+        app.tags(&access),
         app.library_counts(&access),
+        app.list_cards(&access, &cards),
+        app.offers(&access),
+        app.summary(&access, real),
     )?;
-    let mut decks = open_decks(decks, q.deck);
-    // The top level first, then by name.
-    decks.sort_by_key(|d| {
-        (!d.name.is_empty(), deck_plain(&d.name).to_lowercase())
-    });
-    let mut by_deck: HashMap<i64, Vec<&DocSummary>> = HashMap::new();
-    for d in &docs {
-        by_deck.entry(d.deck_id).or_default().push(d);
-    }
-    for list in by_deck.values_mut() {
-        list.sort_by_key(|d| d.title.to_lowercase());
-    }
-    // A namespace shows when it has a doc, or (unfiltered) anything else.
-    let shown: Vec<(&Deck, &[&DocSummary], Option<Counts>)> = decks
+    docs.sort_by_key(|d| d.title.to_lowercase());
+    let titles: HashMap<i64, &str> =
+        docs.iter().map(|d| (d.id, d.title.as_str())).collect();
+    let open: Vec<&Offer> = offers
         .iter()
-        .filter(|d| q.deck.is_none_or(|id| id == d.id))
-        .filter_map(|d| {
-            let list = by_deck.get(&d.id).map_or(&[][..], Vec::as_slice);
-            let loose =
-                numbers.loose.get(&d.id).copied().filter(|c| {
-                    tag.is_none() && (c.questions > 0 || c.open > 0)
-                });
-            (!list.is_empty() || loose.is_some()).then_some((d, list, loose))
-        })
+        .filter(|o| tag.is_some() && carries(&o.question.tags, tag.as_deref()))
         .collect();
-    let new_href = q.deck.map_or_else(
-        || "/docs/new".to_string(),
-        |d| format!("/docs/new?deck={d}"),
-    );
+    let clock = user.0.clock();
+    let label = |n: i64| match (&tag, untagged) {
+        (_, true) => format!("Questions without tags · {}", format::number(n)),
+        (Some(t), _) => format!("Questions tagged {t} · {}", format::number(n)),
+        (None, _) => format!("Questions in no doc · {}", format::number(n)),
+    };
     Ok(layout_in(
         Nav::Library,
         "Library",
         Some(&user.0),
         html! {
             (flash(msg.as_deref()))
-            (head(&new_href))
-            (tabs(false))
-            @if !tags.is_empty() {
-                nav.doc-tags aria-label="Tags" {
-                    @for (t, n) in &tags {
-                        a href=(format!("/library?tag={}", urlenc(t))) aria-current=[(tag.as_deref() == Some(t.as_str())).then_some("page")] title=(count(*n, "doc")) { (t) }
-                    }
-                }
+            (head(tag.as_deref(), summary.due_total()))
+            (tabs(false, tag.as_deref()))
+            (tag_row(&tags, tag.as_deref(), false))
+            @if docs.is_empty() && total == 0 && open.is_empty() {
+                p.muted { @if tag.is_some() { "Nothing here carries this tag." } @else { "Nothing here yet. Add a question, or write a doc." } }
             }
-            @if let Some(t) = &tag {
-                p.lede { "Docs tagged " span.tag-name { (t) } ". " a href="/library" { "Everything" } }
-            }
-            @if shown.is_empty() {
-                p.muted { @if tag.is_some() { "No doc has this tag." } @else { "Nothing here yet. Add a question, or write a doc." } }
-            }
-            @for (deck, list, loose) in &shown {
+            (docs_shelf(&docs, tag.is_none(), &numbers))
+            @if total > 0 || !open.is_empty() {
                 section.shelf {
                     div.shelf-head {
-                        h2.label { a href=(format!("/decks/{}", deck.id)) { (deck_plain(&deck.name)) } }
-                        span.kicker aria-hidden="true" { "Questions · open" }
+                        h2.label { (label(total)) }
+                        span.kicker aria-hidden="true" { "Due" }
                     }
                     ul.list.shelf-list {
-                        @for d in *list {
-                            li { a.row href=(format!("/docs/{}", d.id)) {
-                                span.mark.doc aria-hidden="true" {}
-                                span.grow { (d.title) }
-                                (counts(numbers.docs.get(&d.id).copied().unwrap_or_default()))
+                        @for o in &open {
+                            li { a.row href=(format!("/library/open#q{}", o.question.id)) {
+                                span.mark.open aria-hidden="true" {}
+                                span.grow.serif { (markdown::plain(&o.question.front)) }
+                                @if o.readiness.is_ready() { span.ready { "ready" } }
                             } }
                         }
-                        @if let Some(c) = loose {
-                            li { a.row href=(format!("/decks/{}", deck.id)) {
+                        @for c in &questions {
+                            li { a.row href=(format!("/cards/{}", c.id)) {
                                 span.mark.q aria-hidden="true" {}
-                                span.grow.muted { "Without a doc" }
-                                (counts(*c))
+                                span.grow.serif { @if c.front.is_empty() { "[image]" } @else { (truncate(&c.front, 90)) } }
+                                @if let Some(title) = c.doc_id.and_then(|d| titles.get(&d)) {
+                                    span.tag.small { "in " (title) }
+                                } @else if c.doc_id.is_some() {
+                                    span.tag.small { "in a doc" }
+                                }
+                                span.when {
+                                    @if c.suspended { "paused" } @else if c.card_state() == CardState::New { "new" } @else { (due_short(&clock, c.due)) }
+                                }
                             } }
                         }
                     }
+                    @if total > QUESTIONS_SHOWN {
+                        p.faint.small { "The newest " (QUESTIONS_SHOWN) " of " (format::number(total)) ". "
+                            @if let Some(t) = real { a href=(tag_href(t)) { "All of them" } } @else { "Press / to find any." } }
+                    }
                 }
+            }
+            @if tag.is_none() && numbers.loose.open > 0 {
+                p.small.muted { a href="/library/open" { (count(numbers.loose.open, "open question")) } " in no doc." }
             }
         },
     )
     .into_response())
+}
+
+/// Whether tags `tags` match the filter: carrying it (or one under it),
+/// or for Untagged, carrying none.
+fn carries(tags: &[String], filter: Option<&str>) -> bool {
+    match filter {
+        None => true,
+        Some(UNTAGGED) => tags.is_empty(),
+        Some(f) => tags.iter().any(|t| ainki_core::tag::covers(f, t)),
+    }
 }
 
 /// Why an open question is shown where it is, in a few words.
@@ -237,84 +315,83 @@ pub(crate) async fn library_open_page(
     State(app): State<AppState>,
     user: WebUser,
     Flash(msg): Flash,
+    Query(q): Query<LibraryQuery>,
 ) -> WebResult {
     let access = user.access();
+    let tag = q.tag();
     let all = DocFilter::default();
-    let (offers, decks, docs, last) = tokio::try_join!(
+    let (offers, docs, tags) = tokio::try_join!(
         app.offers(&access),
-        app.namespaces(&access),
         app.docs(&access, &all),
-        app.last_used_deck(&access),
+        app.tags(&access),
     )?;
-    let decks = open_decks(decks, None);
     let titles: HashMap<i64, &str> =
         docs.iter().map(|d| (d.id, d.title.as_str())).collect();
     let t = now();
-    let (ready, rest): (Vec<&Offer>, Vec<&Offer>) = {
-        let mut ready = Vec::new();
-        let mut rest = Vec::new();
-        for o in &offers {
-            if o.readiness.is_ready() && ready.len() < READY_SHOWN {
-                ready.push(o);
-            } else {
-                rest.push(o);
-            }
-        }
-        (ready, rest)
-    };
-    let mut sorted = decks.clone();
-    sorted.sort_by_key(|d| {
-        (!d.name.is_empty(), deck_plain(&d.name).to_lowercase())
-    });
-    let groups: Vec<(&Deck, Vec<&Offer>)> = sorted
+    let shown: Vec<&Offer> = offers
         .iter()
-        .filter_map(|d| {
-            let mut list: Vec<&Offer> = rest
-                .iter()
-                .copied()
-                .filter(|o| o.question.deck_id == d.id)
-                .collect();
-            list.sort_by_key(|o| {
-                (o.question.doc_id.is_none(), o.question.created_at)
-            });
-            (!list.is_empty()).then_some((d, list))
-        })
+        .filter(|o| carries(&o.question.tags, tag.as_deref()))
         .collect();
-    let into = decks
-        .iter()
-        .find(|d| Some(d.id) == last)
-        .or_else(|| decks.first())
-        .map_or("", |d| d.name.as_str());
+    let mut ready = Vec::new();
+    let mut rest = Vec::new();
+    for o in &shown {
+        if o.readiness.is_ready() && ready.len() < READY_SHOWN {
+            ready.push(*o);
+        } else {
+            rest.push(*o);
+        }
+    }
+    // The rest: those in docs by doc, then those in none, oldest first.
+    rest.sort_by_key(|o| {
+        (
+            o.question.doc_id.is_none(),
+            o.question
+                .doc_id
+                .and_then(|d| titles.get(&d))
+                .map(|t| t.to_lowercase()),
+            o.question.created_at,
+        )
+    });
+    // Asked here, a question carries the tag the page is filtered by.
+    let asked_tags: Vec<String> =
+        tag.iter().filter(|t| *t != UNTAGGED).cloned().collect();
+    let known: Vec<String> = tags.iter().map(|t| t.tag.clone()).collect();
+    let back = tag.as_deref().map_or_else(
+        || "/library/open".to_string(),
+        |t| format!("/library/open?tag={}", urlenc(t)),
+    );
     Ok(layout_in(
         Nav::Library,
         "Open questions",
         Some(&user.0),
         html! {
             (flash(msg.as_deref()))
-            (head("/docs/new"))
-            (tabs(true))
+            (head(None, 0))
+            (tabs(true, tag.as_deref()))
+            (tag_row(&tags, tag.as_deref(), true))
             form.ask method="post" action="/library/open" {
+                input type="hidden" name="back_to" value=(back);
                 label.sr-only for="ask" { "Ask a question" }
                 input #ask type="text" name="front" required autofocus placeholder="Ask something you want to be able to answer";
-                label.ask-in { span.sr-only { "In" } (namespace_field(&decks, into, None)) }
+                div.ask-in { (tags_field(&asked_tags, &known)) }
                 button.btn.primary type="submit" { "Ask" }
             }
-            @if offers.is_empty() && !decks.is_empty() {
-                p.muted { "No open questions. Ask one above, or leave the answer empty when you add a question." }
+            @if shown.is_empty() {
+                p.muted { "No open questions" @if tag.is_some() { " here" } ". Ask one above, or leave the answer empty when you add a question." }
             }
             @if !ready.is_empty() {
                 section.shelf {
                     h2.label { "Ready" }
-                    @for o in &ready { (open_row(o, &titles, t, "/library/open")) }
+                    @for o in &ready { (open_row(o, &titles, t, &back)) }
                 }
             }
-            @for (deck, list) in &groups {
+            @if !rest.is_empty() {
                 section.shelf {
-                    h2.label { (deck_plain(&deck.name)) }
-                    @for o in list { (open_row(o, &titles, t, "/library/open")) }
+                    @if !ready.is_empty() { h2.label { "The rest" } }
+                    @for o in &rest { (open_row(o, &titles, t, &back)) }
                 }
             }
-            @if !offers.is_empty() {
+            @if !shown.is_empty() {
                 p.faint.small.open-foot { "Click a question to answer it here. Drop one when it no longer interests you. No due dates, nothing overdue." }
             }
         },
@@ -324,8 +401,10 @@ pub(crate) async fn library_open_page(
 
 #[derive(Deserialize)]
 pub(crate) struct AskForm {
-    namespace: String,
     front: String,
+    #[serde(default)]
+    tags: String,
+    back_to: Option<String>,
 }
 
 pub(crate) async fn library_ask(
@@ -334,20 +413,20 @@ pub(crate) async fn library_ask(
     Form(f): Form<AskForm>,
 ) -> WebResult {
     let access = user.access();
+    let to = back_to(f.back_to.as_deref());
     let asked = async {
         if f.front.trim().is_empty() {
             return Err(AppError::bad("write the question"));
         }
-        let (ns, _) = app.namespace(&access, &f.namespace).await?;
-        app.add_open_question(&access, ns.id, &f.front).await
+        let tags = ainki_core::tag::set(&f.tags).map_err(AppError::bad)?;
+        app.add_open_question(&access, &f.front, &tags).await
     }
     .await;
     match asked {
-        Ok(_) => Ok(redirect_msg(
-            "/library/open",
-            "Asked. It waits here until it has an answer.",
-        )),
-        Err(e) => Ok(redirect_msg("/library/open", &fixable(&e).ok_or(e)?)),
+        Ok(_) => {
+            Ok(redirect_msg(to, "Asked. It waits here until it has an answer."))
+        }
+        Err(e) => Ok(redirect_msg(to, &fixable(&e).ok_or(e)?)),
     }
 }
 

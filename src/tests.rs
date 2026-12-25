@@ -22,7 +22,6 @@ mod anki;
 mod concurrency;
 mod docs;
 mod first_look;
-mod merge;
 mod open;
 mod questions;
 mod settings;
@@ -58,6 +57,19 @@ async fn app_with(configure: impl FnOnce(&mut Config)) -> Arc<App> {
     Arc::new(App::new(db, config))
 }
 
+/// A question's tags, given as one.
+fn tags(tag: &str) -> Vec<String> {
+    vec![tag.to_string()]
+}
+
+impl NewCard<'_> {
+    /// The same question with one tag.
+    fn tagged(mut self, tag: &str) -> Self {
+        self.tags = tags(tag);
+        self
+    }
+}
+
 async fn user(app: &App, name: &str) -> Access {
     Access::web(
         app.create_user(name, "password123", "Europe/Berlin").await.unwrap(),
@@ -68,9 +80,9 @@ async fn user(app: &App, name: &str) -> Access {
 async fn study_flow_and_undo() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "German", "").await.unwrap();
+    let deck = "german";
     for (f, b) in [("Hund", "dog"), ("Katze", "cat"), ("Maus", "mouse")] {
-        app.create_card(&a, deck.id, NewCard::new(f, b)).await.unwrap();
+        app.create_card(&a, NewCard::new(f, b).tagged(deck)).await.unwrap();
     }
 
     let first = app.next_card(&a, None).await.unwrap().unwrap();
@@ -112,38 +124,38 @@ async fn study_flow_and_undo() {
 async fn a_learning_card_studied_ahead_still_counts_as_due() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "German", "").await.unwrap();
+    let deck = "german";
     let card = app
-        .create_card(&a, deck.id, NewCard::new("Hund", "dog"))
+        .create_card(&a, NewCard::new("Hund", "dog").tagged(deck))
         .await
         .unwrap();
     app.answer_card(&a, card.id, Rating::Again, None, None).await.unwrap();
 
-    // Due in ten minutes, so studying shows it already; the home page and
-    // the deck list must not call the day done meanwhile.
+    // Due in ten minutes, so studying shows it already; Today and the
+    // tag's page must not call the day done meanwhile.
     assert_eq!(
         app.next_card(&a, None).await.unwrap().unwrap().card.id,
         card.id
     );
-    let decks = app.deck_summaries(&a).await.unwrap();
-    assert_eq!(decks[0].due_total(), 1);
+    assert_eq!(app.summary(&a, None).await.unwrap().due_total(), 1);
+    assert_eq!(app.summary(&a, Some(deck)).await.unwrap().due_total(), 1);
 }
 
 #[tokio::test]
 async fn clozes_remember_each_part() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Literary Studies", "").await.unwrap();
+    let deck = "literary-studies";
     // A back that marks nothing is a plain card.
     let plain = app
-        .create_card(&a, deck.id, NewCard::new("q", "just text"))
+        .create_card(&a, NewCard::new("q", "just text").tagged(deck))
         .await
         .unwrap();
     assert!(!plain.cloze);
     assert!(app.card_items(&plain).await.unwrap().is_empty());
     let back = "Cohen:\n1. {{Cultural body}}\n2. {{Always escapes}}\n3. {{Category crisis}}";
     let card = app
-        .create_card(&a, deck.id, NewCard::new("Theses on monsters?", back))
+        .create_card(&a, NewCard::new("Theses on monsters?", back).tagged(deck))
         .await
         .unwrap();
     assert!(card.cloze);
@@ -228,12 +240,11 @@ async fn clozes_remember_each_part() {
 async fn one_marked_part_makes_a_cloze() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Geo", "").await.unwrap();
+    let deck = "geo";
     let card = app
         .create_card(
             &a,
-            deck.id,
-            NewCard::new("Capital of France?", "It is {{Paris}}."),
+            NewCard::new("Capital of France?", "It is {{Paris}}.").tagged(deck),
         )
         .await
         .unwrap();
@@ -248,15 +259,15 @@ async fn one_marked_part_makes_a_cloze() {
 async fn a_studied_card_turned_into_a_cloze_keeps_its_memory() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Math", "").await.unwrap();
+    let deck = "math";
     let card = app
         .create_card(
             &a,
-            deck.id,
             NewCard::new(
                 "Operations on F^n?",
                 "1. Scalar multiplication\n2. Addition",
-            ),
+            )
+            .tagged(deck),
         )
         .await
         .unwrap();
@@ -295,11 +306,11 @@ async fn a_studied_card_turned_into_a_cloze_keeps_its_memory() {
 async fn clozes_are_matched_again_and_keep_their_memory() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Lit", "").await.unwrap();
+    let deck = "lit";
     let back =
         "1. {{Cultural body}}\n2. {{Always escapes}}\n\nRemark: Cohen, 1996";
     let card = app
-        .create_card(&a, deck.id, NewCard::new("Theses?", back))
+        .create_card(&a, NewCard::new("Theses?", back).tagged(deck))
         .await
         .unwrap();
     let card =
@@ -325,51 +336,51 @@ async fn daily_new_limit_is_respected() {
     let a = user(&app, "kolja").await;
     app.set_new_per_day(a.user_id(), 1).await.unwrap();
     let a = reload(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Small", "").await.unwrap();
+    let deck = "small";
     for f in ["a", "b", "c"] {
-        app.create_card(&a, deck.id, NewCard::new(f, "x")).await.unwrap();
+        app.create_card(&a, NewCard::new(f, "x").tagged(deck)).await.unwrap();
     }
-    let sc = app.next_card(&a, Some(deck.id)).await.unwrap().unwrap();
+    let sc = app.next_card(&a, Some(deck)).await.unwrap().unwrap();
     app.answer_card(&a, sc.card.id, Rating::Good, None, None).await.unwrap();
-    assert!(app.next_card(&a, Some(deck.id)).await.unwrap().is_none());
-    let summary = &app.deck_summaries(&a).await.unwrap()[0];
+    assert!(app.next_card(&a, Some(deck)).await.unwrap().is_none());
+    let summary = app.summary(&a, Some(deck)).await.unwrap();
     assert_eq!(summary.new_today, 0);
     assert_eq!(summary.new, 2);
 }
 
 #[tokio::test]
-async fn the_daily_count_is_one_for_all_namespaces() {
+async fn the_daily_count_is_one_for_all_tags() {
     let app = app().await;
     let a = user(&app, "kolja").await;
     app.set_new_per_day(a.user_id(), 3).await.unwrap();
     let a = reload(&app, "kolja").await;
-    let one = app.create_deck(&a, "One", "").await.unwrap();
-    let two = app.create_deck(&a, "Two", "").await.unwrap();
-    // Written in this order: two in Two, then three in One.
-    for (d, f) in [(two.id, "t1"), (two.id, "t2"), (one.id, "o1")] {
-        app.create_card(&a, d, NewCard::new(f, "x")).await.unwrap();
+    let one = "one";
+    let two = "two";
+    // Written in this order: two tagged two, then three tagged one.
+    for (t, f) in
+        [(two, "t1"), (two, "t2"), (one, "o1"), (one, "o2"), (one, "o3")]
+    {
+        app.create_card(&a, NewCard::new(f, "x").tagged(t)).await.unwrap();
     }
-    for f in ["o2", "o3"] {
-        app.create_card(&a, one.id, NewCard::new(f, "x")).await.unwrap();
-    }
-    // The count goes to the questions written first, wherever they are.
-    let shares = |s: Vec<crate::service::DeckSummary>| {
-        s.iter().map(|s| (s.deck.name.clone(), s.new_today)).collect::<Vec<_>>()
+    let today = |t: Option<&'static str>| {
+        let (app, a) = (&app, &a);
+        async move { app.summary(a, t).await.unwrap().new_today }
     };
+    // Three a day for everything; studying one tag alone may use all of it.
     assert_eq!(
-        shares(app.deck_summaries(&a).await.unwrap()),
-        [("One".to_string(), 1), ("Two".to_string(), 2)]
+        [today(None).await, today(Some(one)).await, today(Some(two)).await],
+        [3, 3, 2]
     );
-    // Studying One alone may use all of the count left.
-    let one_alone = app.study_summaries(&a, Some(one.id)).await.unwrap();
-    assert_eq!(one_alone[0].new_today, 3);
-    let sc = app.next_card(&a, Some(one.id)).await.unwrap().unwrap();
+    // Studying everything takes the questions written first.
+    let sc = app.next_card(&a, None).await.unwrap().unwrap();
+    assert_eq!(sc.card.front, "t1");
+    let sc = app.next_card(&a, Some(one)).await.unwrap().unwrap();
     assert_eq!(sc.card.front, "o1");
     app.answer_card(&a, sc.card.id, Rating::Good, None, None).await.unwrap();
     // One used, two left for everything.
     assert_eq!(
-        shares(app.deck_summaries(&a).await.unwrap()),
-        [("One".to_string(), 0), ("Two".to_string(), 2)]
+        [today(None).await, today(Some(one)).await, today(Some(two)).await],
+        [2, 2, 2]
     );
     assert!(app.set_new_per_day(a.user_id(), -1).await.is_err());
     assert!(app.set_new_per_day(a.user_id(), 10_000).await.is_err());
@@ -381,11 +392,13 @@ async fn a_waiting_question_says_when_it_starts_and_can_start_now() {
     let a = user(&app, "kolja").await;
     app.set_new_per_day(a.user_id(), 2).await.unwrap();
     let a = reload(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Words", "").await.unwrap();
+    let deck = "words";
     let mut cards = Vec::new();
     for f in ["a", "b", "c", "d", "e", "f"] {
         cards.push(
-            app.create_card(&a, deck.id, NewCard::new(f, "x")).await.unwrap(),
+            app.create_card(&a, NewCard::new(f, "x").tagged(deck))
+                .await
+                .unwrap(),
         );
     }
     let day = |i: usize| {
@@ -401,13 +414,13 @@ async fn a_waiting_question_says_when_it_starts_and_can_start_now() {
     let f = app.card(&a, cards[5].id).await.unwrap();
     assert_eq!(app.start_day(&a, &f).await.unwrap(), Some(0));
     // It comes on top of the count, and first.
-    let s = &app.deck_summaries(&a).await.unwrap()[0];
+    let s = app.summary(&a, Some(deck)).await.unwrap();
     assert_eq!(s.new_today, 3);
     let sc = app.next_card(&a, None).await.unwrap().unwrap();
     assert_eq!(sc.card.id, f.id);
     app.answer_card(&a, f.id, Rating::Good, None, None).await.unwrap();
     // Learning it used none of the count: a and b are still to come.
-    let s = &app.deck_summaries(&a).await.unwrap()[0];
+    let s = app.summary(&a, Some(deck)).await.unwrap();
     assert_eq!(s.new_today, 2);
     // Only a new question can start now.
     assert!(app.start_now(&a, f.id).await.is_err());
@@ -420,30 +433,33 @@ async fn token_permissions() {
     let app = app().await;
     let a = user(&app, "kolja").await;
     let other = user(&app, "eve").await;
-    let d1 = app.create_deck(&a, "One", "").await.unwrap();
-    let d2 = app.create_deck(&a, "Two", "").await.unwrap();
-    let c2 =
-        app.create_card(&a, d2.id, NewCard::new("secret", "x")).await.unwrap();
+    let d1 = "one";
+    let d2 = "two";
+    let c2 = app
+        .create_card(&a, NewCard::new("secret", "x").tagged(d2))
+        .await
+        .unwrap();
 
     let (_, raw) = app
-        .create_token(a.user_id(), "reader", false, false, Some(vec![d1.id]))
+        .create_token(a.user_id(), "reader", false, false, Some(tags(d1)))
         .await
         .unwrap();
     let t = app.token_access(&raw).await.unwrap();
     assert_eq!(t.source(), "agent");
-    assert_eq!(app.decks(&t).await.unwrap().len(), 1);
+    app.create_card(&a, NewCard::new("open", "x").tagged(d1)).await.unwrap();
+    assert_eq!(app.tag_names(&t).await.unwrap(), [d1]);
     assert!(matches!(app.card(&t, c2.id).await, Err(AppError::NotFound)));
     assert!(matches!(
-        app.create_card(&t, d1.id, NewCard::new("q", "a")).await,
+        app.create_card(&t, NewCard::new("q", "a").tagged(d1)).await,
         Err(AppError::Forbidden(_))
     ));
     assert!(matches!(
-        app.create_deck(&t, "New", "").await,
+        app.rename_tag(&t, d1, "new").await,
         Err(AppError::Forbidden(_))
     ));
 
     // Other users never see each other's data.
-    assert!(app.decks(&other).await.unwrap().is_empty());
+    assert_eq!(app.tag_names(&other).await.unwrap(), Vec::<String>::new());
     assert!(matches!(app.card(&other, c2.id).await, Err(AppError::NotFound)));
     let (cards, total) =
         app.list_cards(&other, &CardFilter::default()).await.unwrap();
@@ -456,7 +472,7 @@ async fn token_permissions() {
         .unwrap();
     let w = app.token_access(&raw).await.unwrap();
     let c = app
-        .create_card(&w, d1.id, NewCard::new("from agent", ""))
+        .create_card(&w, NewCard::new("from agent", "").tagged(d1))
         .await
         .unwrap();
     assert_eq!(c.created_by, "agent");
@@ -488,12 +504,12 @@ async fn usernames_with_tags() {
 async fn optimizer_fits_parameters() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Big", "").await.unwrap();
+    let deck = "big";
     let start = now() - 200 * 86_400;
     // Synthetic history: 300 cards, reviews at growing intervals with some lapses.
     for i in 0..300i64 {
         let card = app
-            .create_card(&a, deck.id, NewCard::new(&format!("q{i}"), "a"))
+            .create_card(&a, NewCard::new(&format!("q{i}"), "a").tagged(deck))
             .await
             .unwrap();
         let mut t = start + i * 600;
@@ -502,13 +518,12 @@ async fn optimizer_fits_parameters() {
             let rating = if (i + n) % 7 == 0 { 1 } else { 3 };
             let state_before = if n == 0 { 0 } else { 2 };
             sqlx::query(
-                "INSERT INTO review_log (user_id, card_id, deck_id, rating, reviewed_at, state_before,
+                "INSERT INTO review_log (user_id, card_id, rating, reviewed_at, state_before,
                     elapsed_days, scheduled_secs, source)
-                 VALUES (?, ?, ?, ?, ?, ?, 0, 0, 'web')",
+                 VALUES (?, ?, ?, ?, ?, 0, 0, 'web')",
             )
             .bind(a.user_id())
             .bind(card.id)
-            .bind(deck.id)
             .bind(rating)
             .bind(t)
             .bind(state_before)
@@ -549,14 +564,20 @@ async fn optimizer_fits_parameters() {
 async fn csv_round_trip() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Csv", "").await.unwrap();
+    let deck = "csv";
     let report = app
-        .import_csv(&a, deck.id, "front;back\nuno;one\ndos;two\n")
+        .import_csv(&a, "front;back\nuno;one\ndos;two\n", &tags(deck))
         .await
         .unwrap();
     assert_eq!(report.cards_imported, 2);
-    let csv = app.export_csv(&a, deck.id).await.unwrap();
-    assert_eq!(csv, "front,back\nuno,one\ndos,two\n");
+    let csv = app.export_csv(&a, Some(deck)).await.unwrap();
+    assert_eq!(csv, "front,back,tags\nuno,one,csv\ndos,two,csv\n");
+    // Tags come back from the third column, as many as each line has.
+    let other = user(&app, "anna").await;
+    app.import_csv(&other, &csv, &tags("more")).await.unwrap();
+    let (cards, _) =
+        app.list_cards(&other, &CardFilter::default()).await.unwrap();
+    assert!(cards.iter().all(|c| c.tags == ["csv", "more"]), "{cards:?}");
 }
 
 #[tokio::test]
@@ -564,47 +585,49 @@ async fn sharing_gives_an_independent_copy() {
     let app = app().await;
     let kolja = user(&app, "kolja").await;
     let anna = user(&app, "anna").await;
-    let deck = app.create_deck(&kolja, "Spanish", "verbs").await.unwrap();
+    let deck = "spanish";
     let img = app.store_image(&kolja, tiny_png()).await.unwrap();
     let c = app
         .create_card(
             &kolja,
-            deck.id,
             NewCard {
                 front_image: Some(img.id.clone()),
                 ..NewCard::new("hablar", "to speak")
-            },
+            }
+            .tagged(deck),
         )
         .await
         .unwrap();
     app.answer_card(&kolja, c.id, Rating::Good, None, None).await.unwrap();
 
-    assert!(
-        app.share_deck(&kolja, deck.id, &kolja.user.handle()).await.is_err()
-    );
-    assert!(app.share_deck(&kolja, deck.id, "nobody#0001").await.is_err());
-    let out =
-        app.share_deck(&kolja, deck.id, &anna.user.handle()).await.unwrap();
+    assert!(app.share_tag(&kolja, deck, &kolja.user.handle()).await.is_err());
+    assert!(app.share_tag(&kolja, deck, "nobody#0001").await.is_err());
+    // Nothing carries it: nothing to share.
+    assert!(app.share_tag(&kolja, "empty", &anna.user.handle()).await.is_err());
+    let out = app.share_tag(&kolja, deck, &anna.user.handle()).await.unwrap();
     assert_eq!(out.to, anna.user.handle());
     // Sharing again doesn't duplicate.
-    app.share_deck(&kolja, deck.id, &anna.user.handle()).await.unwrap();
+    app.share_tag(&kolja, deck, &anna.user.handle()).await.unwrap();
     let incoming = app.incoming_shares(&anna).await.unwrap();
     assert_eq!(incoming.len(), 1);
-    assert_eq!(incoming[0].cards, 1);
+    assert_eq!(incoming[0].questions, 1);
     assert_eq!(incoming[0].from, kolja.user.handle());
 
-    // Anna already has a deck with that name.
-    app.create_deck(&anna, "Spanish", "").await.unwrap();
-    let copy = app.accept_share(&anna, incoming[0].id).await.unwrap();
-    assert!(copy.name.starts_with("Spanish (from kolja#"));
+    // Anna uses the tag already: the copies join hers.
+    app.create_card(&anna, NewCard::new("comer", "to eat").tagged(deck))
+        .await
+        .unwrap();
+    let tag = app.accept_share(&anna, incoming[0].id).await.unwrap();
+    assert_eq!(tag, deck);
     let (cards, _) = app
         .list_cards(
             &anna,
-            &CardFilter { deck_id: Some(copy.id), ..Default::default() },
+            &CardFilter { query: Some("hablar".into()), ..Default::default() },
         )
         .await
         .unwrap();
     assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0].tags, [deck]);
     assert_eq!(cards[0].card_state(), CardState::New);
     assert_eq!(cards[0].created_by, "shared");
     let anna_img = cards[0].front_image.clone().unwrap();
@@ -627,10 +650,10 @@ async fn sharing_gives_an_independent_copy() {
     assert_eq!(app.card(&anna, cards[0].id).await.unwrap().front, "hablar");
 
     // Decline and cancel.
-    let s = app.share_deck(&kolja, deck.id, &anna.user.handle()).await.unwrap();
-    app.cancel_share(&kolja, s.id).await.unwrap();
+    let s = app.share_tag(&kolja, deck, &anna.user.handle()).await.unwrap();
+    assert_eq!(app.cancel_share(&kolja, s.id).await.unwrap(), deck);
     assert!(app.incoming_shares(&anna).await.unwrap().is_empty());
-    let s = app.share_deck(&kolja, deck.id, &anna.user.handle()).await.unwrap();
+    let s = app.share_tag(&kolja, deck, &anna.user.handle()).await.unwrap();
     assert!(app.decline_share(&kolja, s.id).await.is_err());
     app.decline_share(&anna, s.id).await.unwrap();
 }
@@ -647,17 +670,17 @@ fn tiny_png() -> Vec<u8> {
 async fn unused_images_are_removed_after_a_day() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Spanish", "").await.unwrap();
+    let deck = "spanish";
     let kept = app.store_image(&a, tiny_png()).await.unwrap();
     let dropped = app.store_image(&a, tiny_png()).await.unwrap();
     let fresh = app.store_image(&a, tiny_png()).await.unwrap();
     app.create_card(
         &a,
-        deck.id,
         NewCard {
             front_image: Some(kept.id.clone()),
             ..NewCard::new("gato", "cat")
-        },
+        }
+        .tagged(deck),
     )
     .await
     .unwrap();
@@ -680,18 +703,17 @@ async fn accepting_a_share_twice_makes_one_copy() {
     let app = app().await;
     let kolja = user(&app, "kolja").await;
     let anna = user(&app, "anna").await;
-    let deck = app.create_deck(&kolja, "Spanish", "").await.unwrap();
-    app.create_card(&kolja, deck.id, NewCard::new("hablar", "to speak"))
+    let deck = "spanish";
+    app.create_card(&kolja, NewCard::new("hablar", "to speak").tagged(deck))
         .await
         .unwrap();
-    let share =
-        app.share_deck(&kolja, deck.id, &anna.user.handle()).await.unwrap();
+    let share = app.share_tag(&kolja, deck, &anna.user.handle()).await.unwrap();
     let (first, second) = tokio::join!(
         app.accept_share(&anna, share.id),
         app.accept_share(&anna, share.id)
     );
     assert_ne!(first.is_ok(), second.is_ok());
-    assert_eq!(app.decks(&anna).await.unwrap().len(), 1);
+    assert_eq!(app.summary(&anna, None).await.unwrap().total, 1);
 }
 
 #[tokio::test]
@@ -701,8 +723,8 @@ async fn oauth_flow() {
 
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "D", "").await.unwrap();
-    app.create_card(&a, deck.id, NewCard::new("q", "a")).await.unwrap();
+    let deck = "d";
+    app.create_card(&a, NewCard::new("q", "a").tagged(deck)).await.unwrap();
 
     let reg = app
         .register_client(crate::oauth::RegistrationRequest {
@@ -771,7 +793,7 @@ async fn oauth_flow() {
         .unwrap();
     assert_eq!(tokens.scope, "read write");
     let agent = app.token_access(&tokens.access_token).await.unwrap();
-    assert_eq!(app.decks(&agent).await.unwrap().len(), 1);
+    assert_eq!(app.tag_names(&agent).await.unwrap(), [deck]);
     assert!(agent.require_write().is_ok());
     assert!(agent.require_review().is_err());
     // The refresh token is not an access token.
@@ -867,7 +889,7 @@ async fn oauth_flow() {
             &challenge,
             false,
             true,
-            Some(vec![deck.id]),
+            Some(tags(deck)),
         )
         .await
         .unwrap();
@@ -884,7 +906,7 @@ async fn oauth_flow() {
             &challenge,
             false,
             true,
-            Some(vec![deck.id]),
+            Some(tags(deck)),
         )
         .await
         .unwrap();
@@ -894,7 +916,7 @@ async fn oauth_flow() {
         .unwrap();
     let agent = app.token_access(&t.access_token).await.unwrap();
     assert!(agent.require_write().is_err());
-    assert!(agent.require_all_decks().is_err());
+    assert!(agent.require_all_tags().is_err());
 
     // Bad registrations.
     assert!(
@@ -1034,10 +1056,10 @@ mod http {
     mod docs;
     mod extension;
     mod mcp_tools;
-    mod namespaces;
     mod pages;
     mod perf;
     mod question_settings;
+    mod tags;
 
     use super::*;
     use axum::{
@@ -1151,17 +1173,18 @@ mod http {
     async fn quick_find_is_fuzzy_and_private() {
         let app = app().await;
         let a = user(&app, "kolja").await;
-        let deck =
-            app.create_deck(&a, "Languages::Spanish verbs", "").await.unwrap();
-        app.create_card(&a, deck.id, NewCard::new("**hablar**", "to speak"))
-            .await
-            .unwrap();
+        let deck = "languages/spanish-verbs";
+        app.create_card(
+            &a,
+            NewCard::new("**hablar**", "to speak").tagged(deck),
+        )
+        .await
+        .unwrap();
         let b = user(&app, "anna").await;
-        let theirs = app.create_deck(&b, "Anna's secrets", "").await.unwrap();
+        let theirs = "anna-s-secrets";
         app.create_card(
             &b,
-            theirs.id,
-            NewCard::new("hablar en secreto", "whisper"),
+            NewCard::new("hablar en secreto", "whisper").tagged(theirs),
         )
         .await
         .unwrap();
@@ -1179,14 +1202,11 @@ mod http {
             }
         };
 
-        // A typo still finds the deck, shown with its path.
+        // A typo still finds the tag.
         let r = find("spnish").await;
         assert_eq!(
             (r[0].0.as_str(), r[0].1.as_str()),
-            (
-                format!("/decks/{}", deck.id).as_str(),
-                "Languages › Spanish verbs"
-            )
+            ("/tags/languages/spanish-verbs", deck)
         );
         // Cards are found by their words, without the Markdown.
         let r = find("hblr").await;
@@ -1196,10 +1216,10 @@ mod http {
         assert!(!find("secreto").await.iter().any(|x| x.2 == "card"));
         // Places by other words for them.
         assert_eq!(find("password").await[0].0, "/settings");
-        // Nothing typed: the places and the decks.
+        // Nothing typed: the places and the tags.
         let r = find("").await;
         assert_eq!(r[0].1, "Today");
-        assert!(r.iter().any(|x| x.2 == "deck"));
+        assert!(r.iter().any(|x| x.2 == "tag"));
     }
 
     /// The rows of the find page: (href, title, kind), in order. Places
@@ -1236,8 +1256,8 @@ mod http {
                 let title = title.trim().to_string();
                 let kind = if href.starts_with("/cards/") {
                     "card"
-                } else if href.starts_with("/decks/") {
-                    "deck"
+                } else if href.starts_with("/tags/") {
+                    "tag"
                 } else {
                     ""
                 }
@@ -1251,43 +1271,47 @@ mod http {
     async fn card_create_and_edit_through_the_website() {
         let app = app().await;
         let a = user(&app, "kolja").await;
-        let deck = app.create_deck(&a, "Spanish", "").await.unwrap();
+        let deck = "spanish";
         let cookie = login_cookie(&app, "kolja").await;
-        let d = deck.id.to_string();
 
         let res = submit_multipart(
             &app,
             &cookie,
             "/cards/new",
-            &[
-                ("namespace", deck.name.as_str()),
-                ("front", "el gato"),
-                ("back", "the cat"),
-            ],
+            &[("tags", deck), ("front", "el gato"), ("back", "the cat")],
         )
         .await;
         assert_eq!(res.status(), StatusCode::SEE_OTHER);
-        assert_eq!(location(&res), format!("/cards/new?deck={d}"));
+        assert_eq!(location(&res), "/cards/new");
         let (cards, _) = app
             .list_cards(
                 &a,
-                &CardFilter { deck_id: Some(deck.id), ..Default::default() },
+                &CardFilter { tag: Some(deck.into()), ..Default::default() },
             )
             .await
             .unwrap();
         assert_eq!(cards.len(), 1);
         let id = cards[0].id;
+        // The form starts with no tags each time.
+        let form = text(
+            send(
+                &app,
+                Request::get("/cards/new")
+                    .header(header::COOKIE, cookie.clone())
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await,
+        )
+        .await;
+        assert!(form.contains(r#"name="tags" value="""#), "{form}");
 
         // A mistake shows the form again with what was typed.
         let res = submit_multipart(
             &app,
             &cookie,
             "/cards/new",
-            &[
-                ("namespace", deck.name.as_str()),
-                ("front", ""),
-                ("back", "kept back"),
-            ],
+            &[("tags", deck), ("front", ""), ("back", "kept back")],
         )
         .await;
         assert_eq!(res.status(), StatusCode::BAD_REQUEST);
@@ -1298,28 +1322,32 @@ mod http {
             &cookie,
             &format!("/cards/{id}"),
             &[
-                ("namespace", deck.name.as_str()),
+                ("tags", "spanish animals"),
                 ("front", "el gato negro"),
                 ("back", "the black cat"),
             ],
         )
         .await;
         assert_eq!(res.status(), StatusCode::SEE_OTHER);
-        assert_eq!(app.card(&a, id).await.unwrap().front, "el gato negro");
+        let card = app.card(&a, id).await.unwrap();
+        assert_eq!(card.front, "el gato negro");
+        assert_eq!(card.tags, ["animals", "spanish"]);
+        // Its page sets its tags too.
+        let res =
+            submit(&app, &cookie, &format!("/cards/{id}/tags"), "tags=spanish")
+                .await;
+        assert_eq!(location(&res), format!("/cards/{id}"));
+        assert_eq!(app.card(&a, id).await.unwrap().tags, ["spanish"]);
 
         // Opened from studying, saving goes back to the session.
         let res = submit_multipart(
             &app,
             &cookie,
-            &format!("/cards/{id}?study=1&deck={d}"),
-            &[
-                ("namespace", deck.name.as_str()),
-                ("front", "el gato"),
-                ("back", "the cat"),
-            ],
+            &format!("/cards/{id}?study=1&tag={deck}"),
+            &[("tags", deck), ("front", "el gato"), ("back", "the cat")],
         )
         .await;
-        assert_eq!(location(&res), format!("/study?deck={d}"));
+        assert_eq!(location(&res), format!("/study?tag={deck}"));
         assert_eq!(flash(&res), "Question saved.");
         let page = text(
             send(
@@ -1343,7 +1371,7 @@ mod http {
         assert!(app.card(&a, id).await.unwrap().suspended);
         let res =
             submit(&app, &cookie, &format!("/cards/{id}/delete"), "").await;
-        assert_eq!(location(&res), format!("/decks/{d}"));
+        assert_eq!(location(&res), "/library");
         assert_eq!(flash(&res), "Question deleted.");
         assert!(app.card(&a, id).await.is_err());
     }
@@ -1352,9 +1380,9 @@ mod http {
     async fn a_timed_card_that_runs_out_counts_as_forgotten() {
         let app = app().await;
         let a = user(&app, "kolja").await;
-        let deck = app.create_deck(&a, "Spanish", "").await.unwrap();
+        let deck = "spanish";
         let card = app
-            .create_card(&a, deck.id, NewCard::new("el perro", "the dog"))
+            .create_card(&a, NewCard::new("el perro", "the dog").tagged(deck))
             .await
             .unwrap();
         app.set_question_settings(
@@ -1417,9 +1445,9 @@ mod http {
     async fn a_new_card_shows_its_answer_with_got_it() {
         let app = app().await;
         let a = user(&app, "kolja").await;
-        let deck = app.create_deck(&a, "Spanish", "").await.unwrap();
+        let deck = "spanish";
         let card = app
-            .create_card(&a, deck.id, NewCard::new("el perro", "the dog"))
+            .create_card(&a, NewCard::new("el perro", "the dog").tagged(deck))
             .await
             .unwrap();
         let cookie = login_cookie(&app, "kolja").await;
@@ -1484,7 +1512,7 @@ mod http {
     async fn the_browser_timing_is_kept_with_the_answer() {
         let app = app().await;
         let a = user(&app, "kolja").await;
-        let deck = app.create_deck(&a, "Spanish", "").await.unwrap();
+        let deck = "spanish";
         let cookie = login_cookie(&app, "kolja").await;
         let timing = |id: i64| {
             sqlx::query_as::<_, (Option<i64>, Option<i64>, Option<i64>, Option<i64>, Option<String>)>(
@@ -1495,7 +1523,7 @@ mod http {
         };
 
         let card = app
-            .create_card(&a, deck.id, NewCard::new("el perro", "the dog"))
+            .create_card(&a, NewCard::new("el perro", "the dog").tagged(deck))
             .await
             .unwrap();
         let body = format!(
@@ -1522,7 +1550,7 @@ mod http {
 
         // A card left showing counts five minutes at most.
         let card = app
-            .create_card(&a, deck.id, NewCard::new("el sol", "the sun"))
+            .create_card(&a, NewCard::new("el sol", "the sun").tagged(deck))
             .await
             .unwrap();
         let body = format!(
@@ -1534,7 +1562,7 @@ mod http {
 
         // Nonsense is dropped, not stored and not an error.
         let card = app
-            .create_card(&a, deck.id, NewCard::new("el gato", "the cat"))
+            .create_card(&a, NewCard::new("el gato", "the cat").tagged(deck))
             .await
             .unwrap();
         let body = format!(
@@ -1552,7 +1580,7 @@ mod http {
 
         // Without JavaScript nothing is measured.
         let card = app
-            .create_card(&a, deck.id, NewCard::new("la casa", "the house"))
+            .create_card(&a, NewCard::new("la casa", "the house").tagged(deck))
             .await
             .unwrap();
         let body = format!("card={}&reps=0&rating=1&t={}", card.id, now() - 4);
@@ -1588,10 +1616,12 @@ mod http {
         let app = app().await;
         let a = user(&app, "kolja").await;
         app.set_new_per_day(a.user_id(), 1).await.unwrap();
-        let deck = app.create_deck(&a, "Words", "").await.unwrap();
-        app.create_card(&a, deck.id, NewCard::new("first", "x")).await.unwrap();
+        let deck = "words";
+        app.create_card(&a, NewCard::new("first", "x").tagged(deck))
+            .await
+            .unwrap();
         let later = app
-            .create_card(&a, deck.id, NewCard::new("second", "x"))
+            .create_card(&a, NewCard::new("second", "x").tagged(deck))
             .await
             .unwrap();
         let cookie = login_cookie(&app, "kolja").await;
@@ -1673,8 +1703,8 @@ mod http {
     async fn quiet_hours_show_a_rest_screen() {
         let app = app().await;
         let a = user(&app, "kolja").await;
-        let deck = app.create_deck(&a, "Spanish", "").await.unwrap();
-        app.create_card(&a, deck.id, NewCard::new("el perro", "the dog"))
+        let deck = "spanish";
+        app.create_card(&a, NewCard::new("el perro", "the dog").tagged(deck))
             .await
             .unwrap();
         let cookie = login_cookie(&app, "kolja").await;
@@ -1712,45 +1742,63 @@ mod http {
     }
 
     #[tokio::test]
-    async fn deck_edit_stays_on_the_deck_settings() {
+    async fn renaming_a_tag_opens_its_new_page() {
         let app = app().await;
         let a = user(&app, "kolja").await;
-        let deck = app.create_deck(&a, "Spanish", "").await.unwrap();
+        let deck = "spanish";
+        app.create_card(&a, NewCard::new("el gato", "the cat").tagged(deck))
+            .await
+            .unwrap();
         let cookie = login_cookie(&app, "kolja").await;
-        let path = format!("/decks/{}/edit", deck.id);
-
-        let res = submit(
-            &app,
-            &cookie,
-            &path,
-            "name=Spanish+A1&description=&exam_date=",
-        )
-        .await;
-        assert_eq!(res.status(), StatusCode::SEE_OTHER);
-        assert_eq!(location(&res), path);
-        assert_eq!(flash(&res), "Namespace saved.");
-        assert_eq!(app.deck(&a, deck.id).await.unwrap().name, "Spanish A1");
 
         let res =
-            submit(&app, &cookie, &path, "name=&description=still+here").await;
-        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
-        assert!(text(res).await.contains("still here"));
+            submit(&app, &cookie, "/tag/rename", "tag=spanish&to=lang%2Fes")
+                .await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&res), "/tags/lang/es");
+        assert_eq!(flash(&res), "Renamed.");
+        assert_eq!(app.tag_names(&a).await.unwrap(), ["lang/es"]);
+        let page = text(
+            send(
+                &app,
+                Request::get("/tags/lang/es")
+                    .header(header::COOKIE, cookie.clone())
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await,
+        )
+        .await;
+        assert!(page.contains("el gato"), "{page}");
+
+        // A name that is no tag comes back to the tag with the reason.
+        let res =
+            submit(&app, &cookie, "/tag/rename", "tag=lang%2Fes&to=not+one")
+                .await;
+        assert_eq!(location(&res), "/tags/lang/es#more");
+        assert!(flash(&res).contains("isn"), "{}", flash(&res));
     }
 
     #[tokio::test]
-    async fn cancelling_a_share_goes_back_to_the_deck() {
+    async fn cancelling_a_share_goes_back_to_the_tag() {
         let app = app().await;
         let kolja = user(&app, "kolja").await;
         let anna = user(&app, "anna").await;
-        let deck = app.create_deck(&kolja, "Spanish", "").await.unwrap();
+        let deck = "spanish";
+        app.create_card(
+            &kolja,
+            NewCard::new("hablar", "to speak").tagged(deck),
+        )
+        .await
+        .unwrap();
         let share =
-            app.share_deck(&kolja, deck.id, &anna.user.handle()).await.unwrap();
+            app.share_tag(&kolja, deck, &anna.user.handle()).await.unwrap();
         let cookie = login_cookie(&app, "kolja").await;
 
         let res =
             submit(&app, &cookie, &format!("/shares/{}/cancel", share.id), "")
                 .await;
-        assert_eq!(location(&res), format!("/decks/{}/edit#share", deck.id));
+        assert_eq!(location(&res), "/tags/spanish#share");
         assert_eq!(flash(&res), "Share cancelled.");
         assert!(app.incoming_shares(&anna).await.unwrap().is_empty());
     }
@@ -1809,12 +1857,15 @@ mod http {
     }
 
     #[tokio::test]
-    async fn exported_file_keeps_the_deck_name() {
+    async fn exported_file_keeps_the_tag_name() {
         let app = app().await;
         let a = user(&app, "kolja").await;
-        let deck = app.create_deck(&a, "Español", "").await.unwrap();
+        let deck = "español";
+        app.create_card(&a, NewCard::new("hola", "hello").tagged(deck))
+            .await
+            .unwrap();
         let cookie = login_cookie(&app, "kolja").await;
-        let req = Request::get(format!("/decks/{}/export.csv", deck.id))
+        let req = Request::get("/tag/export.csv?tag=espa%C3%B1ol")
             .header(header::COOKIE, cookie)
             .body(Body::empty())
             .unwrap();
@@ -1822,7 +1873,7 @@ mod http {
         let d = res.headers()[header::CONTENT_DISPOSITION].to_str().unwrap();
         assert_eq!(
             d,
-            "attachment; filename=\"Espa_ol.csv\"; filename*=UTF-8''Espa%C3%B1ol.csv"
+            "attachment; filename=\"espa_ol.csv\"; filename*=UTF-8''espa%C3%B1ol.csv"
         );
     }
 
@@ -1855,10 +1906,10 @@ mod http {
         let app = app().await;
         let res = send(
             &app,
-            Request::get("/decks/7?q=perro").body(Body::empty()).unwrap(),
+            Request::get("/tags/spanish?q=perro").body(Body::empty()).unwrap(),
         )
         .await;
-        assert_eq!(location(&res), "/login?next=%2Fdecks%2F7%3Fq%3Dperro");
+        assert_eq!(location(&res), "/login?next=%2Ftags%2Fspanish%3Fq%3Dperro");
         let res =
             send(&app, Request::get("/tokens").body(Body::empty()).unwrap())
                 .await;
@@ -1909,7 +1960,7 @@ mod http {
             form("/docs/new", "")
                 .header(header::ORIGIN, origin)
                 .header(header::COOKIE, cookie.clone())
-                .body(Body::from("path=Evil"))
+                .body(Body::from("title=Evil"))
                 .unwrap()
         };
         assert_eq!(
@@ -2231,9 +2282,9 @@ mod http {
     async fn study_page_carries_both_sides() {
         let app = app().await;
         let a = user(&app, "kolja").await;
-        let deck = app.create_deck(&a, "Languages::Spanish", "").await.unwrap();
+        let deck = "languages/spanish";
         let card = app
-            .create_card(&a, deck.id, NewCard::new("el perro", "the dog"))
+            .create_card(&a, NewCard::new("el perro", "the dog").tagged(deck))
             .await
             .unwrap();
         // Past its first look, the front comes alone.
@@ -2241,7 +2292,7 @@ mod http {
         let cookie = login_cookie(&app, "kolja").await;
         let res = send(
             &app,
-            Request::get("/study")
+            Request::get("/study?tag=languages")
                 .header(header::COOKIE, cookie)
                 .body(Body::empty())
                 .unwrap(),
@@ -2257,9 +2308,9 @@ mod http {
             html.contains(r#"<section class="face back" id="answer" hidden>"#)
         );
         assert!(html.contains(r#"action="/study/answer" hidden>"#));
-        // Nested deck names are shown as a path, not with "::".
-        assert!(!html.contains("Languages::Spanish"));
-        assert!(html.contains("Languages › Spanish"));
+        // Studying a tag says so; a broader tag takes in the ones under it.
+        assert!(html.contains("tagged languages"), "{html}");
+        assert!(html.contains(r#"name="tag" value="languages""#), "{html}");
         assert!(!html.contains("/offline"));
     }
 
@@ -2267,7 +2318,7 @@ mod http {
     async fn clozes_through_the_website() {
         let app = app().await;
         let a = user(&app, "kolja").await;
-        let deck = app.create_deck(&a, "Literary Studies", "").await.unwrap();
+        let deck = "literary-studies";
         let cookie = login_cookie(&app, "kolja").await;
         let back = "1. {{Cultural body}}\n2. {{Always escapes}}\n3. {{Category crisis}}";
 
@@ -2285,18 +2336,14 @@ mod http {
             &app,
             &cookie,
             "/cards/new",
-            &[
-                ("namespace", deck.name.as_str()),
-                ("front", "Theses?"),
-                ("back", back),
-            ],
+            &[("tags", deck), ("front", "Theses?"), ("back", back)],
         )
         .await;
         assert_eq!(res.status(), StatusCode::SEE_OTHER);
         let (cards, _) = app
             .list_cards(
                 &a,
-                &CardFilter { deck_id: Some(deck.id), ..Default::default() },
+                &CardFilter { tag: Some(deck.into()), ..Default::default() },
             )
             .await
             .unwrap();
@@ -2362,7 +2409,7 @@ mod http {
     async fn a_cloze_keeps_what_is_not_marked() {
         let app = app().await;
         let a = user(&app, "kolja").await;
-        let deck = app.create_deck(&a, "English", "").await.unwrap();
+        let deck = "english";
         let cookie = login_cookie(&app, "kolja").await;
         let back = "will\n    - {{decisions made at the moment of speaking: That looks heavy. I'll give you a hand.}}\n    \
             - {{guesses and opinions about the future: I think I'll make it on time.}}\n\nbe going to\n    \
@@ -2383,17 +2430,13 @@ mod http {
             &app,
             &cookie,
             "/cards/new",
-            &[
-                ("namespace", deck.name.as_str()),
-                ("front", "Future simple?"),
-                ("back", back),
-            ],
+            &[("tags", deck), ("front", "Future simple?"), ("back", back)],
         )
         .await;
         let (cards, _) = app
             .list_cards(
                 &a,
-                &CardFilter { deck_id: Some(deck.id), ..Default::default() },
+                &CardFilter { tag: Some(deck.into()), ..Default::default() },
             )
             .await
             .unwrap();
@@ -2457,8 +2500,8 @@ mod http {
         use chrono::{TimeZone, Timelike};
         let app = app().await;
         let a = user(&app, "kolja").await;
-        let deck = app.create_deck(&a, "Facts", "").await.unwrap();
-        app.create_card(&a, deck.id, NewCard::new("Hund", "dog"))
+        let deck = "facts";
+        app.create_card(&a, NewCard::new("Hund", "dog").tagged(deck))
             .await
             .unwrap();
         let (_, token) = app
@@ -2546,33 +2589,32 @@ async fn the_coach_flags_leeches_lists_and_duplicates() {
     use crate::coach::Kind;
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Facts", "").await.unwrap();
+    let deck = "facts";
     let leech = app
         .create_card(
             &a,
-            deck.id,
-            NewCard::new("Capital of Burkina Faso", "Ouagadougou"),
+            NewCard::new("Capital of Burkina Faso", "Ouagadougou").tagged(deck),
         )
         .await
         .unwrap();
     let list = app
         .create_card(
             &a,
-            deck.id,
-            NewCard::new("Three primary colours", "- red\n- yellow\n- blue"),
+            NewCard::new("Three primary colours", "- red\n- yellow\n- blue")
+                .tagged(deck),
         )
         .await
         .unwrap();
     let twin = app
         .create_card(
             &a,
-            deck.id,
-            NewCard::new("capital of burkina faso?", "Ouagadougou"),
+            NewCard::new("capital of burkina faso?", "Ouagadougou")
+                .tagged(deck),
         )
         .await
         .unwrap();
     let fine = app
-        .create_card(&a, deck.id, NewCard::new("Hund", "dog"))
+        .create_card(&a, NewCard::new("Hund", "dog").tagged(deck))
         .await
         .unwrap();
 
@@ -2593,7 +2635,7 @@ async fn the_coach_flags_leeches_lists_and_duplicates() {
             x.flags.iter().map(|f| f.kind).collect()
         })
     };
-    let found = app.attention(&a, Some(deck.id)).await.unwrap();
+    let found = app.attention(&a, Some(deck)).await.unwrap();
     assert_eq!(found[0].card.id, leech.id, "leeches come first");
     assert_eq!(list_of(&found, leech.id), vec![Kind::Leech, Kind::Duplicate]);
     assert_eq!(list_of(&found, list.id), vec![Kind::Split]);
@@ -2646,9 +2688,9 @@ async fn the_coach_flags_leeches_lists_and_duplicates() {
 async fn calibration_compares_predicted_and_actual_recall() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Facts", "").await.unwrap();
+    let deck = "facts";
     let card =
-        app.create_card(&a, deck.id, NewCard::new("q", "a")).await.unwrap();
+        app.create_card(&a, NewCard::new("q", "a").tagged(deck)).await.unwrap();
     // 20 reviews nine days after the last, of a card with a ten-day memory
     // (a little over 90% predicted): 15 remembered.
     let t = now() - 86_400;
@@ -2658,13 +2700,12 @@ async fn calibration_compares_predicted_and_actual_recall() {
             t - 9 * 86_400
         );
         sqlx::query(
-            "INSERT INTO review_log (user_id, card_id, deck_id, rating, reviewed_at, state_before,
+            "INSERT INTO review_log (user_id, card_id, rating, reviewed_at, state_before,
                 elapsed_days, scheduled_secs, source, prev_card)
-             VALUES (?, ?, ?, ?, ?, 2, 10, 0, 'web', ?)",
+             VALUES (?, ?, ?, ?, 2, 10, 0, 'web', ?)",
         )
         .bind(a.user_id())
         .bind(card.id)
-        .bind(deck.id)
         .bind(if n < 15 { 3 } else { 1 })
         .bind(t)
         .bind(prev)
@@ -2710,14 +2751,17 @@ async fn make_review(
 async fn catch_up_mode_caps_reviews_and_starts_with_the_best_remembered() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Facts", "").await.unwrap();
+    let deck = "facts";
     let mut ids = vec![];
     for n in 0..5 {
         ids.push(
-            app.create_card(&a, deck.id, NewCard::new(&format!("q{n}"), "a"))
-                .await
-                .unwrap()
-                .id,
+            app.create_card(
+                &a,
+                NewCard::new(&format!("q{n}"), "a").tagged(deck),
+            )
+            .await
+            .unwrap()
+            .id,
         );
     }
     // Three overdue reviews: 30 days gone on a 10-day memory, 30 on a
@@ -2735,7 +2779,7 @@ async fn catch_up_mode_caps_reviews_and_starts_with_the_best_remembered() {
     .await
     .unwrap();
     let a = reload(&app, "kolja").await;
-    let s = &app.deck_summaries(&a).await.unwrap()[0];
+    let s = app.summary(&a, None).await.unwrap();
     assert_eq!((s.new_today, s.review_due), (0, 2));
 
     // Highest chance of recall first: 30/100, then 12/10; never 30/10.
@@ -2780,18 +2824,17 @@ async fn quiet_hours_rest_until_they_end_or_are_lifted() {
 async fn a_break_is_suggested_after_the_session_length() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Facts", "").await.unwrap();
+    let deck = "facts";
     let card =
-        app.create_card(&a, deck.id, NewCard::new("q", "a")).await.unwrap();
+        app.create_card(&a, NewCard::new("q", "a").tagged(deck)).await.unwrap();
     let log = |mins_ago: i64| {
         sqlx::query(
-            "INSERT INTO review_log (user_id, card_id, deck_id, rating, reviewed_at, state_before,
+            "INSERT INTO review_log (user_id, card_id, rating, reviewed_at, state_before,
                 elapsed_days, scheduled_secs, source)
-             VALUES (?, ?, ?, 3, ?, 2, 1, 0, 'web')",
+             VALUES (?, ?, 3, ?, 2, 1, 0, 'web')",
         )
         .bind(a.user_id())
         .bind(card.id)
-        .bind(deck.id)
         .bind(now() - mins_ago * 60)
         .execute(&app.db)
     };
@@ -2824,7 +2867,7 @@ async fn a_break_is_suggested_after_the_session_length() {
 async fn smart_breaks_keep_a_rhythm_and_learn_it() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Facts", "").await.unwrap();
+    let deck = "facts";
     sqlx::query("UPDATE users SET session_minutes = -1 WHERE id = ?")
         .bind(a.user_id())
         .execute(&app.db)
@@ -2834,18 +2877,20 @@ async fn smart_breaks_keep_a_rhythm_and_learn_it() {
     let mut cards = vec![];
     for i in 0..20 {
         cards.push(
-            app.create_card(&a, deck.id, NewCard::new(&format!("q{i}"), "a"))
-                .await
-                .unwrap()
-                .id,
+            app.create_card(
+                &a,
+                NewCard::new(&format!("q{i}"), "a").tagged(deck),
+            )
+            .await
+            .unwrap()
+            .id,
         );
     }
     // Twenty cards in turn, one answer every 20 s, the last `ago_secs`
     // before now: 9 s on the front and 2 s on the back, so 11 s of work
     // each. From answer `slow_from` on, fronts take 15 s.
     let session = |n: i64, slow_from: i64, ago_secs: i64| {
-        let (app, deck_id, user_id, cards) =
-            (&app, deck.id, a.user_id(), cards.clone());
+        let (app, user_id, cards) = (&app, a.user_id(), cards.clone());
         async move {
             sqlx::query("DELETE FROM review_log")
                 .execute(&app.db)
@@ -2856,13 +2901,12 @@ async fn smart_breaks_keep_a_rhythm_and_learn_it() {
                 let think =
                     if i >= slow_from { 15_000 } else { 9000 + (i % 3) * 300 };
                 sqlx::query(
-                    "INSERT INTO review_log (user_id, card_id, deck_id, rating, reviewed_at, state_before,
+                    "INSERT INTO review_log (user_id, card_id, rating, reviewed_at, state_before,
                         elapsed_days, scheduled_secs, source, think_ms, answer_ms, away_ms)
-                     VALUES (?, ?, ?, 3, ?, 2, 3, 0, 'web', ?, 2000, 0)",
+                     VALUES (?, ?, 3, ?, 2, 3, 0, 'web', ?, 2000, 0)",
                 )
                 .bind(user_id)
                 .bind(cards[crate::num::i64_usize(i % 20)])
-                .bind(deck_id)
                 .bind(end - (n - 1 - i) * 20)
                 .bind(think)
                 .execute(&app.db)
@@ -2920,12 +2964,11 @@ async fn smart_breaks_keep_a_rhythm_and_learn_it() {
         .unwrap();
     session(80, 999, 5 * 60).await;
     sqlx::query(
-        "INSERT INTO review_log (user_id, card_id, deck_id, rating, reviewed_at, state_before, elapsed_days, scheduled_secs, source, think_ms, answer_ms, away_ms)
-         VALUES (?, ?, ?, 3, ?, 2, 3, 0, 'web', 9000, 2000, 0)",
+        "INSERT INTO review_log (user_id, card_id, rating, reviewed_at, state_before, elapsed_days, scheduled_secs, source, think_ms, answer_ms, away_ms)
+         VALUES (?, ?, 3, ?, 2, 3, 0, 'web', 9000, 2000, 0)",
     )
     .bind(a.user_id())
     .bind(cards[0])
-    .bind(deck.id)
     .bind(now())
     .execute(&app.db)
     .await
@@ -2943,14 +2986,14 @@ async fn smart_breaks_keep_a_rhythm_and_learn_it() {
 async fn sure_or_not_is_kept_with_the_answer() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Facts", "").await.unwrap();
+    let deck = "facts";
     for (n, sure, rating) in [
         (0, true, Rating::Good),
         (1, true, Rating::Again),
         (2, false, Rating::Good),
     ] {
         let c = app
-            .create_card(&a, deck.id, NewCard::new(&format!("q{n}"), "a"))
+            .create_card(&a, NewCard::new(&format!("q{n}"), "a").tagged(deck))
             .await
             .unwrap();
         app.answer_card(&a, c.id, rating, None, None).await.unwrap();
@@ -2976,20 +3019,19 @@ async fn sure_or_not_is_kept_with_the_answer() {
 async fn the_week_compares_retention_with_the_aim() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Facts", "").await.unwrap();
+    let deck = "facts";
     let card =
-        app.create_card(&a, deck.id, NewCard::new("q", "a")).await.unwrap();
+        app.create_card(&a, NewCard::new("q", "a").tagged(deck)).await.unwrap();
     // 25 reviews of a learned card over two days, 15 remembered: 60%
     // against the Standard aim of 90%.
     for n in 0..25 {
         sqlx::query(
-            "INSERT INTO review_log (user_id, card_id, deck_id, rating, reviewed_at, state_before,
+            "INSERT INTO review_log (user_id, card_id, rating, reviewed_at, state_before,
                 elapsed_days, scheduled_secs, duration_ms, answer_ms, source)
-             VALUES (?, ?, ?, ?, ?, 2, 3, 0, 6000, 6000, 'web')",
+             VALUES (?, ?, ?, ?, 2, 3, 0, 6000, 6000, 'web')",
         )
         .bind(a.user_id())
         .bind(card.id)
-        .bind(deck.id)
         .bind(if n < 15 { 3 } else { 1 })
         .bind(now() - (n % 2) * 86_400 - 60)
         .execute(&app.db)
@@ -3004,7 +3046,7 @@ async fn the_week_compares_retention_with_the_aim() {
     assert_eq!(w.tip, crate::insight::Tip::BelowTarget);
     assert!((w.minutes - 2.5).abs() < 1e-9);
 
-    let r = app.deck_retention(&a).await.unwrap();
+    let r = app.tag_retention(&a).await.unwrap();
     assert_eq!(r.len(), 1);
     assert_eq!(r[0].reviews, 25);
     assert!(r[0].short());
@@ -3015,7 +3057,6 @@ async fn log_answer(
     app: &App,
     a: &Access,
     card: i64,
-    deck: i64,
     days_ago: i64,
     state_before: i64,
     remembered: bool,
@@ -3024,12 +3065,11 @@ async fn log_answer(
     let at = clock.day_start(clock.today() - chrono::Duration::days(days_ago))
         + 8 * 3600;
     sqlx::query(
-        "INSERT INTO review_log (user_id, card_id, deck_id, rating, reviewed_at, state_before, elapsed_days,
-            scheduled_secs, duration_ms, source) VALUES (?, ?, ?, ?, ?, ?, 1, 86400, 6000, 'web')",
+        "INSERT INTO review_log (user_id, card_id, rating, reviewed_at, state_before, elapsed_days,
+            scheduled_secs, duration_ms, source) VALUES (?, ?, ?, ?, ?, 1, 86400, 6000, 'web')",
     )
     .bind(a.user_id())
     .bind(card)
-    .bind(deck)
     .bind(if remembered { 3 } else { 1 })
     .bind(at)
     .bind(state_before)
@@ -3042,8 +3082,10 @@ async fn log_answer(
 async fn the_coach_stays_quiet_for_a_new_user() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "German", "").await.unwrap();
-    app.create_card(&a, deck.id, NewCard::new("Hund", "dog")).await.unwrap();
+    let deck = "german";
+    app.create_card(&a, NewCard::new("Hund", "dog").tagged(deck))
+        .await
+        .unwrap();
     assert!(app.advice(&a).await.unwrap().is_empty());
 }
 
@@ -3052,11 +3094,14 @@ async fn the_coach_warns_before_an_exam() {
     use crate::advice::Rule;
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Languages::Spanish", "").await.unwrap();
+    let deck = "languages/spanish";
     for i in 0..300 {
-        app.create_card(&a, deck.id, NewCard::new(&format!("word {i}"), "x"))
-            .await
-            .unwrap();
+        app.create_card(
+            &a,
+            NewCard::new(&format!("word {i}"), "x").tagged(deck),
+        )
+        .await
+        .unwrap();
     }
     let exam = (a.user.clock().today() + chrono::Duration::days(12))
         .format("%Y-%m-%d")
@@ -3064,7 +3109,7 @@ async fn the_coach_warns_before_an_exam() {
     let exam = chrono::NaiveDate::parse_from_str(&exam, "%Y-%m-%d").unwrap();
     app.set_question_settings(
         &a,
-        &Questions::Namespace(deck.id),
+        &Questions::Tag(deck.into()),
         &QuestionSettings {
             exam_date: Some(crate::service::ExamChange::Set(exam)),
             ..Default::default()
@@ -3076,7 +3121,7 @@ async fn the_coach_warns_before_an_exam() {
     assert_eq!(notes[0].rule, Rule::ExamClose);
     assert!(
         notes[0].text.starts_with(
-            "Your Spanish exam is in 12 days and 300 questions are still new."
+            "Your exam for languages/spanish is in 12 days and 300 questions are still new."
         ),
         "{}",
         notes[0].text
@@ -3100,21 +3145,21 @@ async fn the_coach_reads_recall_and_pace_from_the_log() {
     use crate::advice::{Known, Rule};
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Facts", "").await.unwrap();
+    let deck = "facts";
     let card = app
-        .create_card(&a, deck.id, NewCard::new("Capital of Peru", "Lima"))
+        .create_card(&a, NewCard::new("Capital of Peru", "Lima").tagged(deck))
         .await
         .unwrap();
     // Twenty answers a day for fourteen days, only seven in ten remembered.
     for day in 1..=14 {
         for i in 0..20 {
-            log_answer(&app, &a, card.id, deck.id, day, 2, i % 10 < 7).await;
+            log_answer(&app, &a, card.id, day, 2, i % 10 < 7).await;
         }
     }
-    let decks = app.deck_summaries(&a).await.unwrap();
+    let summary = app.summary(&a, None).await.unwrap();
     let stats = app.stats(&a, None).await.unwrap();
     let known =
-        Known { decks: &decks, stats: &stats, attention: &[], overdue: 0 };
+        Known { summary: &summary, stats: &stats, attention: &[], overdue: 0 };
     let s = app.signals(&a, &known).await.unwrap();
     // The fourteen days end today, so the oldest day falls out.
     assert_eq!(s.study_days_14, 13);
@@ -3127,42 +3172,40 @@ async fn the_coach_reads_recall_and_pace_from_the_log() {
     let notes = app.advice(&a).await.unwrap();
     assert!(notes.iter().any(|n| n.rule == Rule::BelowTarget), "{notes:?}");
     assert!(
-        notes.iter().all(|n| n.rule != Rule::DeckLags),
-        "one deck is the whole picture"
+        notes.iter().all(|n| n.rule != Rule::TagLags),
+        "one tag is the whole picture"
     );
 }
 
 #[tokio::test]
-async fn the_last_review_of_each_deck_skips_imports_and_ratingless_rows() {
+async fn the_last_review_of_each_tag_skips_imports_and_ratingless_rows() {
+    use crate::advice::Known;
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let other = user(&app, "other").await;
-    let (facts, words, idle) = (
-        app.create_deck(&a, "Facts", "").await.unwrap(),
-        app.create_deck(&a, "Words", "").await.unwrap(),
-        app.create_deck(&a, "Idle", "").await.unwrap(),
-    );
+    let (facts, words, idle) = ("facts", "words", "idle");
     let fact = app
-        .create_card(&a, facts.id, NewCard::new("Capital of Peru", "Lima"))
+        .create_card(&a, NewCard::new("Capital of Peru", "Lima").tagged(facts))
         .await
         .unwrap();
     let word = app
-        .create_card(&a, words.id, NewCard::new("Hund", "dog"))
+        .create_card(&a, NewCard::new("Hund", "dog").tagged(words))
         .await
         .unwrap();
-    log_answer(&app, &a, fact.id, facts.id, 5, 2, true).await;
-    log_answer(&app, &a, fact.id, facts.id, 3, 2, false).await;
-    log_answer(&app, &a, word.id, words.id, 9, 2, true).await;
+    app.create_card(&a, NewCard::new("Idle", "never").tagged(idle))
+        .await
+        .unwrap();
+    log_answer(&app, &a, fact.id, 5, 2, true).await;
+    log_answer(&app, &a, fact.id, 3, 2, false).await;
+    log_answer(&app, &a, word.id, 9, 2, true).await;
     // Later rows that do not count: an import, and a row without a rating.
     let clock = a.user.clock();
     for (rating, source) in [(3, "import"), (0, "web")] {
         sqlx::query(
-            "INSERT INTO review_log (user_id, card_id, deck_id, rating, reviewed_at, state_before, elapsed_days,
-                scheduled_secs, duration_ms, source) VALUES (?, ?, ?, ?, ?, 2, 1, 86400, 6000, ?)",
+            "INSERT INTO review_log (user_id, card_id, rating, reviewed_at, state_before, elapsed_days,
+                scheduled_secs, duration_ms, source) VALUES (?, ?, ?, ?, 2, 1, 86400, 6000, ?)",
         )
         .bind(a.user_id())
         .bind(word.id)
-        .bind(words.id)
         .bind(rating)
         .bind(clock.now)
         .bind(source)
@@ -3170,73 +3213,75 @@ async fn the_last_review_of_each_deck_skips_imports_and_ratingless_rows() {
         .await
         .unwrap();
     }
-    let at = |days_ago: i64| {
-        clock.day_start(clock.today() - chrono::Duration::days(days_ago))
-            + 8 * 3600
-    };
-    let mut last = app.last_reviews(&a).await.unwrap();
-    last.sort_unstable();
-    assert_eq!(last, [(facts.id, at(3)), (words.id, at(9))]);
-    assert!(last.iter().all(|(d, _)| *d != idle.id));
-    assert_eq!(app.last_reviews(&other).await.unwrap(), []);
+    let summary = app.summary(&a, None).await.unwrap();
+    let stats = app.stats(&a, None).await.unwrap();
+    let known =
+        Known { summary: &summary, stats: &stats, attention: &[], overdue: 0 };
+    let s = app.signals(&a, &known).await.unwrap();
+    let last: Vec<(&str, Option<i64>)> =
+        s.tags.iter().map(|t| (t.tag.as_str(), t.days_since_review)).collect();
+    assert_eq!(last, [("facts", Some(3)), ("idle", None), ("words", Some(9))]);
 }
 
 #[tokio::test]
-async fn a_paused_deck_rests_and_resuming_wakes_only_its_own_cards() {
-    use crate::service::DeckStatus;
+async fn a_paused_tag_rests_and_resuming_wakes_only_its_own_cards() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "German", "").await.unwrap();
-    let other = app.create_deck(&a, "French", "").await.unwrap();
+    let deck = "german";
+    let other = "french";
     let hund = app
-        .create_card(&a, deck.id, NewCard::new("Hund", "dog"))
+        .create_card(&a, NewCard::new("Hund", "dog").tagged(deck))
         .await
         .unwrap();
     let katze = app
-        .create_card(&a, deck.id, NewCard::new("Katze", "cat"))
+        .create_card(&a, NewCard::new("Katze", "cat").tagged(deck))
         .await
         .unwrap();
     let maus = app
-        .create_card(&a, deck.id, NewCard::new("Maus", "mouse"))
+        .create_card(&a, NewCard::new("Maus", "mouse").tagged(deck))
         .await
         .unwrap();
-    app.create_card(&a, other.id, NewCard::new("chat", "cat")).await.unwrap();
+    app.create_card(&a, NewCard::new("chat", "cat").tagged(other))
+        .await
+        .unwrap();
     // Suspended by hand before the pause.
     app.set_suspended(&a, maus.id, true).await.unwrap();
 
-    let paused =
-        app.set_deck_status(&a, deck.id, DeckStatus::Paused).await.unwrap();
-    assert_eq!(paused.status, DeckStatus::Paused);
+    app.set_tag_paused(&a, deck, true).await.unwrap();
+    assert_eq!(app.paused_tags(&a).await.unwrap(), [deck]);
     assert!(app.card(&a, hund.id).await.unwrap().suspended);
     assert!(app.card(&a, katze.id).await.unwrap().suspended);
-    // Nothing from the paused deck is studied, the other deck still is.
+    // Nothing with the paused tag is studied, the other tag still is.
     let next = app.next_card(&a, None).await.unwrap().unwrap();
     assert_eq!(next.card.front, "chat");
     assert_eq!(next.remaining, 1);
-    assert!(app.next_card(&a, Some(deck.id)).await.unwrap().is_none());
-    let summary = app.deck_summaries(&a).await.unwrap();
-    let s = summary.iter().find(|s| s.deck.id == deck.id).unwrap();
+    assert!(app.next_card(&a, Some(deck)).await.unwrap().is_none());
+    let s = app.summary(&a, Some(deck)).await.unwrap();
     assert_eq!((s.total, s.suspended, s.due_total()), (3, 3, 0));
 
-    // A card added while paused rests too, and so does one moved in.
+    // A question added with the tag rests too, and so does one tagged later.
     let added = app
-        .create_card(&a, deck.id, NewCard::new("Vogel", "bird"))
+        .create_card(&a, NewCard::new("Vogel", "bird").tagged(deck))
         .await
         .unwrap();
     assert!(added.suspended);
-    let moved_in = app
-        .create_card(&a, other.id, NewCard::new("Pferd", "horse"))
+    let tagged_later = app
+        .create_card(&a, NewCard::new("Pferd", "horse").tagged(other))
         .await
         .unwrap();
-    assert!(app.move_card(&a, moved_in.id, deck.id).await.unwrap().suspended);
-    // Moved out to a deck being studied, a resting card wakes.
-    assert!(!app.move_card(&a, katze.id, other.id).await.unwrap().suspended);
-    app.move_card(&a, katze.id, deck.id).await.unwrap();
+    let both = [deck.to_string(), other.to_string()];
+    assert!(
+        app.set_card_tags(&a, tagged_later.id, &both).await.unwrap().suspended
+    );
+    // The tag taken off again, a resting question wakes.
+    assert!(
+        !app.set_card_tags(&a, katze.id, &tags(other)).await.unwrap().suspended
+    );
+    app.set_card_tags(&a, katze.id, &tags(deck)).await.unwrap();
 
-    let resumed =
-        app.set_deck_status(&a, deck.id, DeckStatus::Active).await.unwrap();
-    assert_eq!(resumed.status, DeckStatus::Active);
-    for id in [hund.id, katze.id, added.id, moved_in.id] {
+    app.set_tag_paused(&a, deck, false).await.unwrap();
+    assert_eq!(app.paused_tags(&a).await.unwrap(), Vec::<String>::new());
+    for id in [hund.id, katze.id, added.id, tagged_later.id] {
         assert!(
             !app.card(&a, id).await.unwrap().suspended,
             "card {id} should be awake"
@@ -3247,53 +3292,52 @@ async fn a_paused_deck_rests_and_resuming_wakes_only_its_own_cards() {
 }
 
 #[tokio::test]
-async fn an_archived_deck_rests_and_comes_back_on_restore() {
-    use crate::service::DeckStatus;
+async fn a_question_under_a_paused_tag_rests_and_its_own_suspension_stays() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Old exam", "").await.unwrap();
-    let c = app.create_card(&a, deck.id, NewCard::new("Q", "A")).await.unwrap();
-
-    // Pausing first and archiving after keeps the card the deck's to wake.
-    app.set_deck_status(&a, deck.id, DeckStatus::Paused).await.unwrap();
-    let archived =
-        app.set_deck_status(&a, deck.id, DeckStatus::Archived).await.unwrap();
-    assert_eq!(archived.status, DeckStatus::Archived);
+    let c = app
+        .create_card(&a, NewCard::new("Q", "A").tagged("exams/old"))
+        .await
+        .unwrap();
+    // Pausing a tag rests the tags nested under it.
+    app.set_tag_paused(&a, "exams", true).await.unwrap();
     assert!(app.card(&a, c.id).await.unwrap().suspended);
     assert!(app.next_card(&a, None).await.unwrap().is_none());
 
-    // Unsuspended by hand while archived: from then on the card is its own.
+    // Unsuspended by hand while paused: from then on the card is its own.
     app.set_suspended(&a, c.id, false).await.unwrap();
     app.set_suspended(&a, c.id, true).await.unwrap();
-    app.set_deck_status(&a, deck.id, DeckStatus::Active).await.unwrap();
+    app.set_tag_paused(&a, "exams", false).await.unwrap();
     assert!(app.card(&a, c.id).await.unwrap().suspended);
 }
 
 #[tokio::test]
-async fn a_read_only_token_cannot_pause_a_deck() {
-    use crate::service::DeckStatus;
+async fn a_read_only_token_cannot_pause_a_tag() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "German", "").await.unwrap();
+    let deck = "german";
+    app.create_card(&a, NewCard::new("Hund", "dog").tagged(deck))
+        .await
+        .unwrap();
     let (_, raw) = app
         .create_token(a.user_id(), "reader", false, false, None)
         .await
         .unwrap();
     let read = app.token_access(&raw).await.unwrap();
     assert!(matches!(
-        app.set_deck_status(&read, deck.id, DeckStatus::Paused).await,
+        app.set_tag_paused(&read, deck, true).await,
         Err(AppError::Forbidden(_))
     ));
-    assert_eq!(app.deck(&a, deck.id).await.unwrap().status, DeckStatus::Active);
+    assert_eq!(app.paused_tags(&a).await.unwrap(), Vec::<String>::new());
 }
 
 #[tokio::test]
 async fn a_card_with_an_unknown_state_fails_to_load() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "D", "").await.unwrap();
+    let deck = "d";
     let card = app
-        .create_card(&a, deck.id, NewCard::new("Hund", "dog"))
+        .create_card(&a, NewCard::new("Hund", "dog").tagged(deck))
         .await
         .unwrap();
     sqlx::query("UPDATE cards SET state = 9 WHERE id = ?")
@@ -3312,9 +3356,9 @@ async fn a_card_with_an_unknown_state_fails_to_load() {
 async fn damaged_steps_or_parameters_fail_instead_of_resetting() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "D", "").await.unwrap();
+    let deck = "d";
     let card = app
-        .create_card(&a, deck.id, NewCard::new("Hund", "dog"))
+        .create_card(&a, NewCard::new("Hund", "dog").tagged(deck))
         .await
         .unwrap();
 
@@ -3364,12 +3408,12 @@ async fn an_unknown_time_zone_fails_to_load() {
 }
 
 #[tokio::test]
-async fn a_damaged_deck_grant_never_widens_to_all_decks() {
+async fn a_damaged_tag_grant_never_widens_to_everything() {
     use base64::Engine;
     use sha2::Digest;
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "D", "").await.unwrap();
+    let deck = "d";
     let reg = app
         .register_client(crate::oauth::RegistrationRequest {
             redirect_uris: vec![
@@ -3394,15 +3438,15 @@ async fn a_damaged_deck_grant_never_widens_to_all_decks() {
             &challenge,
             true,
             false,
-            Some(vec![deck.id]),
+            Some(tags(deck)),
         )
         .await
         .unwrap();
-    sqlx::query("UPDATE oauth_codes SET decks = 'not json'")
+    sqlx::query("UPDATE oauth_codes SET tags = 'not json'")
         .execute(&app.db)
         .await
         .unwrap();
-    // Before, the grant parsed as None, which means every deck.
+    // Read as None, the grant would mean everything.
     assert!(
         app.exchange_code(&client_id, None, &code, Some(redirect), &verifier)
             .await

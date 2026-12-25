@@ -52,10 +52,11 @@ pub(crate) fn coach_box(card: &Card, flags: &[coach::Flag]) -> Markup {
 
 #[derive(Deserialize, Default)]
 pub(crate) struct AttentionQuery {
-    pub(crate) deck: Option<i64>,
+    /// Only questions with this tag, or one nested under it.
+    pub(crate) tag: Option<String>,
 }
 
-/// Every card the coach flagged, in one deck or all of them.
+/// Every card the coach flagged, with one tag or all of them.
 pub(crate) async fn attention_page(
     State(app): State<AppState>,
     user: WebUser,
@@ -63,19 +64,8 @@ pub(crate) async fn attention_page(
     Query(q): Query<AttentionQuery>,
 ) -> WebResult {
     let access = user.access();
-    let found = app.attention(&access, q.deck).await?;
-    let deck = match q.deck {
-        Some(id) => Some(app.deck(&access, id).await?),
-        None => None,
-    };
-    let names: HashMap<i64, String> = app
-        .decks(&access)
-        .await?
-        .into_iter()
-        .map(|d| {
-            (d.id, d.name.rsplit("::").next().unwrap_or_default().to_string())
-        })
-        .collect();
+    let tag = q.tag.as_deref().map(str::trim).filter(|t| !t.is_empty());
+    let found = app.attention(&access, tag).await?;
     let n = num::usize_i64(found.len());
     Ok(layout_in(
         Nav::Stats,
@@ -83,7 +73,7 @@ pub(crate) async fn attention_page(
         Some(&user.0),
         html! {
             (flash(msg.as_deref()))
-            @if let Some(d) = &deck { (parent(&format!("/decks/{}", d.id), &deck_plain(&d.name))) }
+            @if let Some(t) = tag { (parent(&tag_href(t), t)) }
             h1.page-title { "Needs a look" }
             @if found.is_empty() {
                 p.lede { "Nothing right now. AiNKI looks for questions you keep forgetting, questions that ask for several things at once, and questions that look alike." }
@@ -95,7 +85,7 @@ pub(crate) async fn attention_page(
                 ul.looks {
                     @for a in &found {
                         @for f in &a.flags {
-                            (look_row(a, f, names.get(&a.card.deck_id).map_or("", String::as_str)))
+                            (look_row(a, f))
                         }
                     }
                 }
@@ -106,8 +96,8 @@ pub(crate) async fn attention_page(
     .into_response())
 }
 
-/// One flagged card: its front and deck, what was noticed, and what to do.
-fn look_row(a: &coach::Attention, f: &coach::Flag, deck: &str) -> Markup {
+/// One flagged card: its front and tags, what was noticed, and what to do.
+fn look_row(a: &coach::Attention, f: &coach::Flag) -> Markup {
     let card = &a.card;
     let id = card.id;
     html! {
@@ -116,7 +106,7 @@ fn look_row(a: &coach::Attention, f: &coach::Flag, deck: &str) -> Markup {
                 a.row.face href=(format!("/cards/{id}")) {
                     @if card.front.is_empty() { "[image]" } @else { (truncate(&card.front, 60)) }
                 }
-                span.deck { (deck) }
+                span.tags { (a.card.tags.join(" ")) }
             }
             div.why {
                 span.kind { (f.kind.label()) }
@@ -177,7 +167,7 @@ pub(crate) fn split_view(
 ) -> Markup {
     let id = card.id;
     layout_in(
-        Nav::Decks,
+        Nav::Library,
         "Split question",
         Some(user),
         html! {
@@ -249,7 +239,10 @@ pub(crate) async fn split_submit(
     let keep = f.contains_key("keep");
     match app.split_card(&access, id, drafts.clone(), keep).await {
         Ok(cards) => Ok(redirect_msg(
-            format!("/decks/{}", card.deck_id),
+            card.doc_id.map_or_else(
+                || "/library".to_string(),
+                |d| format!("/docs/{d}"),
+            ),
             &format!(
                 "Split into {}.",
                 count(num::usize_i64(cards.len()), "question")

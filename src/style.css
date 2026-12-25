@@ -99,11 +99,11 @@
   /* Numbers are always mono and right-aligned. */
   .num, .counts, .ivl, .break-clock, .study-foot .count, .big3 .n, dl.stats-inline dd { font-family: var(--mono); font-variant-numeric: tabular-nums; }
   .num { text-align: right; }
-  .muted, .kicker, .sub, .deck-path, .list-known, .list-how { color: var(--muted); }
-  .small, .sub, .deck-path { font-size: .875rem; }
+  .muted, .kicker, .sub, .list-known, .list-how { color: var(--muted); }
+  .small, .sub { font-size: .875rem; }
   /* The quiet label above a number or a group: small tracked caps. */
   .kicker, .card-state { font: 400 .6875rem/1.5 var(--mono); letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
-  .sub, .deck-path { display: block; }
+  .sub { display: block; }
   .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .fit, .graph-wrap, .table-wrap { overflow-x: auto; }
   /* Key caps live in the ? sheet; list heads repeat what rows say. */
@@ -264,14 +264,13 @@
   .coach-flag + .coach-flag { border-top: 1px solid var(--line); margin-top: .75rem; padding-top: .75rem; }
 
   /* Lists: hairlines, and a whole row is the link. */
-  ul:is(.list, .decks) { list-style: none; padding: 0; border-top: 1px solid var(--line); & li { border-bottom: 1px solid var(--line); } }
+  ul.list { list-style: none; padding: 0; border-top: 1px solid var(--line); & li { border-bottom: 1px solid var(--line); } }
   a.row, li.item { display: flex; gap: .75rem; align-items: center; min-height: 3.25rem; padding-block: .6rem; }
   a.row { margin-inline: -.6rem; padding-inline: .6rem; border-radius: var(--r); color: var(--ink); text-decoration: none; &:hover, &.on { background: var(--soft); text-decoration: none; } }
   .counts, a.row .num { white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .deck-path .sep { margin-inline: .3em; &:last-child { display: none; } }
   .parent a { text-decoration: none; }
 
-  /* Add: card, deck or import. */
+  /* Add: a question, a doc or an import. */
   nav.tabs {
     display: flex;
     gap: 20px;
@@ -285,9 +284,6 @@
      small labels, a hairline between them. */
   main form.card-form {
     margin-top: 32px;
-    & .deck-line { font-size: 14px; color: var(--muted); & label { margin: 0; font-weight: 400; } }
-    & .deck-pick { display: flex; align-items: baseline; gap: .35em; }
-    & .deck-pick input.namespace { width: 28ch; max-width: 100%; min-height: 0; margin: 0; padding: 0; border: 0; border-bottom: 1px dotted var(--faint); border-radius: 0; color: var(--ink); background: transparent; font-size: 14px; &:focus { outline: 0; border-bottom-color: var(--accent); } }
     & .sheet { margin-top: 24px; }
     & .face-label { margin: 0; font: 400 11px/1.5 var(--mono); letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
     & textarea { margin-top: 4px; min-height: 0; padding: 0; border: 0; border-radius: 0; resize: none; font-family: var(--serif); background: transparent; &:focus { outline: 0; } }
@@ -353,16 +349,73 @@
   main h1 + :not(.sub, .facts, .muted, .small, .lede, .used-by) { margin-top: 1.75rem; }
   .notice :is(.btn, button):not(.primary, .link) { background: var(--bg); }
 
-  /* Home, as drawn: date, headline, Study with today's bar, the coach's
-     one row, then the decks with dotted leaders. */
+  /* Today, as drawn: the count with the streak at its right, Study and
+     New, the coach's one row while questions are due, then recent docs
+     and open questions. */
   .today {
-    & .date { font: 400 .75rem/1.5 var(--mono); letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
-    & h1 { margin-top: .5rem; font-size: 2.75rem; line-height: 1.1; letter-spacing: -.035em; }
+    & .top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .5rem 1.5rem; }
+    & h1 { margin: 0; font-size: 2.75rem; line-height: 1.1; letter-spacing: -.035em; }
     & .facts { margin-top: .5rem; color: var(--muted); }
-    & .recall { font-weight: 500; }
   }
-  main .go-row { display: flex; align-items: center; gap: 1.25rem; margin-top: 1.75rem; }
+  main .go-row { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1.25rem; margin-top: 1.75rem; }
   .go-row .btn.primary { min-height: 44px; padding: 0 22px; }
+  /* New: a question or a doc, two halves of one hairline box. */
+  .new-split {
+    display: inline-flex; border-radius: var(--r); box-shadow: inset 0 0 0 1px var(--edge);
+    & a { display: inline-flex; align-items: center; gap: .45em; min-height: 42px; padding: 0 16px; font-weight: 500; color: var(--ink); &:hover { background: var(--soft); color: var(--ink); } }
+    & a:first-child { border-radius: var(--r) 0 0 var(--r); }
+    & a + a { border-left: 1px solid var(--edge); border-radius: 0 var(--r) var(--r) 0; }
+  }
+  /* The streak: a flame and the number, plain to 6 days, medium to 29,
+     then a soft cyan-to-violet hologram that drifts slowly (a little
+     quicker, with a faint glow, from 100). Only flame and number change. */
+  .streak {
+    --c: light-dark(#0fa3c0, #5fe3f5); --v: light-dark(#6a4ff0, #a99bff); --m: light-dark(#b34ad6, #e29bff);
+    display: inline-flex; align-items: baseline; gap: .35em; margin: 0;
+    font-size: 1.0625rem; color: var(--ink); white-space: nowrap;
+    & b { font-weight: 400; font-variant-numeric: tabular-nums; }
+    & .fl {
+      display: inline-block; width: .95em; height: .95em; align-self: center; background: currentColor;
+      mask: url("/marks/flame.svg") center / contain no-repeat;
+    }
+    &.s2 b, &.s3 b, &.s4 b { font-weight: 500; }
+    &:is(.s3, .s4) :is(b, .fl) {
+      background-image: linear-gradient(100deg, var(--c), var(--v) 30%, var(--m) 50%, var(--v) 70%, var(--c));
+      background-size: 180% 100%;
+      animation: streak-drift 8s ease-in-out infinite alternate;
+    }
+    &:is(.s3, .s4) b { background-clip: text; color: transparent; }
+    &.s4 :is(b, .fl) { animation-duration: 6s; filter: drop-shadow(0 0 7px light-dark(rgb(106 79 240 / .25), rgb(169 155 255 / .4))); }
+    @media (prefers-reduced-motion: reduce) { & :is(b, .fl) { animation: none !important; } }
+    @media (forced-colors: active) { & :is(b, .fl) { background: CanvasText; color: CanvasText; } }
+  }
+  @keyframes streak-drift { to { background-position: 100% 0; } }
+  /* Recent docs and open questions: a mono head over a hairline, rows
+     between hairlines. */
+  section.home-list {
+    margin-top: 3.5rem;
+    & .list-head {
+      display: flex; justify-content: space-between; align-items: baseline; padding-bottom: .5rem; border-bottom: 1px solid var(--line);
+      & h2 { margin: 0; font: 400 .8125rem/1.5 var(--mono); letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+      & a { font-size: .875rem; color: var(--muted); &:hover { color: var(--accent); } }
+    }
+    & ul.list { margin: 0; border-top: 0; }
+    & a.row { min-height: 2.75rem; gap: .7rem; margin: 0; padding-inline: 0; border-radius: 0; &:hover { background: none; color: var(--accent); } }
+    & .mark { color: var(--muted); }
+    & .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    & .serif { font: 400 17px/1.4 var(--serif); }
+  }
+  :is(section.home-list, section.shelf) :is(.when, .ready) { font-size: .8125rem; white-space: nowrap; }
+  :is(section.home-list, section.shelf) .when { color: var(--muted); }
+  .ready { color: var(--accent); }
+  main .shares { margin-top: 2.5rem; }
+  .faint { color: var(--faint); }
+  .share-row {
+    display: flex; align-items: baseline; gap: .5rem; min-height: 36px;
+    & .faint { font-size: .8125rem; }
+    & button { min-height: 0; font-size: .875rem; }
+    & button.faint { color: var(--faint); }
+  }
   .progress.mini { width: 110px; margin: 0; }
   main .coach-row {
     display: flex;
@@ -377,41 +430,6 @@
     & .not-now button { color: var(--faint); &:hover { color: var(--ink); text-decoration: none; } }
   }
   p.label { margin: 0 0 6px; display: flex; justify-content: space-between; font: 400 .6875rem/1.5 var(--mono); letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
-  main .deck-list, main .shares { margin-top: 2.5rem; }
-  .faint { color: var(--faint); }
-  .share-row {
-    display: flex; align-items: baseline; gap: .5rem; min-height: 36px;
-    & .faint { font-size: .8125rem; }
-    & button { min-height: 0; font-size: .875rem; }
-    & button.faint { color: var(--faint); }
-  }
-  ul.decks {
-    list-style: none;
-    padding: 0;
-    border: 0;
-    & li { border: 0; }
-    & a.row { display: flex; align-items: baseline; gap: .5rem; min-height: 36px; margin: 0; padding: 0; border-radius: 0; color: var(--ink); &:hover { background: none; color: var(--accent); } }
-    & li.done a.row { color: var(--faint); }
-    & .leader { flex: 1; min-width: 1rem; border-bottom: 1px dotted var(--edge); }
-    /* "Spanish  Languages": the name first, its parents faint after it. */
-    & .deck-name { display: inline-flex; flex-direction: row-reverse; align-items: baseline; gap: .5rem; }
-    & .deck-path { display: inline; font-size: .8125rem; color: var(--faint); }
-    & .faint { font-size: .8125rem; }
-    & .num { font-family: var(--mono); white-space: nowrap; }
-    & .done-check { align-self: center; }
-  }
-  main p.home-links { display: flex; flex-wrap: wrap; gap: .25rem 1.25rem; margin-top: 1rem; font-size: .875rem; }
-  dl.facts3 {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    margin-top: 3rem;
-    border-top: 1px solid var(--ink);
-    & > div { padding: 14px 0; }
-    & > div + div { padding-left: 20px; border-left: 1px solid var(--line); }
-    & dt { font: 400 .6875rem/1.5 var(--mono); letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
-    & dd { margin-top: 2px; font-size: 1.75rem; font-weight: 500; letter-spacing: -.03em; line-height: 1.3; }
-    & .recall a { color: var(--accent); }
-  }
   .week-bars {
     display: grid;
     grid-template-columns: repeat(7, 1fr);
@@ -645,7 +663,7 @@
 
   /* Stats, as drawn: title and stretch, four numbers under an ink rule,
      then six small charts in two columns, each under a hairline. */
-  body:has(:is(.stats-grid, .card-detail, .deck-hero)) main { padding-top: 40px; }
+  body:has(:is(.stats-grid, .card-detail, .tag-hero)) main { padding-top: 40px; }
   .stats-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 1rem; & h1 { font-size: 32px; letter-spacing: -.03em; } }
   nav.ranges { display: flex; gap: 16px; font-size: 14px; & a[aria-current="page"] { font-weight: 500; } & a:not([aria-current]) { color: var(--ink); } }
   dl.facts4 {
@@ -690,8 +708,7 @@
     & .legend { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 12px; font-size: 13px; & .num { font-family: var(--mono); } & .learning .num { color: var(--accent); } & .l { color: var(--muted); } }
   }
   details.numbers { margin-top: 3.5rem; & > summary { color: var(--muted); font-size: 14px; } }
-  table.by-deck tr.short td { font-weight: 600; }
-  :is(table.by-deck, table.retention) a { color: var(--ink); }
+  table.retention a { color: var(--ink); }
 
   /* A break runs by itself (parts.js); without script, the links do. */
   ainki-break { display: block; margin-top: 12px; &:not(:defined) { display: none; } }
@@ -794,16 +811,15 @@
     & > .kicker:not(:first-child) { margin-top: 1.5rem; }
   }
 
-  /* Deck, as drawn: path, name and actions on one line, four numbers under
-     an ink rule, then search, filters and the cards with a recall bar. */
-  .deck-hero {
-    & .deck-title { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 1rem 2rem; margin-top: 4px; }
+  /* A tag, as drawn: the tags above it, its name and actions on one
+     line, four numbers under an ink rule, then search, filters and the cards with a recall bar. */
+  .tag-hero {
+    & .tag-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 1rem 2rem; margin-top: 4px; }
     & h1 { margin: 0; font-size: 40px; line-height: 1.1; letter-spacing: -.035em; }
-    & .deck-menu { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 20px; font-size: 14px; & button.link { min-height: 0; color: var(--muted); &:hover { color: var(--accent); text-decoration: none; } } & .btn.primary { min-height: 40px; padding: 0 18px; } }
-    & .deck-about { margin-top: 8px; }
-    & .deck-look { margin-top: 1rem; }
+    & .tag-menu { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 20px; font-size: 14px; & button.link { min-height: 0; color: var(--muted); &:hover { color: var(--accent); text-decoration: none; } } & .btn.primary { min-height: 40px; padding: 0 18px; } }
+    & .tag-look { margin-top: 1rem; }
   }
-  dl.deck-facts {
+  dl.tag-facts {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     margin-top: 32px;
@@ -835,7 +851,6 @@
     & a.row:hover .front { color: var(--accent); }
     @media (width < 30rem) { & a.row { grid-template-columns: minmax(0, 1fr) 4rem 3rem; gap: 12px; } & .back { display: none; } }
   }
-  .deck-export { display: flex; gap: 1.5rem; margin-top: 2rem; font-size: 14px; & a { color: var(--muted); &:hover { color: var(--accent); } } }
 
   /* All done, as drawn: the bar full and the count at the top, a drawn
      check, three small numbers over a hairline, three ways on. */
@@ -939,7 +954,7 @@
     @media (width < 40rem) { padding-left: 0; }
   }
   /* Text to read, not to scan: lines stay a readable length. */
-  main > p:not(.crumb, .connect-row, .home-links, .go-row, .coach-row) { max-width: 72ch; }
+  main > p:not(.crumb, .connect-row, .go-row, .coach-row) { max-width: 72ch; }
   /* A switch: an ink track with a white square knob, the knob right when on. */
   input.switch {
     appearance: none;
@@ -958,14 +973,14 @@
 }
 
 @layer pages {
-  /* Edit deck: its sections, Save and Cancel, then one more section for
+  /* A form page: its sections, Save and Cancel, then one more section for
      everything else. */
-  body:has(main > p.crumb):not(:has(.set, .card-detail, .deck-hero)) main { padding-top: 32px; }
+  body:has(main > p.crumb):not(:has(.set, .card-detail, .tag-hero)) main { padding-top: 32px; }
   h1.page-title { margin-top: 4px; font-size: 32px; font-weight: 400; letter-spacing: -.03em; }
   .crumb + h1 { margin-top: 4px; }
   textarea.one-line { min-height: var(--tap); }
   section.more { margin-top: 56px; }
-  main .deck-more {
+  main .tag-more {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
@@ -1072,7 +1087,7 @@
     list-style: none; margin: 40px 0 0; padding: 0; border-top: 1px solid var(--ink);
     & li { display: grid; grid-template-columns: minmax(0, 1fr) 220px auto; align-items: center; gap: 12px 40px; margin: 0; padding: 20px 0; border-bottom: 1px solid var(--line); @media (width < 40rem) { grid-template-columns: minmax(0, 1fr); } }
     & a.row.face { display: block; min-height: 0; margin: 0; padding: 0; font: 400 22px/1.3 var(--serif); &:hover { background: none; color: var(--accent); } }
-    & .deck { display: block; margin-top: 4px; font-size: 13px; color: var(--muted); }
+    & .tags { display: block; margin-top: 4px; font: 400 13px var(--mono); color: var(--muted); }
     & .why { display: flex; flex-direction: column; gap: 2px; font-size: 14px; }
     & .kind { font: 400 11px/1.5 var(--mono); letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
     & .look-acts { display: flex; align-items: baseline; justify-content: flex-end; gap: 18px; font-size: 14px; }
@@ -1096,11 +1111,13 @@
     nav.top { gap: 16px; height: 64px; & a[data-label="Today"] { display: none; } }
     main { padding-top: 40px; }
     main h1 { font-size: 36px; }
-    body:has(.today .go-row) main { padding-bottom: 140px; }
+    body:has(.today .go-row) main { padding-bottom: 200px; }
     main .today .go-row {
-      position: fixed; left: 20px; right: 20px; bottom: 28px; z-index: 2;
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 2;
       flex-direction: column-reverse; align-items: stretch; gap: 12px; margin: 0;
+      padding: 16px 20px 28px; background: var(--bg);
       & .btn.primary { justify-content: center; min-height: 56px; }
+      & .new-split { display: flex; & a { flex: 1; justify-content: center; } }
       & .progress.mini { width: 100%; height: 6px; }
     }
     .progress.mini {
@@ -1123,15 +1140,15 @@
   /* Docs, as a page you write on: the title is the heading, the text runs
      in the card serif on the card measure, links are underlined ink (a
      doc not made yet: dashed and muted). The saved
-     state (and Save, only without JavaScript) sits under the text; deck,
-     backlinks and delete wait behind one faint "More". The editor's own parts are styled in editor.ts. */
+     state (and Save, only without JavaScript) sits under the text;
+     backlinks, settings and delete wait behind one faint "More". The editor's own parts are styled in editor.ts. */
   .page-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
   nav.doc-tags {
     display: flex; flex-wrap: wrap; gap: .25rem .9rem; margin-top: 1.5rem;
     font: 400 .8125rem/1.6 var(--mono);
     & a { color: var(--muted); &:hover, &[aria-current] { color: var(--accent); } }
   }
-  /* Library: each namespace with its docs, then what is in no doc; a mark
+  /* Library: the docs, then the questions in no doc; a mark
      before each row, the counts in mono at its end. Open: the field to ask
      one, then each open question as a row that opens to answer it. */
   section.shelf {
@@ -1200,8 +1217,6 @@
     @media (width < 40rem) { & .why { display: none; } }
   }
   ul.doc-list .small { font-family: var(--mono); }
-  .tag-name { font-family: var(--mono); color: var(--ink); }
-  .deck-docs { margin-top: 3rem; & h2.label { margin: 0 0 .5rem; & a { color: inherit; &:hover { color: var(--accent); } } } }
 
   form.doc { margin-top: .5rem; }
   input.doc-title {
@@ -1210,15 +1225,15 @@
     &:focus { outline: none; }
     &::placeholder { color: var(--faint); }
   }
-  /* The tag set: one row of mono labels in hairline boxes under the
-     title (tags read as labels, apart from the prose), then a quiet field to
-     add one; a faint × takes a chip off. Without JavaScript it is the
-     plain field. */
-  .doc-tagset {
-    display: flex; flex-wrap: wrap; align-items: center; gap: .375rem;
-    min-height: 1.75rem; margin: -.75rem 0 1.75rem;
-    & input { min-height: 0; padding: .15rem 0; border: 0; border-radius: 0; background: none; font: 400 .8125rem/1.4 var(--sans); color: var(--ink); &:focus { outline: 0; } &::placeholder { color: var(--faint); } }
-    & input.doc-tags { width: 100%; border-bottom: 1px solid var(--line); }
+  /* A tag set (ainki-tags), wherever tags are written: one row of mono
+     labels in hairline boxes (tags read as labels, apart from the prose),
+     then a quiet field to add one; a faint × takes a chip off. Without
+     JavaScript it is the plain field. */
+  .doc-tagset { min-height: 1.75rem; margin: -.75rem 0 1.75rem; }
+  ainki-tags.tagset {
+    display: flex; flex-wrap: wrap; align-items: center; gap: .375rem; flex: 1; min-width: 0;
+    & input { min-height: 0; margin: 0; padding: .15rem 0; border: 0; border-radius: 0; background: none; font: 400 .8125rem/1.4 var(--sans); color: var(--ink); &:focus { outline: 0; } &::placeholder { color: var(--faint); } }
+    & input.tags { width: 100%; border-bottom: 1px solid var(--line); }
     & input.tag-add { width: 7rem; &.bad { color: var(--danger); } }
     & ul.tag-chips { display: contents; }
     & li {
@@ -1294,6 +1309,20 @@
     & > summary { min-height: 2rem; color: var(--faint); font-size: .875rem; &:hover { color: var(--muted); } }
     & > :is(label, section, details) { margin-top: 1.25rem; }
   }
-  .doc-deck { display: flex; align-items: baseline; gap: .25rem; width: fit-content; font-size: .875rem; }
   .doc-linked h2.label { margin: 0 0 .5rem; }
+}
+
+@layer pages {
+  /* Tags on Add and on a question's page: a mono label, then the set. */
+  .tags-line, form.card-tags {
+    display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; margin-top: 1.25rem;
+    & .tags-label { font: 400 .6875rem/1.5 var(--mono); letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+    & button.link { min-height: 0; font-size: .875rem; }
+  }
+  form.card-tags { margin-top: 1.75rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+  form.card-tags + p.faint { margin-top: .4rem; }
+  /* A tag's page: its name in mono, as tags read everywhere. */
+  h1.tag-title { font-family: var(--mono); font-weight: 400; letter-spacing: -.02em; }
+  span.tag.small, a.tag.small { font: 400 .75rem var(--mono); color: var(--muted); }
+  nav.doc-tags .untagged { font-family: var(--sans); }
 }

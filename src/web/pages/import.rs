@@ -12,13 +12,7 @@ pub(crate) async fn import_page(
     Flash(msg): Flash,
 ) -> WebResult {
     let access = user.access();
-    let decks = open_decks(app.namespaces(&access).await?, None);
-    let last = app.last_used_deck(&access).await?;
-    let namespace = decks
-        .iter()
-        .find(|d| Some(d.id) == last)
-        .or_else(|| decks.first())
-        .map_or("", |d| d.name.as_str());
+    let known = app.tag_names(&access).await?;
     Ok(layout_in(
         Nav::Add,
         "Import",
@@ -32,7 +26,7 @@ pub(crate) async fn import_page(
                     // Picking or dropping a file sends it (app.js).
                     form.import-drop method="post" action="/import" enctype="multipart/form-data" data-autosubmit {
                         input type="hidden" name="kind" value="apkg";
-                        label.file.drop title="Each question keeps the first two fields of its note, the first image of each side and its review history; cloze notes become one question per gap." {
+                        label.file.drop title="Each question keeps the first two fields of its note, the first image of each side and its review history; cloze notes become one question per gap. Its deck and its note's tags become its tags." {
                             svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true" { path d="M14 4 V18 M8 12 L14 18 L20 12 M5 23 H23" fill="none" stroke="currentColor" stroke-width="1.5" {} }
                             span.drop-text { "Drop an Anki file here, or " span.go { "choose one" } }
                             span.kinds { ".apkg · .colpkg · up to " (crate::import::MAX_IMPORT_BYTES / 1024 / 1024) " MB" }
@@ -43,12 +37,12 @@ pub(crate) async fn import_page(
                 }
             }
             section.set {
-                div.set-about { h2 { "From a CSV file" } p { "One question per line: the question, then the answer. Commas, semicolons or tabs work. A header line \"front,back\" is skipped." } }
+                div.set-about { h2 { "From a CSV file" } p { "One question per line: the question, the answer, and tags if you like, split by spaces. Commas, semicolons or tabs work. A header line \"front,back\" is skipped." } }
                 div.set-rows {
                     form method="post" action="/import" enctype="multipart/form-data" {
                             input type="hidden" name="kind" value="csv";
-                            label.set-row { span { "Into namespace" }
-                                (namespace_field(&decks, namespace, None))
+                            div.set-row { span { "Tags for all" }
+                                (tags_field(&[], &known))
                             }
                             label.set-field.paste { "Paste the questions"
                                 textarea.csv id="csv-text" name="text" rows="5" placeholder="Hund,dog\nKatze,cat" {}
@@ -102,9 +96,9 @@ pub(crate) async fn import_upload(
                         "paste the questions or choose a file",
                     ));
                 }
-                let (ns, _) =
-                    app.namespace(&access, &text("namespace")).await?;
-                app.import_csv(&access, ns.id, &body).await?
+                let tags = ainki_core::tag::set(&text("tags"))
+                    .map_err(AppError::bad)?;
+                app.import_csv(&access, &body, &tags).await?
             }
             _ => return Err(AppError::bad("unknown import type")),
         })
@@ -122,10 +116,8 @@ pub(crate) async fn import_upload(
     if report.images_imported > 0 {
         msg += &format!(", {}", count(report.images_imported, "image"));
     }
-    if !report.decks_created.is_empty() {
-        let names: Vec<String> =
-            report.decks_created.iter().map(|n| deck_plain(n)).collect();
-        msg += &format!(". New namespaces: {}", names.join(", "));
+    if !report.tags_created.is_empty() {
+        msg += &format!(". New tags: {}", report.tags_created.join(", "));
     }
     if report.skipped > 0 {
         msg += &format!(". Skipped {} empty", report.skipped);

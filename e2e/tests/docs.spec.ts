@@ -3,23 +3,22 @@
 // (a question folds there).
 import { test, expect, sql } from '../support/fixtures.ts';
 
-test('a doc is written, linked and saved as you type', async ({ page, seed, account }) => {
-  const deck = await seed.deck('Biology');
+test('a doc is written, linked and saved as you type', async ({ page, account }) => {
   // A link to a doc not made yet makes it.
-  await page.goto(`/docs/new?deck=${deck}&title=ATP`);
+  await page.goto('/docs/new?title=ATP');
   await expect(page.locator('.cm-editor')).toBeVisible();
-  await expect(page.locator('input[name=title]')).toHaveValue('Biology::ATP');
+  await expect(page.locator('input[name=title]')).toHaveValue('ATP');
 
-  // New doc makes one at once; its title says where it goes.
+  // New doc makes one at once, its title ready to type over.
   await page.goto('/library');
   await page.getByRole('link', { name: 'New doc' }).click();
   const title = page.locator('input[name=title]');
   await expect(title).toBeFocused();
   await expect(title).toHaveValue('Untitled');
-  await page.keyboard.type('Biology::Cells');
+  await page.keyboard.type('Cells');
   await page.keyboard.press('Enter');
-  await expect.poll(() => sql('SELECT d.name FROM docs JOIN decks d ON d.id = docs.deck_id WHERE docs.user_id = ? AND title = ?', account.id, 'Cells')).toEqual([{ name: 'Biology' }]);
-  await expect(title).toHaveValue('Biology::Cells');
+  await expect.poll(() => sql('SELECT title FROM docs WHERE user_id = ? AND title = ?', account.id, 'Cells')).toEqual([{ title: 'Cells' }]);
+  await expect(title).toHaveValue('Cells');
   const editor = page.locator('.cm-content');
   await editor.click();
   await page.keyboard.type('# Cells\n\nEnergy comes from [[at');
@@ -39,7 +38,8 @@ test('a doc is written, linked and saved as you type', async ({ page, seed, acco
   await expect(page.locator('.doc-status')).toHaveText('Saved');
   expect(sql("SELECT tag FROM doc_tags JOIN docs ON docs.id = doc_id WHERE docs.user_id = ? AND title = 'Cells'", account.id)).toEqual([{ tag: 'energy' }]);
 
-  // Alt+Q makes a line a question; its answer makes it a card.
+  // Alt+Q makes a line a question; its answer makes it a card, with tags
+  // of its own (none), not the doc's.
   await editor.click();
   await page.keyboard.press('Control+End');
   await page.keyboard.type('\n\nWhy ATP?');
@@ -51,6 +51,7 @@ test('a doc is written, linked and saved as you type', async ({ page, seed, acco
   await expect.poll(() => sql('SELECT front, back FROM cards WHERE user_id = ?', account.id)).toEqual([
     { front: 'Why ATP?', back: 'It carries energy.' },
   ]);
+  expect(sql('SELECT tag FROM card_tags JOIN cards ON cards.id = card_id WHERE cards.user_id = ?', account.id)).toEqual([]);
 
   // Away from the editor every block is rendered; the link leads to ATP.
   await page.reload();
@@ -67,7 +68,7 @@ test('a doc is written, linked and saved as you type', async ({ page, seed, acco
   await page.reload();
   await expect(question).not.toHaveAttribute('open');
   await page.locator('.doc-block a.doc-link', { hasText: 'ATP' }).click();
-  await expect(page.locator('input[name=title]')).toHaveValue('Biology::ATP');
+  await expect(page.locator('input[name=title]')).toHaveValue('ATP');
   await page.getByText('More', { exact: true }).click();
   await expect(page.locator('.doc-linked')).toContainText('Cells');
 });

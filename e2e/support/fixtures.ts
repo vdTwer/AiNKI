@@ -74,47 +74,42 @@ export class Seed {
     await this.context?.clearCookies({ name: 'ainki_flash' });
   }
 
-  /** A namespace, as if a question had been written into it before. */
-  async deck(name: string): Promise<number> {
-    const [{ id }] = sql<{ id: number }>(
-      `INSERT INTO decks (user_id, name, description, created_at)
-       VALUES (?, ?, '', unixepoch())
-       RETURNING id`,
-      this.account.id,
-      name,
-    );
-    return id;
-  }
-
-  async card(deckId: number, front: string, back: string, extra: Record<string, string> = {}): Promise<number> {
-    const [{ name }] = sql<{ name: string }>('SELECT name FROM decks WHERE id = ?', deckId);
+  /** A question with a tag, written through Add. Its id. */
+  async card(tag: string, front: string, back: string, extra: Record<string, string> = {}): Promise<number> {
     const res = await this.request.post('/cards/new', {
-      multipart: { namespace: name, front, back, ...extra },
+      multipart: { tags: tag, front, back, ...extra },
       maxRedirects: 0,
     });
     expect(res.status(), `card ${front} created`).toBe(303);
     await this.forgetFlash();
     const [{ id }] = sql<{ id: number }>(
-      'SELECT id FROM cards WHERE deck_id = ? AND front = ? ORDER BY id DESC LIMIT 1',
-      deckId,
+      `SELECT c.id FROM cards c JOIN card_tags t ON t.card_id = c.id
+       WHERE c.user_id = ? AND t.tag = ? AND c.front = ? ORDER BY c.id DESC LIMIT 1`,
+      this.account.id,
+      tag,
       front,
     );
     return id;
   }
 
   /**
-   * Give a deck's new cards their first look (front and answer with "Got
-   * it") as if yesterday, so studying starts with the front alone.
+   * Give a tag's new questions their first look (front and answer with
+   * "Got it") as if yesterday, so studying starts with the front alone.
    */
-  looked(deckId: number) {
-    sql('UPDATE cards SET first_look_at = unixepoch() - 86400, due = 0 WHERE deck_id = ? AND state = 0', deckId);
+  looked(tag: string) {
+    sql(
+      `UPDATE cards SET first_look_at = unixepoch() - 86400, due = 0
+       WHERE state = 0 AND id IN (SELECT card_id FROM card_tags WHERE tag = ?)`,
+      tag,
+    );
   }
 
-  async cards(deckId: number, pairs: [string, string][]): Promise<number[]> {
+  async cards(tag: string, pairs: [string, string][]): Promise<number[]> {
     const ids = [];
-    for (const [f, b] of pairs) ids.push(await this.card(deckId, f, b));
+    for (const [f, b] of pairs) ids.push(await this.card(tag, f, b));
     return ids;
   }
+
 }
 
 /** Errors the page threw or logged: every test fails on any of them. */

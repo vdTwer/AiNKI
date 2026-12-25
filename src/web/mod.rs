@@ -39,8 +39,8 @@ use crate::{
     scheduler::{self, CardState, Rating},
     security::{self, ClientIp, Flash},
     service::{
-        Card, CardFilter, CardInput, Deck, DeckStatus, DeckSummary, ExamChange,
-        NewCard, Patch, QuestionSettings, Questions, Settings,
+        Card, CardFilter, CardInput, ExamChange, NewCard, Patch,
+        QuestionSettings, Questions, Settings, Summary,
     },
     study,
 };
@@ -52,7 +52,6 @@ mod pages {
     pub mod auth;
     pub mod cards;
     pub mod coach;
-    pub mod decks;
     pub mod docs;
     pub mod find;
     pub mod home;
@@ -64,6 +63,7 @@ mod pages {
     pub mod sharing;
     pub mod stats;
     pub mod study;
+    pub mod tags;
     pub mod tokens;
 }
 #[allow(
@@ -71,9 +71,9 @@ mod pages {
     reason = "the router and every page reach every handler by name"
 )]
 use pages::{
-    admin::*, auth::*, cards::*, coach::*, decks::*, docs::*, find::*, home::*,
+    admin::*, auth::*, cards::*, coach::*, docs::*, find::*, home::*,
     import::*, invites::*, library::*, media::*, settings::*, sharing::*,
-    stats::*, study::*, tokens::*,
+    stats::*, study::*, tags::*, tokens::*,
 };
 // The consent page for OAuth clients asks for permissions the same way.
 pub(crate) use pages::tokens::permission_fields;
@@ -98,6 +98,7 @@ const FONT_SERIF: &[u8] = include_bytes!("../static/fonts/newsreader.woff2");
 const MARK_QUESTION: &[u8] = include_bytes!("../static/marks/question.svg");
 const MARK_OPEN: &[u8] = include_bytes!("../static/marks/open-question.svg");
 const MARK_DOC: &[u8] = include_bytes!("../static/marks/doc.svg");
+const MARK_FLAME: &[u8] = include_bytes!("../static/marks/flame.svg");
 const FAVICON_PNG: &[u8] = include_bytes!("../static/favicon-32.png");
 const TOUCH_ICON_PNG: &[u8] = include_bytes!("../static/apple-touch-icon.png");
 
@@ -201,18 +202,24 @@ pub fn router(app: AppState) -> Router {
         .route("/study/undo", post(study_undo))
         .route("/study/anyway", post(study_anyway))
         .route("/study/keep-going", post(study_keep_going))
-        .route("/decks/merge", get(deck_merge_page).post(deck_merge))
-        .route("/decks/{id}", get(deck_page))
-        .route("/decks/{id}/edit", get(deck_edit_page).post(deck_update))
-        .route("/decks/{id}/settings", post(deck_settings))
-        .route("/decks/{id}/delete", post(deck_delete))
-        .route("/decks/{id}/export.csv", get(deck_export))
-        .route("/decks/{id}/share", post(deck_share))
-        .route("/decks/{id}/{action}", post(deck_action))
-        .route("/decks/archived", get(archived_page))
+        // A tag's page; tags nest with `/`, so the rest of the path is
+        // the tag. What it does goes to /tag/..., with the tag in the form.
+        .route("/tags/{*tag}", get(tag_page))
+        .route("/tag/export.csv", get(tag_export))
+        .route("/tag/settings", post(tag_settings))
+        .route("/tag/rename", post(tag_rename))
+        .route("/tag/share", post(tag_share))
+        .route("/tag/{action}", post(tag_action))
+        // Namespaces became tags; their pages are gone.
+        .route("/decks", get(|| async { Redirect::permanent("/library") }))
+        .route(
+            "/decks/{*rest}",
+            get(|| async { Redirect::permanent("/library") }),
+        )
         .route("/shares/{id}/{action}", post(share_action))
         .route("/cards/{id}/split", get(split_page).post(split_submit))
         .route("/cards/{id}/settings", post(card_settings))
+        .route("/cards/{id}/tags", post(card_tags))
         .route("/cards/{id}/{action}", post(card_action))
         .route("/attention", get(attention_page))
         .route("/coach/not-now", post(coach_not_now))
@@ -247,6 +254,7 @@ pub fn router(app: AppState) -> Router {
         .route("/docs/new", get(doc_new_page).post(doc_create))
         .route("/docs/{id}/delete", post(doc_delete))
         .route("/docs/{id}/settings", post(doc_settings))
+        .route("/docs/{id}/retag", post(doc_retag))
         .route(
             "/docs/{id}",
             get(doc_page).post(doc_save).layer(DefaultBodyLimit::max(
@@ -330,6 +338,10 @@ pub fn router(app: AppState) -> Router {
         .route(
             "/marks/doc.svg",
             get(|| async { static_file("image/svg+xml", MARK_DOC, false) }),
+        )
+        .route(
+            "/marks/flame.svg",
+            get(|| async { static_file("image/svg+xml", MARK_FLAME, false) }),
         )
         .route(
             "/favicon.svg",
@@ -428,7 +440,7 @@ impl FromRequestParts<AppState> for WebUser {
         app: &AppState,
     ) -> Result<Self, Self::Rejection> {
         match session_from_parts(parts, app).await {
-            // The admin account has no decks: it sees the admin panel only.
+            // The admin account has no questions: it sees the admin panel only.
             Some(user) if user.is_admin && !admin_may(parts.uri.path()) => {
                 Err(redirect("/admin"))
             }
@@ -542,15 +554,11 @@ fn or_back(
     }
 }
 
-/// A service message in the words of the pages: the API says deck and card,
-/// the pages say namespace and question. Names in quotes stay as they are.
+/// A service message in the words of the pages: the API says card, the
+/// pages say question. Names in quotes stay as they are.
 pub(crate) fn spoken(m: &str) -> String {
     fn swap(word: &str) -> &str {
         match word {
-            "deck" => "namespace",
-            "decks" => "namespaces",
-            "Deck" => "Namespace",
-            "Decks" => "Namespaces",
             "card" => "question",
             "cards" => "questions",
             "Card" => "Question",
@@ -639,48 +647,29 @@ fn asset_version() -> &'static str {
     })
 }
 
-/// Nested Anki decks arrive as "`Languages::Spanish`". The parents are shown
-/// as a quiet path, the deck's own name last: "Languages › Spanish".
-/// The top level, a namespace with no name, is "No namespace".
-fn deck_parts(name: &str) -> Vec<&str> {
-    let parts: Vec<&str> =
-        name.split("::").map(str::trim).filter(|p| !p.is_empty()).collect();
-    if parts.is_empty() { vec![TOP_LEVEL] } else { parts }
+/// A tag as a quiet mono label that leads to what carries it.
+fn tag_link(tag: &str) -> Markup {
+    html! { a.tag href=(format!("/library?tag={}", urlenc(tag))) { (tag) } }
 }
 
-/// What the top level is called where a namespace needs a name.
-pub(crate) const TOP_LEVEL: &str = "No namespace";
-
-fn deck_title(name: &str) -> Markup {
-    let parts = deck_parts(name);
-    let Some((leaf, parents)) = parts.split_last() else {
-        return html! { (name) };
-    };
+/// The tags field of a form: one plain text field, tags split by spaces,
+/// that works without JavaScript; `<ainki-tags>` makes it chips, with the
+/// tags in use offered as you type.
+pub(crate) fn tags_field(value: &[String], known: &[String]) -> Markup {
     html! {
-        @if !parents.is_empty() {
-            span.deck-path { @for p in parents { (p) span.sep aria-hidden="true" { "›" } } }
+        ainki-tags.tagset {
+            input.tags type="text" name="tags" value=(value.join(" "))
+                placeholder="Tags, split by spaces" list="tag-list" aria-label="Tags"
+                autocomplete="off" autocapitalize="none" spellcheck="false";
+            datalist #tag-list { @for t in known { option value=(t) {} } }
         }
-        span.deck-leaf { (leaf) }
-    }
-}
-
-/// The same for places that only take text (titles, options, lists).
-pub fn deck_plain(name: &str) -> String {
-    deck_parts(name).join(" › ")
-}
-
-/// "on Friday, 18 December" for a stored exam date.
-fn exam_words(user: &User, date: chrono::NaiveDate) -> String {
-    match format::day(&user.clock(), date).as_str() {
-        w @ ("today" | "tomorrow" | "yesterday") => w.to_string(),
-        w => format!("on {w}"),
     }
 }
 
 /// The menu entry a page belongs to; marked as the current one.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Nav {
-    Decks,
+    Today,
     Study,
     Add,
     Library,
@@ -821,7 +810,7 @@ fn main_nav(nav: Option<Nav>) -> Markup {
     html! {
         nav.top aria-label="Main" {
             a.brand href="/" data-label="AiNKI" { (logo(16)) "AiNKI" }
-            a href="/" data-label="Today" aria-current=[current(Nav::Decks)] { "Today" }
+            a href="/" data-label="Today" aria-current=[current(Nav::Today)] { "Today" }
             a href="/cards/new" data-label="Add" aria-current=[current(Nav::Add)] { "Add" }
             a href="/library" data-label="Library" aria-current=[current(Nav::Library)] { "Library" }
             a href="/stats" data-label="Stats" aria-current=[current(Nav::Stats)] { "Stats" }
@@ -979,33 +968,19 @@ mod tests {
 
     #[test]
     fn service_words_become_page_words() {
-        assert_eq!(spoken("deck name is empty"), "namespace name is empty");
-        assert_eq!(
-            spoken("pick at least two decks to merge"),
-            "pick at least two namespaces to merge"
-        );
         assert_eq!(
             spoken("every new card needs a front"),
             "every new question needs a front"
         );
-        assert_eq!(
-            spoken("you can't share a deck with yourself"),
-            "you can't share a namespace with yourself"
-        );
+        assert_eq!(spoken("Cards are many"), "Questions are many");
     }
 
     #[test]
     fn names_in_quotes_stay() {
         assert_eq!(
-            spoken("a deck called 'Kolja's deck' already exists"),
-            "a namespace called 'Kolja's deck' already exists"
+            spoken("you already have a doc called \u{201c}Card games\u{201d}"),
+            "you already have a doc called \u{201c}Card games\u{201d}"
         );
-        assert_eq!(
-            spoken(
-                "this deck already has a doc called \u{201c}Deck cards\u{201d}"
-            ),
-            "this namespace already has a doc called \u{201c}Deck cards\u{201d}"
-        );
-        assert_eq!(spoken("decked out, discarded"), "decked out, discarded");
+        assert_eq!(spoken("carded out, discarded"), "carded out, discarded");
     }
 }

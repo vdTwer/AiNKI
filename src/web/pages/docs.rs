@@ -6,9 +6,7 @@
 
 use ainki_core::doc::{self as core_doc, Context, Entry};
 
-use crate::service::{
-    Doc, DocEdit, DocSummary, Memory, Offer, Readiness, namespace_path,
-};
+use crate::service::{Doc, DocEdit, Memory, Offer, Readiness};
 #[allow(
     clippy::wildcard_imports,
     reason = "a page sees the shared web plumbing and its sibling pages, as when they were one file"
@@ -44,7 +42,7 @@ fn index_json(index: &[Entry]) -> String {
         .iter()
         .map(|e| {
             serde_json::json!({
-                "id": e.id, "deck_id": e.deck_id, "deck": e.deck, "title": e.title,
+                "id": e.id, "title": e.title,
             })
         })
         .collect();
@@ -54,46 +52,27 @@ fn index_json(index: &[Entry]) -> String {
 
 #[derive(Deserialize)]
 pub(crate) struct NewDocQuery {
-    deck: Option<i64>,
     title: Option<String>,
 }
 
 #[derive(Deserialize)]
 pub(crate) struct NewDocForm {
-    path: String,
+    title: String,
 }
 
-/// A doc's title as the title field holds it: its namespace's path, then
-/// its own title (`Science::Biology::Cells`), or the title alone at the
-/// top level.
-fn title_path(namespace: &str, title: &str) -> String {
-    if namespace.is_empty() {
-        title.to_string()
-    } else {
-        format!("{namespace}::{title}")
-    }
-}
-
-/// The title field split again: the namespace's path and the title.
-fn split_title_path(path: &str) -> (&str, &str) {
-    path.rsplit_once("::")
-        .map_or_else(|| ("", path.trim()), |(ns, title)| (ns, title.trim()))
-}
-
-/// Makes a doc from a title path. No title is "Untitled"; a title the
-/// namespace has already gets a number ("Untitled 2").
+/// Makes a doc. No title is "Untitled"; a title you already have gets a
+/// number ("Untitled 2"), since titles are unique.
 async fn make_doc(
     app: &App,
     access: &Access,
-    path: &str,
+    title: &str,
 ) -> Result<Doc, AppError> {
-    let (namespace, title) = split_title_path(path);
+    let title = title.trim();
     let base = if title.is_empty() { "Untitled" } else { title };
-    let (ns, _) = app.namespace(access, namespace).await?;
     for n in 1..=100 {
         let title =
             if n == 1 { base.to_string() } else { format!("{base} {n}") };
-        match app.create_doc(access, ns.id, &title, "").await {
+        match app.create_doc(access, &title, "", &[]).await {
             Err(AppError::Conflict(_)) => {}
             made => return made,
         }
@@ -116,23 +95,12 @@ pub(crate) async fn doc_new_page(
     let access = user.access();
     let target = q.title.unwrap_or_default();
     let target = target.trim();
-    if let Some(deck) = q.deck
-        && !target.is_empty()
-    {
+    if !target.is_empty() {
         let index = app.doc_index(&access).await?;
-        if let Some(e) = core_doc::resolve(&index, deck, target) {
+        if let Some(e) = core_doc::resolve(&index, target) {
             return Ok(redirect(format!("/docs/{}", e.id)));
         }
     }
-    // [[Spanish/Verbs]] names its namespace; [[Verbs]] is in the one the
-    // link was written in, and New doc alone in the one it was asked from.
-    let path = if let Some((ns, title)) = target.rsplit_once('/') {
-        title_path(&namespace_path(ns), title.trim())
-    } else {
-        // path_of looks the namespace up; none asked for is the top level.
-        let ns = path_of(&app, &access, &[], q.deck).await?;
-        title_path(&ns, target)
-    };
     let ours = headers
         .get("sec-fetch-site")
         .and_then(|v| v.to_str().ok())
@@ -145,20 +113,15 @@ pub(crate) async fn doc_new_page(
             html! {
                 h1 { "Make this doc?" }
                 form method="post" action="/docs/new" {
-                    p.lede {
-                        @let (ns, title) = split_title_path(&path);
-                        @if path.is_empty() { "A new doc." }
-                        @else if ns.is_empty() { (title) }
-                        @else { (deck_plain(ns)) " › " (title) }
-                    }
-                    input type="hidden" name="path" value=(path);
+                    p.lede { @if target.is_empty() { "A new doc." } @else { (target) } }
+                    input type="hidden" name="title" value=(target);
                     div.form-foot { button.btn.primary type="submit" autofocus { "Make the doc" } }
                 }
             },
         )
         .into_response());
     }
-    let doc = make_doc(&app, &access, &path).await?;
+    let doc = make_doc(&app, &access, target).await?;
     Ok(redirect(format!("/docs/{}?new=1", doc.id)))
 }
 
@@ -167,7 +130,7 @@ pub(crate) async fn doc_create(
     user: WebUser,
     Form(f): Form<NewDocForm>,
 ) -> WebResult {
-    let doc = make_doc(&app, &user.access(), &f.path).await?;
+    let doc = make_doc(&app, &user.access(), &f.title).await?;
     Ok(redirect(format!("/docs/{}?new=1", doc.id)))
 }
 
@@ -177,7 +140,8 @@ pub(crate) async fn doc_create(
 pub(crate) struct DocAt {
     card: Option<i64>,
     study: Option<u8>,
-    deck: Option<i64>,
+    /// The tag the session studies, if any.
+    tag: Option<String>,
     /// Just made: the title is selected, ready to type over.
     new: Option<u8>,
 }
@@ -210,11 +174,10 @@ pub(crate) async fn doc_page(
 ) -> WebResult {
     let access = user.access();
     let doc = app.doc(&access, id).await?;
-    let (index, decks, linked, tags) = tokio::try_join!(
+    let (index, linked, tags) = tokio::try_join!(
         app.doc_index(&access),
-        app.namespaces(&access),
         app.backlinks(&access, id),
-        app.doc_tags(&access),
+        app.tag_names(&access),
     )?;
     let (memory, offers) =
         tokio::try_join!(app.doc_memory(&access, id), app.offers(&access),)?;
@@ -224,7 +187,7 @@ pub(crate) async fn doc_page(
         msg,
         memory,
         open,
-        back: (q.study == Some(1)).then(|| study_url(q.deck)),
+        back: (q.study == Some(1)).then(|| study_url(q.tag.as_deref())),
         new: q.new == Some(1),
         ..Opened::default()
     };
@@ -242,41 +205,31 @@ pub(crate) async fn doc_page(
         Nav::Library,
         &doc.title,
         Some(&user.0),
-        doc_sheet(&doc, &index, &decks, &linked, &tags, &opened),
+        doc_sheet(&doc, &index, &linked, &tags, &opened),
     )
     .into_response())
 }
 
-/// The doc's page: the form that holds its title, deck and text, what
+/// The doc's page: the form that holds its title, tags and text, what
 /// links to it, and deleting it.
 fn doc_sheet(
     doc: &Doc,
     index: &[Entry],
-    decks: &[Deck],
     linked: &[Entry],
-    tags: &[(String, i64)],
+    known: &[String],
     opened: &Opened,
 ) -> Markup {
-    let cx = Context { index, deck: doc.deck_id, doc: Some(doc.id) };
-    let deck_name = decks
-        .iter()
-        .find(|d| d.id == doc.deck_id)
-        .map_or("", |d| d.name.as_str());
-    let tag_names: Vec<&str> = tags.iter().map(|(t, _)| t.as_str()).collect();
+    let cx = Context { index, doc: Some(doc.id) };
     html! {
         (flash(opened.msg.as_deref()))
         @if let Some(back) = &opened.back {
             p.back-study { a href=(back) { "← Back to studying" } " " span.key { "Esc" } }
         }
         (form_error(opened.error.as_deref()))
-        form.doc #doc-form method="post" action=(format!("/docs/{}", doc.id)) data-doc=(doc.id) data-deck=(doc.deck_id) data-at=[opened.at] data-back=[opened.back.as_deref()] data-new=[opened.new.then_some("1")] {
-            // The title holds the namespace's path: "Science::Biology::Cells".
-            input.doc-title type="text" name="title" value=(opened.title.clone().unwrap_or_else(|| title_path(deck_name, &doc.title))) required autofocus[opened.new] spellcheck="false" aria-label="Title" title="Title, after its namespace: Science::Biology::Cells";
-            // The doc's tags, under its title; the editor makes them chips.
-            div.doc-tagset {
-                input.doc-tags type="text" name="tags" value=(doc.tags.join(" ")) placeholder="Tags, split by spaces" list="doc-tag-list" aria-label="Tags" autocomplete="off" autocapitalize="none" spellcheck="false";
-                datalist #doc-tag-list { @for t in &tag_names { option value=(t) {} } }
-            }
+        form.doc #doc-form method="post" action=(format!("/docs/{}", doc.id)) data-doc=(doc.id) data-at=[opened.at] data-back=[opened.back.as_deref()] data-new=[opened.new.then_some("1")] {
+            input.doc-title type="text" name="title" value=(opened.title.clone().unwrap_or_else(|| doc.title.clone())) required autofocus[opened.new] spellcheck="false" aria-label="Title";
+            // The doc's own tags, under its title. Its questions have theirs.
+            div.doc-tagset { (tags_field(&doc.tags, known)) }
             div.doc-view.doc-text { (PreEscaped(doc_html(&doc.body, cx))) }
             details.doc-source open[doc.body.is_empty()] {
                 summary { "Edit the text" }
@@ -294,8 +247,18 @@ fn doc_sheet(
             @if !opened.memory.is_empty() || !opened.open.is_empty() {
                 (remembered(&opened.memory, &opened.open))
             }
-            p.doc-deck { span.muted { "In " } a href=(format!("/decks/{}", doc.deck_id)) { (deck_plain(deck_name)) } }
             @if !opened.memory.is_empty() {
+                details.asked #retag {
+                    summary { "Tag its questions" }
+                    form.fold method="post" action=(format!("/docs/{}/retag", doc.id)) {
+                        p.small.muted { "Its questions keep their own tags; the doc's are not passed on. Add tags to all " (count(num::usize_i64(opened.memory.len()), "question")) ", or take them off." }
+                        (tags_field(&[], known))
+                        div.actions {
+                            button.btn type="submit" name="how" value="add" { "Add to all" }
+                            button.btn type="submit" name="how" value="remove" { "Take off all" }
+                        }
+                    }
+                }
                 details.asked #settings {
                     summary { "How its questions are asked" }
                     form.fold method="post" action=(format!("/docs/{}/settings", doc.id)) {
@@ -312,7 +275,6 @@ fn doc_sheet(
                         @for e in linked {
                             li { a.row href=(format!("/docs/{}", e.id)) {
                                 span.grow { (e.title) }
-                                @if e.deck_id != doc.deck_id { span.muted.small { (deck_plain(&e.deck)) } }
                             } }
                         }
                     }
@@ -437,7 +399,6 @@ const fn recall_of(m: Memory) -> f64 {
 
 #[derive(Deserialize)]
 pub(crate) struct DocForm {
-    /// The title after its namespace's path; a new path is made.
     title: String,
     body: String,
     /// Left out, the tags stay as they are.
@@ -456,16 +417,11 @@ pub(crate) async fn doc_save(
 ) -> WebResult {
     let access = user.access();
     let autosave = headers.contains_key("x-ainki-autosave");
-    let tags = f.tags.as_deref().map(core_doc::tag_set).transpose();
+    let tags = f.tags.as_deref().map(ainki_core::tag::set).transpose();
     let saved = async {
         let tags = tags.map_err(AppError::bad)?;
-        // Someone else's doc is not found before any namespace is made.
-        app.doc(&access, id).await?;
-        let (namespace, title) = split_title_path(&f.title);
-        let (ns, _) = app.namespace(&access, namespace).await?;
         let edit = DocEdit {
-            title: Patch::Set(title.to_string()),
-            deck_id: Patch::Set(ns.id),
+            title: Patch::Set(f.title.trim().to_string()),
             // Text areas send Windows line breaks.
             body: Patch::Set(f.body.replace("\r\n", "\n")),
             tags: tags.map_or(Patch::Keep, Patch::Set),
@@ -485,11 +441,10 @@ pub(crate) async fn doc_save(
                     doc.tags =
                         tags.split_whitespace().map(str::to_string).collect();
                 }
-                let (index, decks, linked, tags) = tokio::try_join!(
+                let (index, linked, tags) = tokio::try_join!(
                     app.doc_index(&access),
-                    app.namespaces(&access),
                     app.backlinks(&access, id),
-                    app.doc_tags(&access),
+                    app.tag_names(&access),
                 )?;
                 Ok(form_again(layout_in(
                     Nav::Library,
@@ -498,7 +453,6 @@ pub(crate) async fn doc_save(
                     doc_sheet(
                         &doc,
                         &index,
-                        &decks,
                         &linked,
                         &tags,
                         &Opened {
@@ -530,27 +484,7 @@ pub(crate) async fn doc_delete(
     let access = user.access();
     let doc = app.doc(&access, id).await?;
     app.delete_doc(&access, id).await?;
-    Ok(redirect_msg(
-        format!("/library?deck={}", doc.deck_id),
-        &format!("Deleted {}.", doc.title),
-    ))
-}
-
-/// The docs of one deck, on the deck's page, under its cards.
-pub(crate) fn deck_docs(deck_id: i64, docs: &[DocSummary]) -> Markup {
-    html! {
-        section.deck-docs {
-            h2.label { a href=(format!("/library?deck={deck_id}")) { "Docs" } }
-            ul.list.doc-list {
-                @for d in docs {
-                    li { a.row href=(format!("/docs/{}", d.id)) {
-                        span.grow { (d.title) }
-                        @for t in &d.tags { span.tag-name.small { (t) } }
-                    } }
-                }
-            }
-        }
-    }
+    Ok(redirect_msg("/library", &format!("Deleted {}.", doc.title)))
 }
 
 /// Settings for every question written in a doc.
@@ -572,6 +506,51 @@ pub(crate) async fn doc_settings(
                 )
                 .await?;
             Ok(redirect_msg(back, &settings_saved(n)))
+        }
+        .await,
+    )
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RetagForm {
+    #[serde(default)]
+    tags: String,
+    how: String,
+}
+
+/// Adds tags to every question written in a doc, or takes them off.
+pub(crate) async fn doc_retag(
+    State(app): State<AppState>,
+    user: WebUser,
+    Path(id): Path<i64>,
+    Form(f): Form<RetagForm>,
+) -> WebResult {
+    let back = format!("/docs/{id}");
+    or_back(
+        back.clone(),
+        async {
+            let tags = ainki_core::tag::set(&f.tags).map_err(AppError::bad)?;
+            if tags.is_empty() {
+                return Err(AppError::bad("name a tag first"));
+            }
+            let (add, remove): (&[String], &[String]) = match f.how.as_str() {
+                "add" => (&tags, &[]),
+                "remove" => (&[], &tags),
+                _ => return Err(AppError::bad("unknown action")),
+            };
+            let n = app
+                .retag_questions(
+                    &user.access(),
+                    &Questions::Doc(id),
+                    add,
+                    remove,
+                )
+                .await?;
+            let done = if add.is_empty() { "Taken off" } else { "Added to" };
+            Ok(redirect_msg(
+                back,
+                &format!("{done} {}.", count(num::usize_i64(n), "question")),
+            ))
         }
         .await,
     )

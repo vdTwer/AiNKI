@@ -86,40 +86,33 @@ async fn logging_out_ends_only_this_session() {
 }
 
 #[tokio::test]
-async fn deleting_a_deck_takes_its_cards_and_goes_home() {
+async fn deleting_a_tags_questions_takes_only_your_own() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let deck = app.create_deck(&a, "Old", "").await.unwrap();
     for i in 0..3 {
-        app.create_card(&a, deck.id, NewCard::new(&format!("q{i}"), "a"))
+        app.create_card(&a, NewCard::new(&format!("q{i}"), "a").tagged("old"))
             .await
             .unwrap();
     }
+    let anna = user(&app, "anna").await;
+    let theirs = app
+        .create_card(&anna, NewCard::new("mine", "a").tagged("old"))
+        .await
+        .unwrap();
     let cookie = login_cookie(&app, "kolja").await;
-    let res =
-        submit(&app, &cookie, &format!("/decks/{}/delete", deck.id), "").await;
-    assert_eq!(location(&res), "/");
-    assert_eq!(flash(&res), "Namespace deleted, with its 3 questions.");
+    // Without the box ticked nothing goes.
+    let res = submit(&app, &cookie, "/tag/delete", "tag=old").await;
+    assert_eq!(location(&res), "/tags/old");
+    let res = submit(&app, &cookie, "/tag/delete", "tag=old&confirm=on").await;
+    assert_eq!(location(&res), "/library");
+    assert_eq!(flash(&res), "Deleted 3 questions.");
     let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cards")
         .fetch_one(&app.db)
         .await
         .unwrap();
-    assert_eq!(left, 0);
-    // Somebody else's deck can't be deleted.
-    app.create_user("anna", "password123", "UTC").await.unwrap();
-    let theirs = {
-        let anna = Access::web(app.find_user("anna").await.unwrap());
-        app.create_deck(&anna, "Anna's", "").await.unwrap()
-    };
-    let res =
-        submit(&app, &cookie, &format!("/decks/{}/delete", theirs.id), "")
-            .await;
-    assert_eq!(res.status(), StatusCode::NOT_FOUND);
-    assert!(
-        app.deck(&Access::web(app.find_user("anna").await.unwrap()), theirs.id)
-            .await
-            .is_ok()
-    );
+    assert_eq!(left, 1);
+    // Somebody else's questions with the same tag stay.
+    assert!(app.card(&anna, theirs.id).await.is_ok());
 }
 
 #[tokio::test]

@@ -8,11 +8,12 @@ use crate::web::*;
 
 // What an agent may do, worded once for the token form and the OAuth
 // consent page.
-const PERM_WRITE: &str = "Add, edit and delete questions and namespaces";
+const PERM_WRITE: &str = "Add, edit and delete questions and docs";
 const PERM_REVIEW: &str = "Quiz you and record your answers";
-const PERM_ALL_DECKS: &str =
-    "All namespaces (also lets it create namespaces and share)";
-const PERM_SOME_DECKS: &str = "Only these:";
+const PERM_ALL_TAGS: &str =
+    "Everything (also lets it import, share and change settings)";
+const PERM_SOME_TAGS: &str =
+    "Only questions and docs with these tags, or tags under them:";
 
 pub(crate) fn mcp_url(app: &AppState, headers: &HeaderMap) -> String {
     format!("{}/mcp", oauth::base_url(app, headers))
@@ -26,7 +27,7 @@ pub(crate) async fn access_page(
 ) -> WebResult {
     let access = user.access();
     let tokens = app.list_tokens(user.0.id).await?;
-    let decks = app.decks(&access).await?;
+    let tags = app.tag_names(&access).await?;
     let url = mcp_url(&app, &headers);
     Ok(layout_in(
         Nav::Settings,
@@ -36,7 +37,7 @@ pub(crate) async fn access_page(
             (flash(msg.as_deref()))
             (parent("/settings", "Settings"))
             h1.page-title { "Connected apps" }
-            p.lede { "Apps and AI assistants that can add questions, quiz you or read your stats. You choose which namespaces each one sees." }
+            p.lede { "Apps and AI assistants that can add questions, quiz you or read your stats. You choose which tags each one sees." }
             // Each way in opens below the row when its link is followed
             // (CSS :target), so nothing jumps and no script is needed.
             p.connect-row {
@@ -45,7 +46,7 @@ pub(crate) async fn access_page(
                 a.quiet href=(EXTENSION_URL) { "Get the Firefox extension" }
             }
             section.way #connect { (connect_steps(&url)) }
-            (token_form(&decks))
+            (token_form(&tags))
             (connected_tokens(&tokens))
             p.faint.small { "Reviews done through an app are marked and kept apart in your stats." }
         },
@@ -82,14 +83,14 @@ fn connected_tokens(tokens: &[(crate::auth::ApiToken, Vec<String>)]) -> Markup {
         @else {
             p.label.apps-head { span { "Connected" } span { "Last used" } }
             ul.apps {
-                @for (t, deck_names) in tokens {
+                @for (t, tag_names) in tokens {
                     li {
                         div {
                             span.name { (t.name) }
                             @if t.oauth_client_id.is_none() { " " code.faint { (t.prefix) "…" } }
                             br;
                             span.sub {
-                                @if t.all_decks { "All namespaces" } @else { (deck_names.iter().map(|n| deck_plain(n)).collect::<Vec<_>>().join(", ")) }
+                                @if t.all_tags { "Everything" } @else { "Tagged " (tag_names.join(", ")) }
                                 " · "
                                 (match (t.can_write, t.can_review) {
                                     (true, true) => "add, quiz, stats",
@@ -113,31 +114,31 @@ fn connected_tokens(tokens: &[(crate::auth::ApiToken, Vec<String>)]) -> Markup {
 }
 
 /// What an agent may do, the same on the token form and the OAuth consent
-/// page: write, review, and all decks or some.
-pub(crate) fn permission_fields(decks: &[Deck]) -> Markup {
+/// page: write, review, and everything or only some tags.
+pub(crate) fn permission_fields(tags: &[String]) -> Markup {
     html! {
         label.check { input type="checkbox" name="can_write" value="1" checked; " " (PERM_WRITE) }
         label.check { input type="checkbox" name="can_review" value="1" checked; " " (PERM_REVIEW) }
         fieldset {
-            legend { "Namespaces" }
-            label.check { input type="radio" name="deck_scope" value="all" checked; " " (PERM_ALL_DECKS) }
-            @if !decks.is_empty() {
-                label.check { input type="radio" name="deck_scope" value="some"; " " (PERM_SOME_DECKS) }
-                @for d in decks {
-                    label.check.indent { input type="checkbox" name="decks" value=(d.id); " " (deck_plain(&d.name)) }
+            legend { "What it sees" }
+            label.check { input type="radio" name="tag_scope" value="all" checked; " " (PERM_ALL_TAGS) }
+            @if !tags.is_empty() {
+                label.check { input type="radio" name="tag_scope" value="some"; " " (PERM_SOME_TAGS) }
+                @for t in tags {
+                    label.check.indent { input type="checkbox" name="tags" value=(t); " " (t) }
                 }
             }
         }
     }
 }
 
-fn token_form(decks: &[Deck]) -> Markup {
+fn token_form(tags: &[String]) -> Markup {
     html! {
         section.way #by-hand {
             p.small { "For agents without OAuth support: they send the token as " code { "Authorization: Bearer <token>" } "." }
             form method="post" action="/access/new" {
                 label { "Name" input type="text" name="name" required placeholder="e.g. Claude"; }
-                (permission_fields(decks))
+                (permission_fields(tags))
                 button.btn type="submit" { "Create token" }
             }
         }
@@ -149,9 +150,9 @@ pub(crate) struct TokenForm {
     pub(crate) name: String,
     pub(crate) can_write: Option<String>,
     pub(crate) can_review: Option<String>,
-    pub(crate) deck_scope: String,
+    pub(crate) tag_scope: String,
     #[serde(default)]
-    pub(crate) decks: Vec<i64>,
+    pub(crate) tags: Vec<String>,
 }
 
 pub(crate) async fn token_create(
@@ -160,14 +161,14 @@ pub(crate) async fn token_create(
     headers: HeaderMap,
     Form(f): Form<TokenForm>,
 ) -> WebResult {
-    let decks = if f.deck_scope == "all" { None } else { Some(f.decks) };
+    let tags = if f.tag_scope == "all" { None } else { Some(f.tags) };
     let (token, raw) = match app
         .create_token(
             user.0.id,
             &f.name,
             f.can_write.is_some(),
             f.can_review.is_some(),
-            decks,
+            tags,
         )
         .await
     {
