@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     merge::MergeInput,
-    service::{CardFilter, CardInput, DocEdit, Patch, PresetInput},
+    service::{CardFilter, CardInput, DocEdit, Patch},
 };
 
 async fn write(app: &App, a: &Access, id: i64, body: &str) {
@@ -163,7 +163,7 @@ async fn an_answered_open_question_becomes_a_card() {
 async fn an_answer_rewritten_while_saving_keeps_its_card() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
     let doc = app
         .create_doc(&a, bio.id, "Cells", "> [!question] Q?\n> > answer")
         .await
@@ -190,7 +190,7 @@ async fn an_answer_rewritten_while_saving_keeps_its_card() {
 async fn a_card_without_its_answer_in_the_doc_writes_back_in_place() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
     let doc = app
         .create_doc(
             &a,
@@ -336,16 +336,9 @@ async fn merging_decks_keeps_questions_in_their_docs() {
 async fn a_question_written_today_leaves_the_day_as_it_was() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let preset = app
-        .create_preset(
-            &a,
-            Some("standard"),
-            PresetInput { new_per_day: Some(1), ..Default::default() },
-        )
-        .await
-        .unwrap();
-    let bio =
-        app.create_deck(&a, "Biology", "", Some(preset.id)).await.unwrap();
+    app.set_new_per_day(a.user_id(), 1).await.unwrap();
+    let a = reload(&app, "kolja").await;
+    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
     let plain = app
         .create_card(&a, bio.id, NewCard::new("Plain?", "Yes"))
         .await
@@ -373,7 +366,7 @@ async fn a_question_written_today_leaves_the_day_as_it_was() {
 async fn questions_written_before_leave_today_as_well() {
     let app = app().await;
     let a = user(&app, "kolja").await;
-    let bio = app.create_deck(&a, "Biology", "", None).await.unwrap();
+    let bio = app.create_deck(&a, "Biology", "").await.unwrap();
     let doc = app
         .create_doc(&a, bio.id, "Cells", "> [!question] Q?\n> A")
         .await
