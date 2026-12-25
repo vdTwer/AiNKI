@@ -818,6 +818,8 @@
     & h1 { margin: 0; font-size: 40px; line-height: 1.1; letter-spacing: -.035em; }
     & .tag-menu { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 20px; font-size: 14px; & button.link { min-height: 0; color: var(--muted); &:hover { color: var(--accent); text-decoration: none; } } & .btn.primary { min-height: 40px; padding: 0 18px; } }
     & .tag-look { margin-top: 1rem; }
+    /* Its description: what its questions should teach, in running text. */
+    & .tag-about { max-width: 72ch; margin-top: 16px; color: var(--muted); & > * + * { margin-top: .5rem; } & ul, & ol { padding-left: 1.25rem; } }
   }
   dl.tag-facts {
     display: grid;
@@ -993,6 +995,7 @@
     & details.danger > summary { color: var(--danger); }
     & details[open] { flex-basis: 100%; order: 10; }
     & .fold { margin-top: .75rem; & label { font-weight: 400; } & > * + * { margin-top: .75rem; } }
+    & form.tag-describe { flex-basis: 100%; display: grid; gap: .75rem; justify-items: start; margin-bottom: 1rem; & label { display: grid; gap: 6px; width: 100%; font-weight: 400; } & textarea { width: 100%; } }
   }
 }
 

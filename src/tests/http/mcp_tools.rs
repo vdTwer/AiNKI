@@ -115,6 +115,7 @@ const TOOLS: &[&str] = &[
     "guide",
     "list_tags",
     "rename_tag",
+    "describe_tag",
     "set_tag_paused",
     "remove_tag",
     "tag_questions",
@@ -325,8 +326,8 @@ async fn an_agent_can_run_a_whole_session() {
     assert_eq!(
         listed_tags,
         json!([
-            { "tag": "languages/spanish", "questions": 4, "open_questions": 1, "docs": 0, "paused": false },
-            { "tag": "verbs", "questions": 1, "open_questions": 0, "docs": 0, "paused": false },
+            { "tag": "languages/spanish", "questions": 4, "open_questions": 1, "docs": 0, "paused": false, "description": "" },
+            { "tag": "verbs", "questions": 1, "open_questions": 0, "docs": 0, "paused": false, "description": "" },
         ])
     );
     assert!(
@@ -1210,4 +1211,27 @@ async fn each_question_carries_its_own_settings() {
             "{args}"
         );
     }
+}
+
+#[tokio::test]
+async fn an_agent_reads_and_writes_a_tags_description() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let t = token(&app, &a).await;
+    let t = t.as_str();
+    ok(&app, t, "add_questions", json!({ "tags": ["net/tcp"], "questions": [{ "front": "SYN?", "back": "synchronize" }] }))
+        .await;
+    let golden =
+        "Golden questions:\n- How does TCP keep a connection reliable?";
+    let r = ok(
+        &app,
+        t,
+        "describe_tag",
+        json!({ "tag": "net/tcp", "description": golden }),
+    )
+    .await;
+    assert_eq!(r["description"], golden);
+    let tags = ok(&app, t, "list_tags", json!({})).await;
+    assert_eq!(tags[0]["tag"], "net/tcp");
+    assert_eq!(tags[0]["description"], golden);
 }

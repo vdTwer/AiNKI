@@ -208,6 +208,7 @@ pub fn router(app: AppState) -> Router {
         .route("/tag/export.csv", get(tag_export))
         .route("/tag/settings", post(tag_settings))
         .route("/tag/rename", post(tag_rename))
+        .route("/tag/describe", post(tag_describe))
         .route("/tag/share", post(tag_share))
         .route("/tag/{action}", post(tag_action))
         // Namespaces became tags; their pages are gone.
