@@ -13,10 +13,7 @@ pub(crate) async fn settings_page(
 ) -> WebResult {
     let access = user.access();
     let u = &user.0;
-    let (reviews, workload) = tokio::try_join!(
-        app.optimizable_reviews(&access),
-        app.workload(&access, COST_DAYS),
-    )?;
+    let reviews = app.optimizable_reviews(&access).await?;
     let custom = !u.params().is_empty();
     Ok(layout_in(
         Nav::Settings,
@@ -31,7 +28,7 @@ pub(crate) async fn settings_page(
             form #study method="post" action="/settings/study" data-autosubmit {}
             form #learning method="post" action="/settings/learning" data-autosubmit {}
             (studying_section(u))
-            (remembering_section(u, &workload))
+            (remembering_section(u))
             (day_section(u))
             (fsrs_section(u, reviews, custom))
             (account_section(u))
@@ -100,13 +97,7 @@ fn studying_section(u: &User) -> Markup {
     }
 }
 
-/// Days the cost of an aim is simulated over.
-const COST_DAYS: usize = 30;
-
-fn remembering_section(
-    u: &User,
-    workload: &[crate::tuning::Workload],
-) -> Markup {
+fn remembering_section(u: &User) -> Markup {
     let aim = num::f64_i64((u.desired_retention * 100.0).round());
     html! {
         section.set id="remembering" {
@@ -122,7 +113,7 @@ fn remembering_section(
                         @if !AIMS.contains(&aim) { option value=(aim) selected { (aim) "%" } }
                     }
                 }
-                @if !workload.is_empty() { (aim_cost(workload)) }
+                p.set-note { a href="/settings/costs" { "What each aim costs" } ", simulated with your own memory and speed." }
                 label.set-row title="Short waits for a new question before it is asked again, such as 10m or 1m 10m. Keep them under a day: spacing across days is FSRS's job." {
                     span { "Learning steps" }
                     input.mid type="text" form="learning" name="learning_steps" value=(u.learning_steps);
@@ -136,9 +127,44 @@ fn remembering_section(
     }
 }
 
+#[derive(Deserialize)]
+pub(crate) struct CostsQuery {
+    days: Option<usize>,
+}
+
+/// What each aim would cost over the next 30, 90 or 365 days. A page of
+/// its own: the simulation takes a moment, which Settings shouldn't.
+pub(crate) async fn costs_page(
+    State(app): State<AppState>,
+    user: WebUser,
+    Query(q): Query<CostsQuery>,
+) -> WebResult {
+    let days = q.days.filter(|d| [30, 90, 365].contains(d)).unwrap_or(30);
+    let workload = app.workload(&user.access(), days).await?;
+    Ok(layout_in(
+        Nav::Settings,
+        "What each aim costs",
+        Some(&user.0),
+        html! {
+            p.crumb { a href="/settings#remembering" { "Settings" } " /" }
+            h1 { "What each aim costs" }
+            p.lede { "All your questions at each recall aim, simulated with your memory model and your own answer times. Higher aims mean more reviews a day; the one new questions start with is marked." }
+            p.pills {
+                @for d in [30, 90, 365] {
+                    @if d == days { span.pill aria-current="true" { (d) " days" } }
+                    @else { a.pill href=(format!("/settings/costs?days={d}")) { (d) " days" } }
+                }
+            }
+            @if workload.is_empty() { p.muted { "Nothing to simulate yet." } }
+            @else { (aim_cost(&workload, days)) }
+        },
+    )
+    .into_response())
+}
+
 /// What each aim would cost, in reviews a day, the one new questions
 /// start with marked.
-fn aim_cost(workload: &[crate::tuning::Workload]) -> Markup {
+fn aim_cost(workload: &[crate::tuning::Workload], days: usize) -> Markup {
     let pace = workload.first().map_or(0.0, |w| w.new_per_day);
     let new = if pace < 0.05 {
         "no new questions".to_string()
@@ -148,7 +174,7 @@ fn aim_cost(workload: &[crate::tuning::Workload]) -> Markup {
         format!("about {pace:.0} new questions")
     };
     html! {
-        div.cost role="table" aria-label="What each aim costs" title=(format!("All your questions at each aim: a simulation of the next {COST_DAYS} days with your memory model, your own answer times, and {new} a day, the new questions you have and more at your pace of the last four weeks.")) {
+        div.cost role="table" aria-label="What each aim costs" title=(format!("All your questions at each aim: a simulation of the next {days} days with your memory model, your own answer times, and {new} a day, the new questions you have and more at your pace of the last four weeks.")) {
             @for w in workload {
                 div.current[w.current] role="row" {
                     span role="cell" { (format!("{:.0}%", w.retention * 100.0)) }

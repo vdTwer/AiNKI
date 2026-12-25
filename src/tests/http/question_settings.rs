@@ -167,7 +167,13 @@ async fn settings_set_the_aim_and_steps_new_questions_start_with() {
     let cookie = login_cookie(&app, "kolja").await;
     let page = text(send(&app, get("/settings", &cookie)).await).await;
     assert!(page.contains("Recall aim for new questions"));
-    assert!(page.contains("What each aim costs"));
+    assert!(page.contains("href=\"/settings/costs\""));
+    for days in ["", "?days=90", "?days=365"] {
+        let res =
+            send(&app, get(&format!("/settings/costs{days}"), &cookie)).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert!(text(res).await.contains("aria-label=\"What each aim costs\""));
+    }
     assert!(!page.contains("/presets"), "presets are gone");
 
     let res = submit(
