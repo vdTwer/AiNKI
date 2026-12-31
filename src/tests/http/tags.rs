@@ -176,3 +176,32 @@ async fn a_tag_page_pauses_renames_and_removes_its_tag() {
     // Removing a tag never deletes the question.
     app.card(&a, card.id).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_tag_page_shows_and_saves_its_description() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let cookie = login_cookie(&app, "kolja").await;
+    app.create_card(&a, NewCard::new("el gato", "the cat").tagged("spanish"))
+        .await
+        .unwrap();
+    let res = submit(
+        &app,
+        &cookie,
+        "/tag/describe",
+        "tag=spanish&description=Golden+questions%3A%0A-+How+do+I+order+food%3F",
+    )
+    .await;
+    assert_eq!(location(&res), "/tags/spanish");
+    assert_eq!(flash(&res), "Description saved.");
+    let page = text(send(&app, get("/tags/spanish", &cookie)).await).await;
+    assert!(page.contains("<li>How do I order food?</li>"), "{page}");
+    assert!(
+        page.contains(">Golden questions:\n- How do I order food?</textarea>"),
+        "{page}"
+    );
+    // Too long goes back with the reason.
+    let long = format!("tag=spanish&description={}", "x".repeat(2_001));
+    let res = submit(&app, &cookie, "/tag/describe", &long).await;
+    assert_eq!(location(&res), "/tags/spanish#more");
+}

@@ -24,7 +24,12 @@ pub struct TagCount {
     pub open_questions: i64,
     pub docs: i64,
     pub paused: bool,
+    /// What its questions should teach; empty when none was written.
+    pub description: String,
 }
+
+/// How long a tag's description may be, in characters.
+pub const MAX_TAG_DESCRIPTION: usize = 2_000;
 
 /// What carries tags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,7 +177,9 @@ impl App {
         Ok(sqlx::query_as(concat!(
             "SELECT tag, SUM(kind = 0) AS questions, SUM(kind = 1) AS open_questions,
                     SUM(kind = 2) AS docs,
-                    EXISTS (SELECT 1 FROM paused_tags p WHERE p.user_id = ?1 AND p.tag = all_tags.tag) AS paused
+                    EXISTS (SELECT 1 FROM paused_tags p WHERE p.user_id = ?1 AND p.tag = all_tags.tag) AS paused,
+                    COALESCE((SELECT n.description FROM tag_notes n
+                              WHERE n.user_id = ?1 AND n.tag = all_tags.tag), '') AS description
              FROM (
                SELECT t.tag, 0 AS kind FROM card_tags t JOIN cards c ON c.id = t.card_id
                WHERE c.user_id = ?1 AND ",
@@ -198,6 +205,48 @@ impl App {
         .bind(under)
         .fetch_all(&self.db)
         .await?)
+    }
+
+    /// Writes what a tag's questions should teach; an empty description
+    /// clears it.
+    ///
+    /// # Errors
+    ///
+    /// - `BadRequest` if `tag` isn't a tag or the text is over
+    ///   [`MAX_TAG_DESCRIPTION`] characters.
+    /// - `Forbidden` if the token is read-only.
+    /// - `NotFound` if the tag is out of the token's reach.
+    /// - `Internal` if the database fails.
+    pub async fn set_tag_description(
+        &self,
+        access: &Access,
+        tag: &str,
+        description: &str,
+    ) -> Result<()> {
+        access.require_write()?;
+        let tag = one_tag(tag)?;
+        access.require_sees(std::slice::from_ref(&tag))?;
+        let description = description.trim();
+        check_len("description", description, MAX_TAG_DESCRIPTION)?;
+        let user = access.user_id();
+        if description.is_empty() {
+            sqlx::query("DELETE FROM tag_notes WHERE user_id = ? AND tag = ?")
+                .bind(user)
+                .bind(&tag)
+                .execute(&self.db)
+                .await?;
+        } else {
+            sqlx::query(
+                "INSERT INTO tag_notes (user_id, tag, description) VALUES (?, ?, ?)
+                 ON CONFLICT (user_id, tag) DO UPDATE SET description = excluded.description",
+            )
+            .bind(user)
+            .bind(&tag)
+            .bind(description)
+            .execute(&self.db)
+            .await?;
+        }
+        Ok(())
     }
 
     /// Every tag in reach, by name.
@@ -346,6 +395,12 @@ impl App {
             .await?;
         }
         for sql in [
+            // A description follows its tag; where the new name has one
+            // already, that one stays.
+            "UPDATE OR IGNORE tag_notes SET tag = ?2 || substr(tag, length(?1) + 1)
+             WHERE (tag = ?1 OR substr(tag, 1, length(?1) + 1) = ?1 || '/') AND user_id = ?3",
+            "DELETE FROM tag_notes
+             WHERE (tag = ?1 OR substr(tag, 1, length(?1) + 1) = ?1 || '/') AND user_id = ?3",
             "UPDATE OR IGNORE paused_tags SET tag = ?2 || substr(tag, length(?1) + 1)
              WHERE (tag = ?1 OR substr(tag, 1, length(?1) + 1) = ?1 || '/') AND user_id = ?3",
             "DELETE FROM paused_tags
@@ -402,11 +457,12 @@ impl App {
         ] {
             gone += sqlx::query(sql).bind(&tag).bind(user).execute(&mut *tx).await?.rows_affected();
         }
-        sqlx::query("DELETE FROM paused_tags WHERE tag = ? AND user_id = ?")
-            .bind(&tag)
-            .bind(user)
-            .execute(&mut *tx)
-            .await?;
+        for sql in [
+            "DELETE FROM paused_tags WHERE tag = ? AND user_id = ?",
+            "DELETE FROM tag_notes WHERE tag = ? AND user_id = ?",
+        ] {
+            sqlx::query(sql).bind(&tag).bind(user).execute(&mut *tx).await?;
+        }
         rest_by_tags(&mut tx, &ids).await?;
         tx.commit().await?;
         Ok(gone)

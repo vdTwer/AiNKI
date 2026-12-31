@@ -21,7 +21,7 @@ callouts (> [!question] ...). Each callout is a question of its own, kept in ste
 - A tag is a word such as spanish, or a path such as biology/cells. Questions, open questions and docs each \
 carry their own tags, any number or none; a question in a doc does not take the doc's tags. A tag finds \
 what carries it and every tag under it (biology finds biology/cells). Nobody creates one: write it on \
-something and it exists.
+something and it exists. A tag can carry a description: what its questions should teach.
 
 The learning loop: ask (an open question when curious), understand (a doc), capture (questions, in a doc or \
 on their own), recall (study), repair (a miss on a doc question comes with its passage: reread it), grow \
@@ -79,7 +79,8 @@ shows them all with why each is or isn't ready. One left for 30 days comes first
 Tags group things for studying, settings and sharing (spanish, work/kubernetes). Pick tags that fit what \
 is there already (list_tags), lower case, with / for a tag inside a broader one; a new tag comes into \
 being when something carries it. Nothing needs a tag. Tag a question for what it is about, not for where \
-it came from: a doc already says that.
+it came from: a doc already says that. A tag's description (in list_tags, written with describe_tag) \
+says what its questions should teach; read it before writing under the tag, and write questions that serve it.
 
 Solid means FSRS expects the person to keep a question for 21 days or more.";
 

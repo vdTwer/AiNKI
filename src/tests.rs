@@ -26,6 +26,7 @@ mod open;
 mod questions;
 mod settings;
 mod stats;
+mod tag_notes;
 mod upgrade;
 
 async fn app() -> Arc<App> {

@@ -193,6 +193,10 @@ pub(crate) async fn tag_page(
         urlenc(q.state.as_deref().unwrap_or(""))
     );
     let leaf = tag.rsplit('/').next().unwrap_or(&tag);
+    let description = under
+        .iter()
+        .find(|t| t.tag == tag)
+        .map_or("", |t| t.description.as_str());
     let held = summary.total;
     Ok(layout_in(
         Nav::Library,
@@ -205,6 +209,9 @@ pub(crate) async fn tag_page(
                 div.tag-top {
                     h1.tag-title { (leaf) }
                     (tag_menu(&tag, rest.as_deref(), summary.due_total()))
+                }
+                @if !description.is_empty() {
+                    div.md.tag-about { (PreEscaped(markdown::render(description))) }
                 }
                 @if let Some(p) = &rest {
                     p.rest-note.muted {
@@ -225,7 +232,7 @@ pub(crate) async fn tag_page(
             (tag_cards(&user.0, &tag, &q, &cards, decay, total, page, &base))
             (tag_docs(&docs))
             (tag_settings_form(&tag, held))
-            (tag_more(&tag, held, &shares))
+            (tag_more(&tag, description, held, &shares))
         },
     )
     .into_response())
@@ -300,13 +307,21 @@ fn tag_cards(
 /// delete its questions at the far end.
 fn tag_more(
     tag: &str,
+    description: &str,
     held: i64,
     shares: &[crate::share::OutgoingShare],
 ) -> Markup {
     html! {
       section.set.more #more {
-        div.set-about { h2 { "More" } p { "A new name renames the tags under it too. Removing the tag leaves what carried it as it is, without it." } }
+        div.set-about { h2 { "More" } p { "A description says what its questions should teach; it shows under the name. A new name renames the tags under it too. Removing the tag leaves what carried it as it is, without it." } }
         div.tag-more {
+            form.tag-describe method="post" action="/tag/describe" {
+                input type="hidden" name="tag" value=(tag);
+                label { span.muted { "Description" }
+                    textarea name="description" rows="4" maxlength=(crate::service::MAX_TAG_DESCRIPTION) placeholder="What should its questions teach? Markdown works." { (description) }
+                }
+                button.btn type="submit" { "Save description" }
+            }
             form.tag-rename method="post" action="/tag/rename" {
                 input type="hidden" name="tag" value=(tag);
                 label { span.muted { "Rename to" }
@@ -502,6 +517,29 @@ pub(crate) async fn tag_rename(
             let (from, to) = (tag_of(&f.tag)?, tag_of(&f.to)?);
             app.rename_tag(&user.access(), &from, &to).await?;
             Ok(redirect_msg(tag_href(&to), "Renamed."))
+        }
+        .await,
+    )
+}
+
+#[derive(Deserialize)]
+pub(crate) struct DescribeForm {
+    tag: String,
+    description: String,
+}
+
+pub(crate) async fn tag_describe(
+    State(app): State<AppState>,
+    user: WebUser,
+    Form(f): Form<DescribeForm>,
+) -> WebResult {
+    or_back(
+        format!("{}#more", tag_href(f.tag.trim())),
+        async {
+            let tag = tag_of(&f.tag)?;
+            app.set_tag_description(&user.access(), &tag, &f.description)
+                .await?;
+            Ok(redirect_msg(tag_href(&tag), "Description saved."))
         }
         .await,
     )
