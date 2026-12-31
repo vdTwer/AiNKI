@@ -1062,6 +1062,7 @@ mod http {
     mod perf;
     mod question_settings;
     mod tags;
+    mod tasks;
 
     use super::*;
     use axum::{

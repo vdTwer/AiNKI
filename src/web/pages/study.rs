@@ -812,6 +812,27 @@ pub(crate) async fn study(
     }
 
     let Some(sc) = app.next_card(&access, q.tag.as_deref()).await? else {
+        // After recall, today's tasks, one after another.
+        let tasks = run_tasks(&app, &access, q.tag.as_deref()).await?;
+        if !tasks.is_empty() {
+            let finished = app.tasks_finished_today(&access).await?.len();
+            let back = study_url(q.tag.as_deref());
+            let body = task_run(
+                &tasks,
+                finished,
+                &back,
+                &user.0.clock(),
+                msg.as_deref(),
+            );
+            return Ok(page(
+                Some(Nav::Study),
+                "Tasks",
+                Some(&user.0),
+                Some("tasks"),
+                body,
+            )
+            .into_response());
+        }
         let end = session_end(&app, &access, q.tag.as_deref()).await?;
         let body = html! { (flash(msg.as_deref())) (end) };
         return Ok(page(
@@ -846,6 +867,10 @@ async fn session_end(
     let any_cards = app.summary(access, None).await?.total > 0;
     let stats = app.stats(access, tag).await?;
     let next = app.next_review_at(access, tag).await?;
+    let finished = app.tasks_finished_today(access).await?;
+    let skipped = finished.iter().filter(|(_, e)| e.reason.is_some()).count();
+    let (done, skipped) =
+        (num::usize_i64(finished.len() - skipped), num::usize_i64(skipped));
     let clock = access.user.clock();
     let per_card = (stats.cards_today > 0)
         .then(|| stats.minutes_today * 60.0 / num::i64_f64(stats.cards_today));
@@ -866,7 +891,7 @@ async fn session_end(
     let here = study_url(tag);
     Ok(html! {
     section.session-end {
-        @if any_cards {
+        @if any_cards || done + skipped > 0 {
             div.study-top.end-head {
                 div.progress.full role="img" aria-label="Everything done" { div.bar data-progress="100.00" {} }
                 div.study-meta {
@@ -885,8 +910,15 @@ async fn session_end(
                 }
                 @if let Some(t) = next {
                     "Next questions come " (format::when(&clock, t)) "."
-                } @else {
+                } @else if any_cards {
                     "Nothing else is scheduled yet."
+                }
+            }
+            @if done + skipped > 0 {
+                p.summary.tasks-done {
+                    (capitalize(&format::count_words(done, "task"))) " done"
+                    @if skipped > 0 { ", " (format::spelled(skipped)) " skipped" }
+                    ". " a.quiet href="/" { "See them on Today" }
                 }
             }
             @if stats.cards_today > 0 {

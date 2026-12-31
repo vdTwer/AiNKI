@@ -1,6 +1,6 @@
 //! Today: how much is due, the streak, the two things to do (study, or
-//! write something new), the coach's one note, and what you were working
-//! on: recent docs and open questions. Nothing else.
+//! write something new), the coach's one note, today's tasks, and what
+//! you were working on: recent docs and open questions. Nothing else.
 
 #[allow(
     clippy::wildcard_imports,
@@ -8,7 +8,7 @@
 )]
 use crate::web::*;
 use crate::{
-    service::{DocFilter, DocSummary, Offer},
+    service::{DocFilter, DocSummary, Offer, Task, TaskEntry},
     share::IncomingShare,
 };
 
@@ -25,6 +25,8 @@ pub(crate) struct Home {
     pub(crate) notes: Vec<Advice>,
     pub(crate) docs: Vec<DocSummary>,
     pub(crate) offers: Vec<Offer>,
+    pub(crate) tasks: Vec<Task>,
+    pub(crate) finished: Vec<(Task, TaskEntry)>,
 }
 
 impl Home {
@@ -34,7 +36,18 @@ impl Home {
             ..DocFilter::default()
         };
         // Everything that doesn't depend on anything else, at once.
-        let (summary, stats, flagged, overdue, shares, reads, docs, offers) = tokio::try_join!(
+        let (
+            summary,
+            stats,
+            flagged,
+            overdue,
+            shares,
+            reads,
+            docs,
+            offers,
+            tasks,
+            finished,
+        ) = tokio::try_join!(
             app.summary(access, None),
             app.stats(access, None),
             app.attention(access, None),
@@ -43,6 +56,8 @@ impl Home {
             app.coach_reads(access),
             app.docs(access, &recent),
             app.offers(access),
+            app.open_tasks(access),
+            app.tasks_finished_today(access),
         )?;
         let known = advice::Known {
             summary: &summary,
@@ -60,6 +75,8 @@ impl Home {
             docs,
             offers,
             summary,
+            tasks,
+            finished,
         })
     }
 
@@ -68,6 +85,8 @@ impl Home {
         self.summary.total == 0
             && self.docs.is_empty()
             && self.offers.is_empty()
+            && self.tasks.is_empty()
+            && self.finished.is_empty()
     }
 }
 
@@ -102,6 +121,7 @@ fn new_control() -> Markup {
         span.new-split role="group" aria-label="New" {
             a href="/cards/new" { span.mark.q aria-hidden="true" {} "Question" }
             a href="/docs/new" { span.mark.doc aria-hidden="true" {} "Doc" }
+            a href="/tasks/new" { span.mark.task aria-hidden="true" {} "Task" }
         }
     }
 }
@@ -121,6 +141,9 @@ pub(crate) async fn home(
             div.top {
                 @if due > 0 {
                     h1 { span.count { (format::number(due)) " " (format::plural(due, "question")) } " today." }
+                } @else if !h.tasks.is_empty() {
+                    @let n = num::usize_i64(h.tasks.len());
+                    h1 { span.count { (format::number(n)) " " (format::plural(n, "task")) } " today." }
                 } @else if h.empty() {
                     h1 { "Welcome, " (capitalize(&u.username)) "." }
                 } @else {
@@ -135,6 +158,8 @@ pub(crate) async fn home(
                     } @else {
                         a.btn.primary href="/study" { "Study" }
                     }
+                } @else if !h.tasks.is_empty() {
+                    a.btn.primary href="/tasks/run" { "Start" }
                 }
                 (new_control())
                 @if h.empty() { a.quiet href="/import" { "Import" } }
@@ -143,6 +168,7 @@ pub(crate) async fn home(
         }
         @if due > 0 { @if let Some(n) = h.notes.first() { (coach_row(n)) } }
         (home_shares(&h.shares))
+        (today_tasks(&u.clock(), &h.tasks, &h.finished))
         (recent_docs(u, &h.docs))
         (open_questions(&h.offers))
     };
