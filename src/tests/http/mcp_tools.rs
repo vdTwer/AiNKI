@@ -156,6 +156,15 @@ const TOOLS: &[&str] = &[
     "accept_share",
     "decline_share",
     "cancel_share",
+    "list_tasks",
+    "get_task",
+    "add_task",
+    "update_task",
+    "complete_task",
+    "skip_task",
+    "undo_task",
+    "set_task_paused",
+    "delete_task",
 ];
 
 #[tokio::test]
@@ -326,8 +335,8 @@ async fn an_agent_can_run_a_whole_session() {
     assert_eq!(
         listed_tags,
         json!([
-            { "tag": "languages/spanish", "questions": 4, "open_questions": 1, "docs": 0, "paused": false, "description": "" },
-            { "tag": "verbs", "questions": 1, "open_questions": 0, "docs": 0, "paused": false, "description": "" },
+            { "tag": "languages/spanish", "questions": 4, "open_questions": 1, "docs": 0, "tasks": 0, "paused": false, "description": "" },
+            { "tag": "verbs", "questions": 1, "open_questions": 0, "docs": 0, "tasks": 0, "paused": false, "description": "" },
         ])
     );
     assert!(
@@ -1234,4 +1243,95 @@ async fn an_agent_reads_and_writes_a_tags_description() {
     let tags = ok(&app, t, "list_tags", json!({})).await;
     assert_eq!(tags[0]["tag"], "net/tcp");
     assert_eq!(tags[0]["description"], golden);
+}
+
+#[tokio::test]
+async fn agents_add_finish_and_skip_tasks_with_a_reason() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let t = token(&app, &a).await;
+    let today = a.user.clock().today();
+    let made = ok(
+        &app,
+        &t,
+        "add_task",
+        json!({ "title": "Clean the bathroom", "tags": ["home"], "schedule": { "rule": "FREQ=WEEKLY;INTERVAL=2;BYDAY=WE", "starts_on": "2027-01-06" } }),
+    )
+    .await;
+    assert_eq!(made["schedule"]["words"], "Every other week on Wednesday");
+    assert_eq!(made["next_days"].as_array().unwrap().len(), 5);
+    let daily = ok(
+        &app,
+        &t,
+        "add_task",
+        json!({ "title": "Stretch", "schedule": { "rule": "FREQ=DAILY" } }),
+    )
+    .await;
+    let id = daily["task_id"].as_i64().unwrap();
+    assert_eq!(daily["open_today"], true);
+    let overview = ok(&app, &t, "get_overview", json!({})).await;
+    assert_eq!(overview["tasks_open_today"], 1);
+
+    // A skip needs a reason.
+    let e =
+        call(&app, &t, "skip_task", json!({ "task_id": id, "reason": " " }))
+            .await
+            .unwrap_err();
+    assert!(e.contains("why"), "{e}");
+    let skipped = ok(
+        &app,
+        &t,
+        "skip_task",
+        json!({ "task_id": id, "reason": "Sore back" }),
+    )
+    .await;
+    assert_eq!(skipped["open_today"], false);
+    assert_eq!(
+        skipped["due_on"],
+        (today + chrono::Duration::days(1)).to_string()
+    );
+    let got = ok(&app, &t, "get_task", json!({ "task_id": id })).await;
+    assert_eq!(got["history"][0]["reason"], "Sore back");
+    ok(&app, &t, "undo_task", json!({ "task_id": id })).await;
+    let done = ok(&app, &t, "complete_task", json!({ "task_id": id })).await;
+    assert_eq!(done["open_today"], false);
+
+    let both = ok(&app, &t, "list_tasks", json!({})).await;
+    assert_eq!(both.as_array().unwrap().len(), 2);
+    let open = ok(&app, &t, "list_tasks", json!({ "open_only": true })).await;
+    assert_eq!(open.as_array().unwrap().len(), 0);
+    let changed = ok(
+        &app,
+        &t,
+        "update_task",
+        json!({ "task_id": id, "schedule": { "after_days": 3 } }),
+    )
+    .await;
+    assert_eq!(changed["schedule"]["words"], "three days after it is done");
+    let paused = ok(
+        &app,
+        &t,
+        "set_task_paused",
+        json!({ "task_id": id, "paused": true }),
+    )
+    .await;
+    assert_eq!(paused["paused"], true);
+    let e = call(
+        &app,
+        &t,
+        "add_task",
+        json!({ "title": "x", "schedule": { "rule": "FREQ=HOURLY" } }),
+    )
+    .await
+    .unwrap_err();
+    assert!(e.contains("days"), "{e}");
+    let e = call(&app, &t, "add_task", json!({ "title": "x", "schedule": {} }))
+        .await
+        .unwrap_err();
+    assert!(e.contains("rule or after_days"), "{e}");
+    ok(&app, &t, "delete_task", json!({ "task_id": id })).await;
+    assert_eq!(
+        ok(&app, &t, "list_tasks", json!({})).await.as_array().unwrap().len(),
+        1
+    );
 }

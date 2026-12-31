@@ -22,6 +22,9 @@ callouts (> [!question] ...). Each callout is a question of its own, kept in ste
 carry their own tags, any number or none; a question in a doc does not take the doc's tags. A tag finds \
 what carries it and every tag under it (biology finds biology/cells). Nobody creates one: write it on \
 something and it exists. A tag can carry a description: what its questions should teach.
+- A task is something to do on a schedule (a calendar rule, or some days after it is done), never recalled. \
+On its day it waits until it is done, or skipped with the person's reason; a missed day waits as one. \
+Tasks come after the questions, one after another, and never mix with them.
 
 The learning loop: ask (an open question when curious), understand (a doc), capture (questions, in a doc or \
 on their own), recall (study), repair (a miss on a doc question comes with its passage: reread it), grow \

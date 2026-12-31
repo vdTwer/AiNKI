@@ -42,10 +42,12 @@ use crate::{
     auth::{Access, Actor},
     error::AppError,
     import, num,
+    recur::{Repeat, Schedule},
+    scheduler::Clock,
     scheduler::Rating,
     service::{
-        CardFilter, CardInput, DocEdit, DocFilter, ExamChange, Patch,
-        QuestionSettings, Questions,
+        CardFilter, CardInput, DocEdit, DocFilter, ExamChange, NewTask,
+        Outcome, Patch, QuestionSettings, Questions, Task, TaskEdit,
     },
 };
 
@@ -580,6 +582,118 @@ pub struct OpenIdParam {
     pub open_question_id: i64,
 }
 
+/// When a task comes up: a calendar rule, or some days after it is done.
+#[derive(Deserialize, JsonSchema)]
+pub struct ScheduleParams {
+    /// An iCalendar RRULE (RFC 5545) without DTSTART, by days only, counted
+    /// from `starts_on`. Examples: `FREQ=DAILY`; `FREQ=WEEKLY;INTERVAL=2;BYDAY=WE`
+    /// (every other Wednesday); `FREQ=MONTHLY;BYDAY=-1FR` (the last Friday);
+    /// `FREQ=MONTHLY;BYMONTHDAY=15`; `FREQ=YEARLY` (every year on the day of
+    /// `starts_on`, for a birthday); `FREQ=DAILY;COUNT=1` (once). `COUNT` and
+    /// `UNTIL` end it. Give this or `after_days`.
+    pub rule: Option<String>,
+    /// Instead of a rule: due again this many days after it is done or
+    /// skipped.
+    pub after_days: Option<u32>,
+    /// The first day, YYYY-MM-DD. Default: today.
+    pub starts_on: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct AddTaskParams {
+    pub title: String,
+    /// Markdown: anything to remember while doing it.
+    pub notes: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub schedule: ScheduleParams,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct UpdateTaskParams {
+    pub task_id: i64,
+    pub title: Option<String>,
+    pub notes: Option<String>,
+    /// The whole new set of tags.
+    pub tags: Option<Vec<String>>,
+    /// A new schedule starts from today: a day missed under the old one no
+    /// longer counts.
+    pub schedule: Option<ScheduleParams>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct TaskIdParam {
+    pub task_id: i64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct SkipTaskParams {
+    pub task_id: i64,
+    /// Why the user can't do it, in their words. Required: a task is never
+    /// skipped without one.
+    pub reason: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct PauseTaskParams {
+    pub task_id: i64,
+    /// true to pause, false to resume.
+    pub paused: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct ListTasksParams {
+    /// Only the tasks open today. Default false.
+    #[serde(default)]
+    pub open_only: bool,
+}
+
+/// The schedule an agent gave, checked.
+pub(crate) fn schedule_of(
+    p: &ScheduleParams,
+    today: chrono::NaiveDate,
+) -> Result<Schedule, String> {
+    let starts_on =
+        match p.starts_on.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
+                .map_err(|_| {
+                    format!("starts_on must be YYYY-MM-DD, not “{s}”")
+                })?,
+            None => today,
+        };
+    let repeat = match (&p.rule, p.after_days) {
+        (Some(rule), None) => Repeat::Rule(rule.clone()),
+        (None, Some(days)) => Repeat::AfterDone(days),
+        _ => return Err("give the schedule either a rule or after_days".into()),
+    };
+    Schedule::new(repeat, starts_on)
+}
+
+/// A task as agents see it: its schedule in words and as set, its day,
+/// and its next days.
+pub(crate) fn task_json(t: &Task, clock: &Clock) -> Value {
+    let s = t.schedule();
+    let today = clock.today();
+    json!({
+        "task_id": t.id,
+        "title": t.title,
+        "notes": t.notes,
+        "tags": t.tags,
+        "schedule": {
+            "words": s.describe(),
+            "rule": t.rule,
+            "after_days": t.after_days,
+            "starts_on": t.starts_on,
+        },
+        "due_on": t.due_on,
+        "open_today": t.open_on(today),
+        "waiting_since": t.due().filter(|d| t.open_on(today) && *d < today).map(|d| d.to_string()),
+        "paused": t.paused,
+        "resting_by_tag": t.tag_paused,
+        "next_days": s.upcoming(t.due().map_or(today, |d| d.max(today)), 5)
+            .iter().map(ToString::to_string).collect::<Vec<_>>(),
+    })
+}
+
 #[derive(Deserialize, JsonSchema)]
 pub struct ListDocsParams {
     /// Only docs with this tag, or a tag nested under it.
@@ -766,6 +880,7 @@ impl AinkiMcp {
             self.app.docs(&a, &DocFilter::default()).await.map_err(err)?;
         let attention = self.app.attention(&a, None).await.map_err(err)?.len();
         let quiet = crate::study::quiet_until(&a.user, crate::now()).is_some();
+        let tasks_open = self.app.open_tasks(&a).await.map_err(err)?.len();
         let mut next = Vec::new();
         if total == 0 && open == 0 && docs.is_empty() {
             next.push("The account is empty. Read guide('flow'), explain the learning loop in plain words, and ask what the user wants to learn first.".to_string());
@@ -777,6 +892,9 @@ impl AinkiMcp {
             );
         } else if due > 0 && can_review {
             next.push(format!("{due} questions are due: offer a study session (read guide('studying')). Missed doc questions come with their passage."));
+        }
+        if tasks_open > 0 && !quiet {
+            next.push(format!("{tasks_open} tasks are open today. They come after the questions: ask about each one, then complete_task, or skip_task with the user's reason (list_tasks with open_only)."));
         }
         if ready > 0 {
             next.push(format!("{ready} open questions are ready to answer (list_open_questions with ready_only)."));
@@ -812,6 +930,7 @@ impl AinkiMcp {
             "open_questions": open,
             "open_questions_ready": ready,
             "docs": docs.len(),
+            "tasks_open_today": tasks_open,
             "tags": tags,
             "tags_total": tags_total,
             "next_steps": next,
@@ -846,7 +965,7 @@ impl AinkiMcp {
     }
 
     #[tool(
-        description = "List the tags in use, each with how many questions, open questions and docs carry it, whether it is paused, and its description (what its questions should teach; empty if none). Tags nest with / (science/biology is under science); a filter by a tag takes in the tags under it."
+        description = "List the tags in use, each with how many questions, open questions, docs and tasks carry it, whether it is paused, and its description (what its questions should teach; empty if none). Tags nest with / (science/biology is under science); a filter by a tag takes in the tags under it."
     )]
     async fn list_tags(
         &self,
@@ -1550,6 +1669,167 @@ impl AinkiMcp {
             o.insert("repair".into(), repair);
         }
         out(v)
+    }
+
+    #[tool(
+        description = "List the user's tasks: things to do on a schedule (every day, every other Wednesday, every year on a birthday), never recalled. Each with its schedule in words, its day, and its next days. Open ones come after the questions."
+    )]
+    async fn list_tasks(
+        &self,
+        Parameters(p): Parameters<ListTasksParams>,
+        Extension(parts): Extension<Parts>,
+    ) -> ToolResult {
+        let a = access(&parts)?;
+        let clock = a.user.clock();
+        let tasks = if p.open_only {
+            self.app.open_tasks(&a).await
+        } else {
+            self.app.tasks(&a).await
+        }
+        .map_err(err)?;
+        out(tasks.iter().map(|t| task_json(t, &clock)).collect::<Vec<_>>())
+    }
+
+    #[tool(
+        description = "One task, with the times it was done or skipped (newest first, with each skip's reason)."
+    )]
+    async fn get_task(
+        &self,
+        Parameters(p): Parameters<TaskIdParam>,
+        Extension(parts): Extension<Parts>,
+    ) -> ToolResult {
+        let a = access(&parts)?;
+        let t = self.app.task(&a, p.task_id).await.map_err(err)?;
+        let log = self.app.task_log(&a, p.task_id, 50).await.map_err(err)?;
+        let mut v = task_json(&t, &a.user.clock());
+        if let Some(m) = v.as_object_mut() {
+            m.insert("history".into(), json!(log));
+        }
+        out(v)
+    }
+
+    #[tool(
+        description = "Add a task on a schedule. Draft it for the user first unless they asked you to add it. It is first due on its first day from today on."
+    )]
+    async fn add_task(
+        &self,
+        Parameters(p): Parameters<AddTaskParams>,
+        Extension(parts): Extension<Parts>,
+    ) -> ToolResult {
+        let a = access(&parts)?;
+        let clock = a.user.clock();
+        let schedule = schedule_of(&p.schedule, clock.today())?;
+        let new = NewTask {
+            title: p.title,
+            notes: p.notes.unwrap_or_default(),
+            schedule,
+            tags: tags_of(&p.tags.unwrap_or_default())?,
+        };
+        let t = self.app.add_task(&a, new).await.map_err(err)?;
+        out(task_json(&t, &clock))
+    }
+
+    #[tool(
+        description = "Change a task's title, notes, tags or schedule; what is left out stays."
+    )]
+    async fn update_task(
+        &self,
+        Parameters(p): Parameters<UpdateTaskParams>,
+        Extension(parts): Extension<Parts>,
+    ) -> ToolResult {
+        let a = access(&parts)?;
+        let clock = a.user.clock();
+        let edit = TaskEdit {
+            title: p.title.map_or(Patch::Keep, Patch::Set),
+            notes: p.notes.map_or(Patch::Keep, Patch::Set),
+            tags: match p.tags {
+                Some(t) => Patch::Set(tags_of(&t)?),
+                None => Patch::Keep,
+            },
+            schedule: match p.schedule {
+                Some(s) => Patch::Set(schedule_of(&s, clock.today())?),
+                None => Patch::Keep,
+            },
+        };
+        let t = self.app.update_task(&a, p.task_id, edit).await.map_err(err)?;
+        out(task_json(&t, &clock))
+    }
+
+    #[tool(
+        description = "Mark a task open today as done, only when the user says they did it. It moves to its next day after today."
+    )]
+    async fn complete_task(
+        &self,
+        Parameters(p): Parameters<TaskIdParam>,
+        Extension(parts): Extension<Parts>,
+    ) -> ToolResult {
+        let a = access(&parts)?;
+        let t = self
+            .app
+            .finish_task(&a, p.task_id, Outcome::Done)
+            .await
+            .map_err(err)?;
+        out(task_json(&t, &a.user.clock()))
+    }
+
+    #[tool(
+        description = "Skip a task open today, with the user's reason why they can't do it (required, kept with the task). It moves to its next day after today."
+    )]
+    async fn skip_task(
+        &self,
+        Parameters(p): Parameters<SkipTaskParams>,
+        Extension(parts): Extension<Parts>,
+    ) -> ToolResult {
+        let a = access(&parts)?;
+        let t = self
+            .app
+            .finish_task(&a, p.task_id, Outcome::Skipped(p.reason))
+            .await
+            .map_err(err)?;
+        out(task_json(&t, &a.user.clock()))
+    }
+
+    #[tool(
+        description = "Take back today's done or skip of a task: it is open again on the day it waited on."
+    )]
+    async fn undo_task(
+        &self,
+        Parameters(p): Parameters<TaskIdParam>,
+        Extension(parts): Extension<Parts>,
+    ) -> ToolResult {
+        let a = access(&parts)?;
+        let t = self.app.undo_task(&a, p.task_id).await.map_err(err)?;
+        out(task_json(&t, &a.user.clock()))
+    }
+
+    #[tool(
+        description = "Pause a task, or resume it. A paused task doesn't come up; resumed, a day it missed while paused no longer counts."
+    )]
+    async fn set_task_paused(
+        &self,
+        Parameters(p): Parameters<PauseTaskParams>,
+        Extension(parts): Extension<Parts>,
+    ) -> ToolResult {
+        let a = access(&parts)?;
+        let t = self
+            .app
+            .set_task_paused(&a, p.task_id, p.paused)
+            .await
+            .map_err(err)?;
+        out(task_json(&t, &a.user.clock()))
+    }
+
+    #[tool(
+        description = "Delete a task and its history. Ask the user first: it can't be taken back."
+    )]
+    async fn delete_task(
+        &self,
+        Parameters(p): Parameters<TaskIdParam>,
+        Extension(parts): Extension<Parts>,
+    ) -> ToolResult {
+        let a = access(&parts)?;
+        self.app.delete_task(&a, p.task_id).await.map_err(err)?;
+        out(json!({ "deleted": true }))
     }
 
     #[tool(description = "Undo the most recent answer made through an agent.")]
