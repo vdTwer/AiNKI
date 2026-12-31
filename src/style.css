@@ -41,6 +41,8 @@
     --mark-open-w: 0.842em;
     --mark-doc: url("/marks/doc.svg");
     --mark-doc-w: 0.682em;
+    --mark-task: url("/marks/task.svg");
+    --mark-task-w: 0.746em;
     --tap: 2.75rem;
     --col: 880px;
     /* Card text and its buttons: a comfortable line inside the column. */
@@ -118,6 +120,7 @@
     &.q { --mark: var(--mark-q); --mark-w: var(--mark-q-w); }
     &.open { --mark: var(--mark-open); --mark-w: var(--mark-open-w); }
     &.doc { --mark: var(--mark-doc); --mark-w: var(--mark-doc-w); }
+    &.task { --mark: var(--mark-task); --mark-w: var(--mark-task-w); }
   }
   /* The menu: the name, then the pages, on one line that scrolls if it must. */
   nav.top {
@@ -364,7 +367,8 @@
     display: inline-flex; border-radius: var(--r); box-shadow: inset 0 0 0 1px var(--edge);
     & a { display: inline-flex; align-items: center; gap: .45em; min-height: 42px; padding: 0 16px; font-weight: 500; color: var(--ink); &:hover { background: var(--soft); color: var(--ink); } }
     & a:first-child { border-radius: var(--r) 0 0 var(--r); }
-    & a + a { border-left: 1px solid var(--edge); border-radius: 0 var(--r) var(--r) 0; }
+    & a + a { border-left: 1px solid var(--edge); }
+    & a:last-child { border-radius: 0 var(--r) var(--r) 0; }
   }
   /* The streak: a flame and the number, plain to 6 days, medium to 29,
      then a soft cyan-to-violet hologram that drifts slowly (a little
@@ -1329,3 +1333,82 @@
   span.tag.small, a.tag.small { font: 400 .75rem var(--mono); color: var(--muted); }
   nav.doc-tags .untagged { font-family: var(--sans); }
 }
+
+@layer pages {
+  /* Tasks. The run: like studying, no menu, the bar across the column,
+     the title big, Completed as the one button, and the way to skip
+     folded under it. */
+  body:has(main .task-run) {
+    & nav.top, & .keys-hint { display: none; }
+    & main { position: relative; padding-top: 40px; }
+  }
+  .task-run .task-face {
+    max-width: var(--measure); margin: 208px auto 0;
+    & .kicker .mark { vertical-align: -.15em; }
+    & > .notice { margin-bottom: 24px; }
+    & h1 { margin-top: 12px; font: 400 44px/1.15 var(--serif); letter-spacing: 0; text-wrap: balance; overflow-wrap: anywhere; }
+    & .md { margin-top: 16px; }
+    & form.task-done { margin-top: 64px; & .btn.primary { display: flex; width: 100%; justify-content: center; min-height: 52px; font-weight: 500; } }
+    & details.cant {
+      margin-top: 20px; text-align: center;
+      & > summary { display: inline-block; min-height: 2rem; color: var(--faint); font-size: .875rem; cursor: pointer; &:hover { color: var(--ink); } }
+      & form { display: grid; gap: 12px; margin-top: 12px; text-align: left; }
+      & textarea { width: 100%; padding: .6rem .75rem; border: 1px solid var(--edge); border-radius: var(--r); background: var(--bg); }
+      & button { justify-self: start; }
+    }
+    @media (width < 30rem) { margin-top: 120px; & h1 { font-size: 34px; } }
+  }
+  /* Today's tasks: the done ones faint, with Undo at the right. */
+  section.home-list.tasks {
+    & li.finished .row { display: flex; align-items: center; gap: .7rem; min-height: 2.75rem; color: var(--faint); }
+    & li.finished .check { flex: none; color: var(--accent); }
+    & li.finished .skip-mark { flex: none; width: 14px; text-align: center; color: var(--faint); }
+    & li.finished a { color: var(--faint); &:hover { color: var(--accent); } }
+    & .sub { font-size: .8125rem; color: var(--muted); white-space: normal; }
+    & button.link { min-height: 0; font-size: .875rem; }
+  }
+  .session-end .tasks-done a { margin-left: .25rem; }
+  /* The task form: only the fields for how it repeats show. */
+  main form.task-form {
+    /* Beats the Settings rows' own display. */
+    & section.set :is(.if-every, .if-week, .if-month, .if-year, .if-after, .if-rule, .if-until, .if-times, .by-weekday) { display: none; }
+    &:has(select[name=repeat] :is([value=day], [value=week], [value=month], [value=year]):checked) .if-every { display: flex; }
+    &:has(select[name=repeat] [value=week]:checked) .if-week { display: flex; }
+    &:has(select[name=repeat] [value=month]:checked) .if-month { display: flex; }
+    &:has(select[name=repeat] [value=year]:checked) .if-year { display: block; }
+    &:has(select[name=repeat] [value=after]:checked) .if-after { display: flex; }
+    &:has(select[name=repeat] [value=rule]:checked) .if-rule { display: block; }
+    &:has(select[name=ends] [value=on]:checked) .if-until { display: inline-block; }
+    &:has(select[name=ends] [value=times]:checked) .if-times { display: inline-block; }
+    &:has(select[name=month_by] [value=weekday]:checked) { & .by-weekday { display: inline-block; } & .by-day { display: none; } }
+    & .unit::after { content: "days"; }
+    &:has(select[name=repeat] [value=week]:checked) .unit::after { content: "weeks"; }
+    &:has(select[name=repeat] [value=month]:checked) .unit::after { content: "months"; }
+    &:has(select[name=repeat] [value=year]:checked) .unit::after { content: "years"; }
+    & fieldset.set-row { border: 0; border-bottom: 1px solid var(--line); padding: 0; }
+    & .weekdays { display: inline-flex; gap: 4px; }
+    & label.day {
+      display: inline-grid; place-items: center; width: 34px; height: 32px; margin: 0; border-radius: var(--r);
+      box-shadow: inset 0 0 0 1px var(--edge); font: 400 12px var(--mono); cursor: pointer;
+      & input { position: absolute; opacity: 0; pointer-events: none; }
+      &:has(:checked) { background: var(--ink); color: var(--bg); box-shadow: none; }
+      &:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+    }
+    & input.mono { font-family: var(--mono); font-size: 13px; }
+    & :is(input[type=text], input[type=date], textarea):not(.set-row *) { width: 100%; }
+    & .schedule-preview {
+      margin-top: 20px;
+      & .words { font-weight: 500; }
+      & ol.next-days { margin: 6px 0 0; padding: 0; list-style: none; font: 400 13px/1.9 var(--mono); color: var(--muted); }
+      & .notice { border: 0; padding: 0; color: var(--danger); }
+    }
+  }
+  .task-actions {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: .5rem 20px; font-size: 14px;
+    & :is(button.link, summary) { min-height: 0; font-size: 14px; color: var(--muted); cursor: pointer; &:hover { color: var(--accent); text-decoration: none; } }
+    & details[open] { flex-basis: 100%; & form { margin-top: .5rem; } }
+    & button.danger { color: var(--danger); }
+  }
+  ul.history .skipped { color: var(--muted); }
+}
+

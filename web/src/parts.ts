@@ -294,7 +294,54 @@ class AinkiTags extends HTMLElement {
   }
 }
 
+/**
+ * `<ainki-schedule>`: the schedule part of a task form. As it changes,
+ * the server reads the whole form and answers with the schedule in words
+ * and its next days, which replace the preview. Without JavaScript the
+ * preview shows the schedule as the page was drawn.
+ */
+class AinkiSchedule extends HTMLElement {
+  timer: number | undefined;
+  asked = 0;
+
+  connectedCallback(): void {
+    const form = this.closest('form');
+    if (!form || this.timer !== undefined) return;
+    const later = (): void => {
+      window.clearTimeout(this.timer);
+      this.timer = window.setTimeout(() => { this.ask(form); }, 150);
+    };
+    this.addEventListener('input', later);
+    this.addEventListener('change', later);
+  }
+
+  ask(form: HTMLFormElement): void {
+    const body = new URLSearchParams();
+    for (const [k, v] of new FormData(form)) if (typeof v === 'string') body.append(k, v);
+    const asked = ++this.asked;
+    fetch('/tasks/preview', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body,
+    }).then((r) => {
+      if (!r.ok) throw new Error(`preview: ${r.status}`);
+      return r.text();
+    }).then((html) => {
+      // Only the newest answer counts: an older one may arrive last.
+      if (asked !== this.asked) return;
+      const next = new DOMParser().parseFromString(html, 'text/html').getElementById('schedule-preview');
+      const old = this.querySelector('#schedule-preview');
+      if (next && old) old.replaceWith(next);
+    }).catch((e: unknown) => {
+      // The preview stays as it was; saving still checks the schedule.
+      console.warn(e);
+    });
+  }
+}
+
 customElements.define('ainki-find', AinkiFind);
+customElements.define('ainki-schedule', AinkiSchedule);
 customElements.define('ainki-break', AinkiBreak);
 customElements.define('ainki-tags', AinkiTags);
 
