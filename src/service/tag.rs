@@ -1,12 +1,13 @@
-//! Tags: what questions, open questions and docs are grouped by. Each
+//! Tags: what questions, open questions, docs and tasks are grouped by. Each
 //! carries a set of its own; nothing inherits tags from anything else (a
 //! question in a doc has its tags, the doc has its). A tag exists while
 //! something carries it. The rules for a tag are in `ainki_core::tag`.
 //!
-//! A paused tag rests every question that carries it (or a tag nested
-//! under it): such a question is suspended and held, as namespaces paused
-//! them, and wakes when the tag is resumed, unless another paused tag
-//! still holds it. Questions suspended by hand stay suspended.
+//! A paused tag rests every question and task that carries it (or a tag
+//! nested under it): such a question is suspended and held, as namespaces
+//! paused them, and wakes when the tag is resumed, unless another paused
+//! tag still holds it. Questions suspended by hand stay suspended. A task
+//! simply doesn't come up while it rests (see `task.rs`).
 
 use ainki_core::tag as core_tag;
 
@@ -147,8 +148,8 @@ pub(crate) async fn rest_by_tags(
 
 impl App {
     /// Every tag in reach, by name, with how many questions, open
-    /// questions and docs carry it (exactly it, not the ones nested under
-    /// it).
+    /// questions, docs and tasks carry it (exactly it, not the ones nested
+    /// under it).
     ///
     /// # Errors
     ///

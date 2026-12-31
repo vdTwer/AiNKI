@@ -79,7 +79,9 @@ impl Task {
     pub fn schedule(&self) -> Schedule {
         let repeat = match (&self.rule, self.after_days) {
             (Some(rule), _) => Repeat::Rule(rule.clone()),
-            (None, n) => Repeat::AfterDone(n.and_then(|n| u32::try_from(n).ok()).unwrap_or(1)),
+            (None, n) => Repeat::AfterDone(
+                n.and_then(|n| u32::try_from(n).ok()).unwrap_or(1),
+            ),
         };
         Schedule { repeat, starts_on: self.starts_on() }
     }
@@ -162,8 +164,12 @@ fn tidy_text(title: &str, notes: &str) -> Result<(String, String)> {
 /// The columns a schedule is stored in: rule, days after done, start.
 fn columns(s: &Schedule) -> (Option<String>, Option<i64>, String) {
     match &s.repeat {
-        Repeat::Rule(rule) => (Some(rule.clone()), None, s.starts_on.to_string()),
-        Repeat::AfterDone(n) => (None, Some(i64::from(*n)), s.starts_on.to_string()),
+        Repeat::Rule(rule) => {
+            (Some(rule.clone()), None, s.starts_on.to_string())
+        }
+        Repeat::AfterDone(n) => {
+            (None, Some(i64::from(*n)), s.starts_on.to_string())
+        }
     }
 }
 
@@ -216,7 +222,12 @@ impl App {
     /// `Internal` if the database fails.
     pub async fn open_tasks(&self, access: &Access) -> Result<Vec<Task>> {
         let today = access.user.clock().today();
-        Ok(self.tasks(access).await?.into_iter().filter(|t| t.open_on(today)).collect())
+        Ok(self
+            .tasks(access)
+            .await?
+            .into_iter()
+            .filter(|t| t.open_on(today))
+            .collect())
     }
 
     /// One task.
@@ -249,15 +260,18 @@ impl App {
     /// - `BadRequest` if the title is empty, a text is too long, a tag
     ///   isn't one, or the schedule never comes up from today on.
     /// - `Internal` if the database fails.
-    pub async fn add_task(&self, access: &Access, new: NewTask) -> Result<Task> {
+    pub async fn add_task(
+        &self,
+        access: &Access,
+        new: NewTask,
+    ) -> Result<Task> {
         access.require_write()?;
         let (title, notes) = tidy_text(&new.title, &new.notes)?;
         let tags = access.tags_to_write(checked_tags(&new.tags)?);
         let today = access.user.clock().today();
-        let due = new
-            .schedule
-            .due_from(None, today)
-            .ok_or_else(|| AppError::bad("this schedule never comes up from today on"))?;
+        let due = new.schedule.due_from(None, today).ok_or_else(|| {
+            AppError::bad("this schedule never comes up from today on")
+        })?;
         let (rule, after, starts) = columns(&new.schedule);
         let t = now();
         let mut tx = self.db.begin().await?;
@@ -283,11 +297,12 @@ impl App {
 
     /// The last day a task was done or skipped.
     async fn last_day(&self, id: i64) -> Result<Option<NaiveDate>> {
-        let last: Option<String> =
-            sqlx::query_scalar("SELECT max(on_day) FROM task_log WHERE task_id = ?")
-                .bind(id)
-                .fetch_one(&self.db)
-                .await?;
+        let last: Option<String> = sqlx::query_scalar(
+            "SELECT max(on_day) FROM task_log WHERE task_id = ?",
+        )
+        .bind(id)
+        .fetch_one(&self.db)
+        .await?;
         Ok(last.as_deref().and_then(day))
     }
 
@@ -299,10 +314,18 @@ impl App {
     /// - `Forbidden` if the token is read-only.
     /// - `NotFound` if it isn't the user's or out of reach.
     /// - As [`App::add_task`] otherwise.
-    pub async fn update_task(&self, access: &Access, id: i64, edit: TaskEdit) -> Result<Task> {
+    pub async fn update_task(
+        &self,
+        access: &Access,
+        id: i64,
+        edit: TaskEdit,
+    ) -> Result<Task> {
         access.require_write()?;
         let old = self.task(access, id).await?;
-        let (title, notes) = tidy_text(&edit.title.or(old.title.clone()), &edit.notes.or(old.notes.clone()))?;
+        let (title, notes) = tidy_text(
+            &edit.title.or(old.title.clone()),
+            &edit.notes.or(old.notes.clone()),
+        )?;
         let (schedule, due) = match edit.schedule {
             Patch::Keep => (old.schedule(), old.due()),
             Patch::Set(s) => {
@@ -313,7 +336,9 @@ impl App {
         };
         let tags = match edit.tags {
             Patch::Keep => None,
-            Patch::Set(tags) => Some(access.tags_to_write(checked_tags(&tags)?)),
+            Patch::Set(tags) => {
+                Some(access.tags_to_write(checked_tags(&tags)?))
+            }
         };
         let (rule, after, starts) = columns(&schedule);
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
@@ -348,7 +373,12 @@ impl App {
     /// - `BadRequest` if it isn't open today, or a skip has no reason or
     ///   too long a one.
     /// - `Internal` if the database fails.
-    pub async fn finish_task(&self, access: &Access, id: i64, outcome: Outcome) -> Result<Task> {
+    pub async fn finish_task(
+        &self,
+        access: &Access,
+        id: i64,
+        outcome: Outcome,
+    ) -> Result<Task> {
         access.require_write()?;
         let task = self.task(access, id).await?;
         let today = access.user.clock().today();
@@ -369,13 +399,15 @@ impl App {
         let next = task.schedule().after_resolving(due, today);
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
         // Only the day it waited on: a second click finds it moved on.
-        let moved = sqlx::query("UPDATE tasks SET due_on = ? WHERE id = ? AND due_on = ?")
-            .bind(next.map(|d| d.to_string()))
-            .bind(id)
-            .bind(due.to_string())
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
+        let moved = sqlx::query(
+            "UPDATE tasks SET due_on = ? WHERE id = ? AND due_on = ?",
+        )
+        .bind(next.map(|d| d.to_string()))
+        .bind(id)
+        .bind(due.to_string())
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
         if moved == 0 {
             return Err(AppError::bad("this task isn't open today"));
         }
@@ -411,10 +443,16 @@ impl App {
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((entry, due, _)) = last.filter(|(_, _, on)| *on == today) else {
-            return Err(AppError::bad("nothing was done or skipped today to take back"));
+        let Some((entry, due, _)) = last.filter(|(_, _, on)| *on == today)
+        else {
+            return Err(AppError::bad(
+                "nothing was done or skipped today to take back",
+            ));
         };
-        sqlx::query("DELETE FROM task_log WHERE id = ?").bind(entry).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM task_log WHERE id = ?")
+            .bind(entry)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("UPDATE tasks SET due_on = ? WHERE id = ?")
             .bind(due)
             .bind(id)
@@ -430,13 +468,20 @@ impl App {
     ///
     /// `NotFound` if it isn't the user's or out of reach; `Internal` if
     /// the database fails.
-    pub async fn task_log(&self, access: &Access, id: i64, limit: i64) -> Result<Vec<TaskEntry>> {
+    pub async fn task_log(
+        &self,
+        access: &Access,
+        id: i64,
+        limit: i64,
+    ) -> Result<Vec<TaskEntry>> {
         self.task(access, id).await?;
-        Ok(sqlx::query_as("SELECT * FROM task_log WHERE task_id = ? ORDER BY id DESC LIMIT ?")
-            .bind(id)
-            .bind(limit)
-            .fetch_all(&self.db)
-            .await?)
+        Ok(sqlx::query_as(
+            "SELECT * FROM task_log WHERE task_id = ? ORDER BY id DESC LIMIT ?",
+        )
+        .bind(id)
+        .bind(limit)
+        .fetch_all(&self.db)
+        .await?)
     }
 
     /// The tasks done or skipped today, newest first, with what happened.
@@ -444,7 +489,10 @@ impl App {
     /// # Errors
     ///
     /// `Internal` if the database fails.
-    pub async fn tasks_finished_today(&self, access: &Access) -> Result<Vec<(Task, TaskEntry)>> {
+    pub async fn tasks_finished_today(
+        &self,
+        access: &Access,
+    ) -> Result<Vec<(Task, TaskEntry)>> {
         let today = access.user.clock().today().to_string();
         let entries: Vec<TaskEntry> = sqlx::query_as(
             "SELECT l.* FROM task_log l JOIN tasks t ON t.id = l.task_id
@@ -460,7 +508,9 @@ impl App {
             .into_iter()
             // The last time per task: only that one can be taken back.
             .filter(|e| seen.insert(e.task_id))
-            .filter_map(|e| tasks.iter().find(|t| t.id == e.task_id).map(|t| (t.clone(), e)))
+            .filter_map(|e| {
+                tasks.iter().find(|t| t.id == e.task_id).map(|t| (t.clone(), e))
+            })
             .collect())
     }
 
@@ -472,7 +522,12 @@ impl App {
     /// - `Forbidden` if the token is read-only.
     /// - `NotFound` if it isn't the user's or out of reach.
     /// - `Internal` if the database fails.
-    pub async fn set_task_paused(&self, access: &Access, id: i64, paused: bool) -> Result<Task> {
+    pub async fn set_task_paused(
+        &self,
+        access: &Access,
+        id: i64,
+        paused: bool,
+    ) -> Result<Task> {
         access.require_write()?;
         self.task(access, id).await?;
         sqlx::query("UPDATE tasks SET paused = ?, updated_at = ? WHERE id = ?")
@@ -489,14 +544,19 @@ impl App {
 
     /// Tasks that were resting and no longer are: one waiting on a day
     /// before today moves to its first day from today on.
-    pub(crate) async fn wake_tasks(&self, access: &Access, ids: &[i64]) -> Result<()> {
+    pub(crate) async fn wake_tasks(
+        &self,
+        access: &Access,
+        ids: &[i64],
+    ) -> Result<()> {
         let today = access.user.clock().today();
         for id in ids {
             let task = self.task(access, *id).await?;
-            if task.resting() || !task.due().is_some_and(|d| d < today) {
+            if task.resting() || task.due().is_none_or(|d| d >= today) {
                 continue;
             }
-            let due = task.schedule().due_from(self.last_day(*id).await?, today);
+            let due =
+                task.schedule().due_from(self.last_day(*id).await?, today);
             sqlx::query("UPDATE tasks SET due_on = ? WHERE id = ?")
                 .bind(due.map(|d| d.to_string()))
                 .bind(id)
@@ -507,7 +567,11 @@ impl App {
     }
 
     /// The tasks carrying `tag` or a tag nested under it.
-    pub(crate) async fn task_ids_under(&self, access: &Access, tag: &str) -> Result<Vec<i64>> {
+    pub(crate) async fn task_ids_under(
+        &self,
+        access: &Access,
+        tag: &str,
+    ) -> Result<Vec<i64>> {
         Ok(sqlx::query_scalar(concat!(
             "SELECT id FROM tasks WHERE user_id = ?1 AND ",
             task_in!("tasks.id", "2"),
