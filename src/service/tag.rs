@@ -23,6 +23,7 @@ pub struct TagCount {
     pub questions: i64,
     pub open_questions: i64,
     pub docs: i64,
+    pub tasks: i64,
     pub paused: bool,
     /// What its questions should teach; empty when none was written.
     pub description: String,
@@ -37,6 +38,7 @@ pub(crate) enum Tagged {
     Card,
     OpenQuestion,
     Doc,
+    Task,
 }
 
 impl Tagged {
@@ -46,6 +48,7 @@ impl Tagged {
             Self::Card => ("card_tags", "card_id"),
             Self::OpenQuestion => ("open_question_tags", "open_question_id"),
             Self::Doc => ("doc_tags", "doc_id"),
+            Self::Task => ("task_tags", "task_id"),
         }
     }
 }
@@ -176,7 +179,7 @@ impl App {
         // ("0" follows "/"), so the tag index finds them.
         Ok(sqlx::query_as(concat!(
             "SELECT tag, SUM(kind = 0) AS questions, SUM(kind = 1) AS open_questions,
-                    SUM(kind = 2) AS docs,
+                    SUM(kind = 2) AS docs, SUM(kind = 3) AS tasks,
                     EXISTS (SELECT 1 FROM paused_tags p WHERE p.user_id = ?1 AND p.tag = all_tags.tag) AS paused,
                     COALESCE((SELECT n.description FROM tag_notes n
                               WHERE n.user_id = ?1 AND n.tag = all_tags.tag), '') AS description
@@ -198,6 +201,12 @@ impl App {
             under!("t.tag", "3"),
             " AND ",
             doc_in!("d.id", "2"),
+            " UNION ALL
+               SELECT t.tag, 3 FROM task_tags t JOIN tasks k ON k.id = t.task_id
+               WHERE k.user_id = ?1 AND ",
+            under!("t.tag", "3"),
+            " AND ",
+            super::task_in!("k.id", "2"),
             ") AS all_tags GROUP BY tag ORDER BY tag"
         ))
         .bind(access.user_id())
@@ -367,6 +376,7 @@ impl App {
                 "SELECT id FROM open_questions WHERE user_id = ?3",
             ),
             ("doc_tags", "doc_id", "SELECT id FROM docs WHERE user_id = ?3"),
+            ("task_tags", "task_id", "SELECT id FROM tasks WHERE user_id = ?3"),
             (
                 "api_token_tags",
                 "token_id",
@@ -427,7 +437,8 @@ impl App {
     }
 
     /// Takes a tag off everything that carries it. Tags nested under it
-    /// stay. Returns how many questions, open questions and docs lost it.
+    /// stay. Returns how many questions, open questions, docs and tasks lost
+    /// it.
     ///
     /// # Errors
     ///
@@ -454,6 +465,7 @@ impl App {
             "DELETE FROM open_question_tags WHERE tag = ?1
                AND open_question_id IN (SELECT id FROM open_questions WHERE user_id = ?2)",
             "DELETE FROM doc_tags WHERE tag = ?1 AND doc_id IN (SELECT id FROM docs WHERE user_id = ?2)",
+            "DELETE FROM task_tags WHERE tag = ?1 AND task_id IN (SELECT id FROM tasks WHERE user_id = ?2)",
         ] {
             gone += sqlx::query(sql).bind(&tag).bind(user).execute(&mut *tx).await?.rows_affected();
         }
@@ -505,6 +517,10 @@ impl App {
         .await?;
         rest_by_tags(&mut tx, &ids).await?;
         tx.commit().await?;
+        if !paused {
+            let tasks = self.task_ids_under(access, &tag).await?;
+            self.wake_tasks(access, &tasks).await?;
+        }
         Ok(())
     }
 
