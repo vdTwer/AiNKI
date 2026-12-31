@@ -44,14 +44,15 @@ pub struct Schedule {
 
 /// A day's noon in UTC, the time every date is computed at.
 fn noon(day: NaiveDate) -> chrono::DateTime<rrule::Tz> {
-    rrule::Tz::UTC.from_utc_datetime(&day.and_time(NaiveTime::MIN + Duration::hours(12)))
+    rrule::Tz::UTC
+        .from_utc_datetime(&day.and_time(NaiveTime::MIN + Duration::hours(12)))
 }
 
 /// A rule as stored: upper case, no "RRULE:" in front, no spaces.
 fn tidy_rule(rule: &str) -> String {
     let rule: String = rule.chars().filter(|c| !c.is_whitespace()).collect();
     let rule = rule.to_ascii_uppercase();
-    rule.strip_prefix("RRULE:").map_or(rule.clone(), str::to_string)
+    rule.strip_prefix("RRULE:").map_or_else(|| rule.clone(), str::to_string)
 }
 
 /// The parts of a rule that only clocks use; a task has days only.
@@ -76,15 +77,22 @@ impl Schedule {
             Repeat::Rule(rule) => {
                 let rule = tidy_rule(&rule);
                 if rule.chars().count() > MAX_RULE {
-                    return Err(format!("the rule is too long (at most {MAX_RULE} characters)"));
+                    return Err(format!(
+                        "the rule is too long (at most {MAX_RULE} characters)"
+                    ));
                 }
-                let parsed: RRule<Unvalidated> = rule
-                    .parse()
-                    .map_err(|e| format!("that isn't a rule AiNKI can read ({e})"))?;
+                let parsed: RRule<Unvalidated> = rule.parse().map_err(|e| {
+                    format!("that isn't a rule AiNKI can read ({e})")
+                })?;
                 if clock_parts(&parsed) {
-                    return Err("a task repeats by days, not hours or minutes".into());
+                    return Err(
+                        "a task repeats by days, not hours or minutes".into()
+                    );
                 }
-                if parsed.get_until().is_some_and(|u| u.date_naive() < starts_on) {
+                if parsed
+                    .get_until()
+                    .is_some_and(|u| u.date_naive() < starts_on)
+                {
                     return Err("this schedule ends before it starts".into());
                 }
                 Repeat::Rule(rule)
@@ -131,7 +139,12 @@ impl Schedule {
         // Dates fall at noon, so "after midnight" takes `from` itself.
         let from = from.max(self.starts_on);
         let after = noon(from) - Duration::hours(12);
-        set.after(after).all(n).dates.iter().map(chrono::DateTime::date_naive).collect()
+        set.after(after)
+            .all(n)
+            .dates
+            .iter()
+            .map(chrono::DateTime::date_naive)
+            .collect()
     }
 
     /// The first day it comes up on or after `day`; `None` once it is over.
@@ -147,10 +160,16 @@ impl Schedule {
     /// skipped on `today`: its next day after both, so missed days don't
     /// pile up. `None` when it is over.
     #[must_use]
-    pub fn after_resolving(&self, due: NaiveDate, today: NaiveDate) -> Option<NaiveDate> {
+    pub fn after_resolving(
+        &self,
+        due: NaiveDate,
+        today: NaiveDate,
+    ) -> Option<NaiveDate> {
         match self.repeat {
             Repeat::AfterDone(n) => Some(today + Duration::days(i64::from(n))),
-            Repeat::Rule(_) => self.first_on_or_after(due.max(today) + Duration::days(1)),
+            Repeat::Rule(_) => {
+                self.first_on_or_after(due.max(today) + Duration::days(1))
+            }
         }
     }
 
@@ -159,16 +178,20 @@ impl Schedule {
     /// or changed: what it was due under the old one doesn't count, so it
     /// starts from today.
     #[must_use]
-    pub fn due_from(&self, last: Option<NaiveDate>, today: NaiveDate) -> Option<NaiveDate> {
-        match (&self.repeat, last) {
-            (Repeat::AfterDone(n), Some(last)) => {
-                Some((last + Duration::days(i64::from(*n))).max(self.starts_on).max(today))
-            }
-            _ => {
-                let after_last = last.map_or(today, |l| l + Duration::days(1));
-                self.first_on_or_after(today.max(after_last))
-            }
+    pub fn due_from(
+        &self,
+        last: Option<NaiveDate>,
+        today: NaiveDate,
+    ) -> Option<NaiveDate> {
+        if let (Repeat::AfterDone(n), Some(last)) = (&self.repeat, last) {
+            return Some(
+                (last + Duration::days(i64::from(*n)))
+                    .max(self.starts_on)
+                    .max(today),
+            );
         }
+        let after_last = last.map_or(today, |l| l + Duration::days(1));
+        self.first_on_or_after(today.max(after_last))
     }
 
     /// The next `n` days it comes up from `from` on, if each is done on
@@ -192,14 +215,22 @@ impl Schedule {
     pub fn describe(&self) -> String {
         match &self.repeat {
             Repeat::AfterDone(n) => {
-                format!("{} after it is done", format::count_words(i64::from(*n), "day"))
+                format!(
+                    "{} after it is done",
+                    format::count_words(i64::from(*n), "day")
+                )
             }
             Repeat::Rule(rule) => {
                 // Read loosely here: the words fit however the rule is
                 // written, as long as the form's parts say it all.
                 let parsed = self.rule();
-                match parsed.as_ref().and_then(|r| Plan::read(r, self.starts_on).map(|p| (p, r))) {
-                    Some((plan, r)) if Plan::says_all(r) => plan.words(self.starts_on, r),
+                match parsed
+                    .as_ref()
+                    .and_then(|r| Plan::read(r, self.starts_on).map(|p| (p, r)))
+                {
+                    Some((plan, r)) if Plan::says_all(r) => {
+                        plan.words(self.starts_on, r)
+                    }
                     _ => format!("Rule {rule}"),
                 }
             }
@@ -243,7 +274,13 @@ pub enum Plan {
     Once,
     /// Every `n` units: on these weekdays (weekly; none = the start's), on
     /// this day (monthly), and on the start's day of the year (yearly).
-    Every { unit: Unit, n: u16, weekdays: Vec<Weekday>, month_day: MonthDay, end: End },
+    Every {
+        unit: Unit,
+        n: u16,
+        weekdays: Vec<Weekday>,
+        month_day: MonthDay,
+        end: End,
+    },
     /// Days after it is done.
     AfterDone(u32),
     /// A rule written by hand.
@@ -304,7 +341,8 @@ pub const fn nth_name(n: i8) -> &'static str {
 /// fifteenth".
 fn ordinal(n: i8) -> String {
     const ONES: [&str; 10] = [
-        "", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth",
+        "", "first", "second", "third", "fourth", "fifth", "sixth", "seventh",
+        "eighth", "ninth",
     ];
     const TEENS: [&str; 10] = [
         "tenth",
@@ -319,7 +357,9 @@ fn ordinal(n: i8) -> String {
         "nineteenth",
     ];
     let i = usize::try_from(n).unwrap_or_default();
-    let pick = |words: &[&str], at: usize| words.get(at).copied().unwrap_or_default().to_string();
+    let pick = |words: &[&str], at: usize| {
+        words.get(at).copied().unwrap_or_default().to_string()
+    };
     match i {
         1..=9 => pick(&ONES, i),
         10..=19 => pick(&TEENS, i - 10),
@@ -373,16 +413,26 @@ impl Plan {
                 }
                 match unit {
                     Unit::Week if !weekdays.is_empty() => {
-                        let days: Vec<&str> =
-                            WEEK.iter().filter(|d| weekdays.contains(d)).map(|d| rule_day(*d)).collect();
+                        let days: Vec<&str> = WEEK
+                            .iter()
+                            .filter(|d| weekdays.contains(d))
+                            .map(|d| rule_day(*d))
+                            .collect();
                         rule.push_str(&format!(";BYDAY={}", days.join(",")));
                     }
                     Unit::Month => match month_day {
-                        MonthDay::Day(d) if *d == -1 || (1..=31).contains(d) => {
+                        MonthDay::Day(d)
+                            if *d == -1 || (1..=31).contains(d) =>
+                        {
                             rule.push_str(&format!(";BYMONTHDAY={d}"));
                         }
-                        MonthDay::Weekday(k, d) if *k == -1 || (1..=4).contains(k) => {
-                            rule.push_str(&format!(";BYDAY={k}{}", rule_day(*d)));
+                        MonthDay::Weekday(k, d)
+                            if *k == -1 || (1..=4).contains(k) =>
+                        {
+                            rule.push_str(&format!(
+                                ";BYDAY={k}{}",
+                                rule_day(*d)
+                            ));
                         }
                         _ => return Err("pick a day of the month".into()),
                     },
@@ -392,7 +442,10 @@ impl Plan {
                     End::Never => {}
                     End::Times(0) => return Err("repeat at least once".into()),
                     End::Times(t) => rule.push_str(&format!(";COUNT={t}")),
-                    End::On(day) => rule.push_str(&format!(";UNTIL={}Z", noon(*day).format("%Y%m%dT%H%M%S"))),
+                    End::On(day) => rule.push_str(&format!(
+                        ";UNTIL={}Z",
+                        noon(*day).format("%Y%m%dT%H%M%S")
+                    )),
                 }
                 Repeat::Rule(rule)
             }
@@ -406,10 +459,17 @@ impl Plan {
         match &schedule.repeat {
             Repeat::AfterDone(n) => Self::AfterDone(*n),
             Repeat::Rule(rule) => {
-                let plan = schedule.rule().and_then(|r| Self::read(&r, schedule.starts_on));
+                let plan = schedule
+                    .rule()
+                    .and_then(|r| Self::read(&r, schedule.starts_on));
                 // Only when the form writes the very same rule back.
                 match plan {
-                    Some(p) if p.repeat().ok() == Some(Repeat::Rule(rule.clone())) => p,
+                    Some(p)
+                        if p.repeat().ok()
+                            == Some(Repeat::Rule(rule.clone())) =>
+                    {
+                        p
+                    }
                     _ => Self::Custom(rule.clone()),
                 }
             }
@@ -426,21 +486,33 @@ impl Plan {
             && r.get_week_start() == Weekday::Mon
             && match r.get_freq() {
                 Frequency::Daily | Frequency::Yearly => {
-                    r.get_by_weekday().is_empty() && r.get_by_month_day().is_empty()
+                    r.get_by_weekday().is_empty()
+                        && r.get_by_month_day().is_empty()
                 }
-                Frequency::Weekly => r.get_by_month_day().is_empty()
-                    && r.get_by_weekday().iter().all(|d| matches!(d, NWeekday::Every(_))),
+                Frequency::Weekly => {
+                    r.get_by_month_day().is_empty()
+                        && r.get_by_weekday()
+                            .iter()
+                            .all(|d| matches!(d, NWeekday::Every(_)))
+                }
                 Frequency::Monthly => {
                     r.get_by_month_day().len() + r.get_by_weekday().len() <= 1
-                        && r.get_by_weekday().iter().all(|d| matches!(d, NWeekday::Nth(1..=4 | -1, _)))
-                        && r.get_by_month_day().iter().all(|d| *d == -1 || *d > 0)
+                        && r.get_by_weekday()
+                            .iter()
+                            .all(|d| matches!(d, NWeekday::Nth(1..=4 | -1, _)))
+                        && r.get_by_month_day()
+                            .iter()
+                            .all(|d| *d == -1 || *d > 0)
                 }
                 _ => false,
             }
     }
 
     fn read(r: &RRule<Unvalidated>, starts_on: NaiveDate) -> Option<Self> {
-        if r.get_count() == Some(1) && r.get_freq() == Frequency::Daily && r.get_interval() <= 1 {
+        if r.get_count() == Some(1)
+            && r.get_freq() == Frequency::Daily
+            && r.get_interval() <= 1
+        {
             return Some(Self::Once);
         }
         let unit = match r.get_freq() {
@@ -466,17 +538,27 @@ impl Plan {
             .collect();
         let month_day = match (unit, r.get_by_month_day(), days) {
             (Unit::Month, [d], []) => MonthDay::Day(*d),
-            (Unit::Month, [], [NWeekday::Nth(k, w)]) => MonthDay::Weekday(i8::try_from(*k).ok()?, *w),
+            (Unit::Month, [], [NWeekday::Nth(k, w)]) => {
+                MonthDay::Weekday(i8::try_from(*k).ok()?, *w)
+            }
             _ => MonthDay::Day(i8::try_from(starts_on.day()).ok()?),
         };
-        Some(Self::Every { unit, n: r.get_interval().max(1), weekdays, month_day, end })
+        Some(Self::Every {
+            unit,
+            n: r.get_interval().max(1),
+            weekdays,
+            month_day,
+            end,
+        })
     }
 
     /// The words for a plan that [`Plan::of`] read from `rule`.
     fn words(&self, starts_on: NaiveDate, rule: &RRule<Unvalidated>) -> String {
         let Self::Every { unit, n, weekdays, month_day, end } = self else {
             return match self {
-                Self::Once => format!("Once, on {}", starts_on.format("%A, %-d %B %Y")),
+                Self::Once => {
+                    format!("Once, on {}", starts_on.format("%A, %-d %B %Y"))
+                }
                 _ => format!("Rule {rule}"),
             };
         };
@@ -498,35 +580,51 @@ impl Plan {
                 let days: Vec<&str> = if weekdays.is_empty() {
                     vec![weekday_name(starts_on.weekday())]
                 } else {
-                    WEEK.iter().filter(|d| weekdays.contains(d)).map(|d| weekday_name(*d)).collect()
+                    WEEK.iter()
+                        .filter(|d| weekdays.contains(d))
+                        .map(|d| weekday_name(*d))
+                        .collect()
                 };
                 s.push_str(&format!(" on {}", and_list(&days)));
             }
             Unit::Month => match month_day {
                 MonthDay::Day(-1) => s.push_str(" on the last day"),
-                MonthDay::Day(d) => s.push_str(&format!(" on the {}", ordinal(*d))),
+                MonthDay::Day(d) => {
+                    s.push_str(&format!(" on the {}", ordinal(*d)));
+                }
                 MonthDay::Weekday(k, d) => {
-                    s.push_str(&format!(" on the {} {}", nth_name(*k), weekday_name(*d)));
+                    s.push_str(&format!(
+                        " on the {} {}",
+                        nth_name(*k),
+                        weekday_name(*d)
+                    ));
                 }
             },
-            Unit::Year => s.push_str(&format!(" on {}", starts_on.format("%-d %B"))),
+            Unit::Year => {
+                s.push_str(&format!(" on {}", starts_on.format("%-d %B")));
+            }
         }
         match end {
             End::Never => {}
-            End::Times(t) => s.push_str(&format!(", {}", format::count_words(i64::from(*t), "time"))),
-            End::On(day) => s.push_str(&format!(", until {}", day.format("%-d %B %Y"))),
+            End::Times(t) => s.push_str(&format!(
+                ", {}",
+                format::count_words(i64::from(*t), "time")
+            )),
+            End::On(day) => {
+                s.push_str(&format!(", until {}", day.format("%-d %B %Y")));
+            }
         }
         s
     }
 }
 
-/// A weekday from a form's value: "mon" to "sun".
+/// A weekday from a form's value: "mo" to "su".
 #[must_use]
 pub fn parse_weekday(s: &str) -> Option<Weekday> {
-    s.parse().ok()
+    WEEK.into_iter().find(|d| rule_day(*d).eq_ignore_ascii_case(s))
 }
 
-/// A weekday as a form's value: "mon".
+/// A weekday as a form's value: "mo".
 #[must_use]
 pub fn weekday_value(d: Weekday) -> String {
     rule_day(d).to_ascii_lowercase()
@@ -539,7 +637,12 @@ pub const fn week() -> [Weekday; 7] {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, reason = "tests")]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "tests"
+)]
 mod tests {
     use super::*;
 
@@ -552,7 +655,7 @@ mod tests {
     }
 
     fn days(v: &[NaiveDate]) -> Vec<String> {
-        v.iter().map(|d| d.to_string()).collect()
+        v.iter().map(ToString::to_string).collect()
     }
 
     #[test]
@@ -565,7 +668,10 @@ mod tests {
         );
         // The other week: a second task, started a week later.
         let other = rule("FREQ=WEEKLY;INTERVAL=2;BYDAY=WE", "2027-01-13");
-        assert_eq!(days(&other.upcoming(d("2027-01-01"), 2)), ["2027-01-13", "2027-01-27"]);
+        assert_eq!(
+            days(&other.upcoming(d("2027-01-01"), 2)),
+            ["2027-01-13", "2027-01-27"]
+        );
         assert_eq!(s.describe(), "Every other week on Wednesday");
     }
 
@@ -580,57 +686,96 @@ mod tests {
         }
         .schedule(d("2027-03-14"))
         .unwrap();
-        assert_eq!(days(&s.upcoming(d("2027-04-01"), 2)), ["2028-03-14", "2029-03-14"]);
+        assert_eq!(
+            days(&s.upcoming(d("2027-04-01"), 2)),
+            ["2028-03-14", "2029-03-14"]
+        );
         assert_eq!(s.describe(), "Every year on 14 March");
     }
 
     #[test]
     fn the_last_friday_and_the_last_day_of_the_month() {
         let s = rule("FREQ=MONTHLY;BYDAY=-1FR", "2027-01-01");
-        assert_eq!(days(&s.upcoming(d("2027-01-01"), 2)), ["2027-01-29", "2027-02-26"]);
+        assert_eq!(
+            days(&s.upcoming(d("2027-01-01"), 2)),
+            ["2027-01-29", "2027-02-26"]
+        );
         assert_eq!(s.describe(), "Every month on the last Friday");
         let s = rule("FREQ=MONTHLY;BYMONTHDAY=-1", "2027-01-01");
         assert_eq!(days(&s.upcoming(d("2027-02-01"), 1)), ["2027-02-28"]);
         assert_eq!(s.describe(), "Every month on the last day");
-        assert_eq!(rule("FREQ=MONTHLY;BYMONTHDAY=15", "2027-01-01").describe(), "Every month on the fifteenth");
+        assert_eq!(
+            rule("FREQ=MONTHLY;BYMONTHDAY=15", "2027-01-01").describe(),
+            "Every month on the fifteenth"
+        );
     }
 
     #[test]
     fn a_missed_task_waits_once_and_keeps_its_calendar() {
         let daily = rule("FREQ=DAILY", "2027-01-01");
         // Due on the 3rd, done on the 7th: next is the 8th, not the 4th.
-        assert_eq!(daily.after_resolving(d("2027-01-03"), d("2027-01-07")), Some(d("2027-01-08")));
+        assert_eq!(
+            daily.after_resolving(d("2027-01-03"), d("2027-01-07")),
+            Some(d("2027-01-08"))
+        );
         let wed = rule("FREQ=WEEKLY;BYDAY=WE", "2027-01-06");
         // Due Wednesday the 6th, done on Friday the 8th: next Wednesday.
-        assert_eq!(wed.after_resolving(d("2027-01-06"), d("2027-01-08")), Some(d("2027-01-13")));
+        assert_eq!(
+            wed.after_resolving(d("2027-01-06"), d("2027-01-08")),
+            Some(d("2027-01-13"))
+        );
     }
 
     #[test]
     fn days_after_done_count_from_the_day_it_was_done() {
         let s = Schedule::new(Repeat::AfterDone(3), d("2027-01-01")).unwrap();
-        assert_eq!(s.after_resolving(d("2027-01-01"), d("2027-01-05")), Some(d("2027-01-08")));
+        assert_eq!(
+            s.after_resolving(d("2027-01-01"), d("2027-01-05")),
+            Some(d("2027-01-08"))
+        );
         assert_eq!(s.due_from(None, d("2027-01-02")), Some(d("2027-01-02")));
-        assert_eq!(s.due_from(Some(d("2027-01-05")), d("2027-01-06")), Some(d("2027-01-08")));
+        assert_eq!(
+            s.due_from(Some(d("2027-01-05")), d("2027-01-06")),
+            Some(d("2027-01-08"))
+        );
         assert_eq!(s.describe(), "three days after it is done");
     }
 
     #[test]
     fn a_new_schedule_starts_from_today_and_after_the_last_time() {
         let daily = rule("FREQ=DAILY", "2027-01-01");
-        assert_eq!(daily.due_from(None, d("2027-01-05")), Some(d("2027-01-05")));
-        assert_eq!(daily.due_from(Some(d("2027-01-05")), d("2027-01-05")), Some(d("2027-01-06")));
+        assert_eq!(
+            daily.due_from(None, d("2027-01-05")),
+            Some(d("2027-01-05"))
+        );
+        assert_eq!(
+            daily.due_from(Some(d("2027-01-05")), d("2027-01-05")),
+            Some(d("2027-01-06"))
+        );
         // A start in the future waits for it.
         let later = rule("FREQ=DAILY", "2027-02-01");
-        assert_eq!(later.due_from(None, d("2027-01-05")), Some(d("2027-02-01")));
+        assert_eq!(
+            later.due_from(None, d("2027-01-05")),
+            Some(d("2027-02-01"))
+        );
     }
 
     #[test]
     fn a_schedule_that_ends_is_over_after_its_last_day() {
         let once = Plan::Once.schedule(d("2027-01-05")).unwrap();
-        assert_eq!(once.first_on_or_after(d("2027-01-01")), Some(d("2027-01-05")));
-        assert_eq!(once.after_resolving(d("2027-01-05"), d("2027-01-05")), None);
+        assert_eq!(
+            once.first_on_or_after(d("2027-01-01")),
+            Some(d("2027-01-05"))
+        );
+        assert_eq!(
+            once.after_resolving(d("2027-01-05"), d("2027-01-05")),
+            None
+        );
         let three = rule("FREQ=DAILY;COUNT=3", "2027-01-01");
-        assert_eq!(three.after_resolving(d("2027-01-03"), d("2027-01-03")), None);
+        assert_eq!(
+            three.after_resolving(d("2027-01-03"), d("2027-01-03")),
+            None
+        );
         let until = Plan::Every {
             unit: Unit::Day,
             n: 1,
@@ -640,17 +785,25 @@ mod tests {
         }
         .schedule(d("2027-01-01"))
         .unwrap();
-        assert_eq!(days(&until.upcoming(d("2027-01-01"), 9)), ["2027-01-01", "2027-01-02", "2027-01-03"]);
+        assert_eq!(
+            days(&until.upcoming(d("2027-01-01"), 9)),
+            ["2027-01-01", "2027-01-02", "2027-01-03"]
+        );
         assert_eq!(until.describe(), "Every day, until 3 January 2027");
     }
 
     #[test]
     fn rules_about_hours_or_that_never_come_are_refused() {
-        let bad = |r: &str| Schedule::new(Repeat::Rule(r.into()), d("2027-01-01")).unwrap_err();
+        let bad = |r: &str| {
+            Schedule::new(Repeat::Rule(r.into()), d("2027-01-01")).unwrap_err()
+        };
         assert!(bad("FREQ=HOURLY").contains("days"));
         assert!(bad("FREQ=DAILY;BYHOUR=9").contains("days"));
         assert!(bad("NOT A RULE").contains("rule"));
-        assert!(bad("FREQ=DAILY;UNTIL=20261201T000000Z").contains("before it starts"));
+        assert!(
+            bad("FREQ=DAILY;UNTIL=20261201T000000Z")
+                .contains("before it starts")
+        );
         assert!(bad("FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30").contains("never"));
         assert!(Schedule::new(Repeat::AfterDone(0), d("2027-01-01")).is_err());
     }
@@ -658,7 +811,10 @@ mod tests {
     #[test]
     fn hand_written_rules_are_tidied_and_kept() {
         let s = rule(" rrule:freq=yearly; bymonth=5; byday=2su ", "2027-01-01");
-        assert_eq!(s.repeat, Repeat::Rule("FREQ=YEARLY;BYMONTH=5;BYDAY=2SU".into()));
+        assert_eq!(
+            s.repeat,
+            Repeat::Rule("FREQ=YEARLY;BYMONTH=5;BYDAY=2SU".into())
+        );
         assert_eq!(days(&s.upcoming(d("2027-01-01"), 1)), ["2027-05-09"]);
         assert!(matches!(Plan::of(&s), Plan::Custom(_)));
         assert_eq!(s.describe(), "Rule FREQ=YEARLY;BYMONTH=5;BYDAY=2SU");
@@ -670,7 +826,13 @@ mod tests {
         let plans = [
             Plan::Once,
             Plan::AfterDone(10),
-            Plan::Every { unit: Unit::Day, n: 1, weekdays: vec![], month_day: MonthDay::Day(6), end: End::Never },
+            Plan::Every {
+                unit: Unit::Day,
+                n: 1,
+                weekdays: vec![],
+                month_day: MonthDay::Day(6),
+                end: End::Never,
+            },
             Plan::Every {
                 unit: Unit::Week,
                 n: 2,
@@ -685,8 +847,20 @@ mod tests {
                 month_day: MonthDay::Weekday(-1, Weekday::Fri),
                 end: End::On(d("2028-01-01")),
             },
-            Plan::Every { unit: Unit::Month, n: 1, weekdays: vec![], month_day: MonthDay::Day(-1), end: End::Never },
-            Plan::Every { unit: Unit::Year, n: 1, weekdays: vec![], month_day: MonthDay::Day(6), end: End::Never },
+            Plan::Every {
+                unit: Unit::Month,
+                n: 1,
+                weekdays: vec![],
+                month_day: MonthDay::Day(-1),
+                end: End::Never,
+            },
+            Plan::Every {
+                unit: Unit::Year,
+                n: 1,
+                weekdays: vec![],
+                month_day: MonthDay::Day(6),
+                end: End::Never,
+            },
         ];
         for plan in plans {
             let s = plan.schedule(start).unwrap();
@@ -697,8 +871,14 @@ mod tests {
     #[test]
     fn weekly_words_list_the_days_in_order() {
         let s = rule("FREQ=WEEKLY;INTERVAL=3;BYDAY=FR,MO,WE", "2027-01-04");
-        assert_eq!(s.describe(), "Every three weeks on Monday, Wednesday, and Friday");
-        assert_eq!(rule("FREQ=DAILY;INTERVAL=2;COUNT=5", "2027-01-04").describe(), "Every other day, five times");
+        assert_eq!(
+            s.describe(),
+            "Every three weeks on Monday, Wednesday, and Friday"
+        );
+        assert_eq!(
+            rule("FREQ=DAILY;INTERVAL=2;COUNT=5", "2027-01-04").describe(),
+            "Every other day, five times"
+        );
     }
 
     #[test]
