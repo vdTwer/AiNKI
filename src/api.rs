@@ -1,5 +1,5 @@
-//! A small REST API: list tags, create and read questions (cards), and
-//! upload images for new ones. Nothing else.
+//! A small REST API: list tags, create and read questions (cards), upload
+//! images for new ones, and add, read, finish and skip tasks. Nothing else.
 //!
 //! It takes the same API tokens as the MCP server (Settings → Connected apps)
 //! and calls the same service functions, so a token sees only its user's
@@ -22,7 +22,8 @@ use crate::{
     auth::Access,
     cloze::Split,
     error::AppError,
-    service::{CardFilter, NewCard},
+    mcp::{AddTaskParams, task_json},
+    service::{CardFilter, NewCard, NewTask, Outcome},
 };
 
 pub fn routes() -> Router<AppState> {
@@ -30,6 +31,10 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/tags", get(list_tags))
         .route("/api/v1/cards", get(list_cards).post(create_card))
         .route("/api/v1/cards/{id}", get(get_card))
+        .route("/api/v1/tasks", get(list_tasks).post(create_task))
+        .route("/api/v1/tasks/{id}", get(get_task))
+        .route("/api/v1/tasks/{id}/done", post(task_done))
+        .route("/api/v1/tasks/{id}/skip", post(task_skip))
         // Decks became tags: an old client is told so, not just "not found".
         .route("/api/v1/decks", axum::routing::any(decks_gone))
         .route("/api/v1/decks/{*rest}", axum::routing::any(decks_gone))
@@ -110,8 +115,8 @@ async fn decks_gone() -> Response {
         .into_response()
 }
 
-/// Every tag in reach, with how many questions, open questions and docs
-/// carry it.
+/// Every tag in reach, with how many questions, open questions, docs and
+/// tasks carry it.
 async fn list_tags(
     State(app): State<AppState>,
     Caller(a): Caller,
@@ -201,4 +206,81 @@ async fn upload_image(
         StatusCode::CREATED,
         Json(json!({ "image_id": m.id, "width": m.width, "height": m.height })),
     ))
+}
+
+#[derive(Deserialize)]
+struct TaskPage {
+    /// Only the tasks open today.
+    #[serde(default)]
+    open: bool,
+}
+
+/// Tasks in reach, with their schedules and next days.
+async fn list_tasks(
+    State(app): State<AppState>,
+    Caller(a): Caller,
+    Query(p): Query<TaskPage>,
+) -> ApiResult {
+    let tasks =
+        if p.open { app.open_tasks(&a).await? } else { app.tasks(&a).await? };
+    let clock = a.user.clock();
+    Ok(Json(Value::Array(tasks.iter().map(|t| task_json(t, &clock)).collect())))
+}
+
+async fn get_task(
+    State(app): State<AppState>,
+    Caller(a): Caller,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    Ok(Json(task_json(&app.task(&a, id).await?, &a.user.clock())))
+}
+
+/// A new task: `{ "title", "notes"?, "tags"?, "schedule": { "rule" | "after_days", "starts_on"? } }`.
+async fn create_task(
+    State(app): State<AppState>,
+    Caller(a): Caller,
+    Json(p): Json<AddTaskParams>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let clock = a.user.clock();
+    let schedule = crate::mcp::schedule_of(&p.schedule, clock.today())
+        .map_err(AppError::bad)?;
+    let tags = ainki_core::tag::set(&p.tags.unwrap_or_default().join(" "))
+        .map_err(AppError::bad)?;
+    let new = NewTask {
+        title: p.title,
+        notes: p.notes.unwrap_or_default(),
+        schedule,
+        tags,
+    };
+    let t = app.add_task(&a, new).await?;
+    Ok((StatusCode::CREATED, Json(task_json(&t, &clock))))
+}
+
+async fn task_done(
+    State(app): State<AppState>,
+    Caller(a): Caller,
+    Path(id): Path<i64>,
+) -> ApiResult {
+    Ok(Json(task_json(
+        &app.finish_task(&a, id, Outcome::Done).await?,
+        &a.user.clock(),
+    )))
+}
+
+#[derive(Deserialize)]
+struct SkipBody {
+    reason: String,
+}
+
+/// Skipping takes a reason: `{ "reason": "..." }`.
+async fn task_skip(
+    State(app): State<AppState>,
+    Caller(a): Caller,
+    Path(id): Path<i64>,
+    Json(b): Json<SkipBody>,
+) -> ApiResult {
+    Ok(Json(task_json(
+        &app.finish_task(&a, id, Outcome::Skipped(b.reason)).await?,
+        &a.user.clock(),
+    )))
 }

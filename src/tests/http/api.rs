@@ -273,3 +273,73 @@ async fn images_upload_and_go_on_new_cards() {
     .await;
     assert!(s == StatusCode::NOT_FOUND || s == StatusCode::BAD_REQUEST, "{s}");
 }
+
+#[tokio::test]
+async fn tasks_are_added_finished_and_skipped_with_a_reason() {
+    let app = app().await;
+    let a = user(&app, "kolja").await;
+    let t = token(&app, &a, true).await;
+    let (status, made) = call(
+        &app,
+        Some(&t),
+        "POST",
+        "/api/v1/tasks",
+        Some(json!({ "title": "Send birthday wishes to Ana", "schedule": { "rule": "FREQ=YEARLY", "starts_on": "2027-03-14" } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(made["schedule"]["words"], "Every year on 14 March");
+    let (_, made) = call(
+        &app,
+        Some(&t),
+        "POST",
+        "/api/v1/tasks",
+        Some(
+            json!({ "title": "Stretch", "schedule": { "rule": "FREQ=DAILY" } }),
+        ),
+    )
+    .await;
+    let id = made["task_id"].as_i64().unwrap();
+    let (_, open) =
+        call(&app, Some(&t), "GET", "/api/v1/tasks?open=true", None).await;
+    assert_eq!(open.as_array().unwrap().len(), 1);
+    let (status, _) = call(
+        &app,
+        Some(&t),
+        "POST",
+        &format!("/api/v1/tasks/{id}/skip"),
+        Some(json!({ "reason": "" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, skipped) = call(
+        &app,
+        Some(&t),
+        "POST",
+        &format!("/api/v1/tasks/{id}/skip"),
+        Some(json!({ "reason": "Travelling" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(skipped["open_today"], false);
+    let (status, _) =
+        call(&app, Some(&t), "POST", &format!("/api/v1/tasks/{id}/done"), None)
+            .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, all) = call(&app, Some(&t), "GET", "/api/v1/tasks", None).await;
+    assert_eq!(all.as_array().unwrap().len(), 2);
+    let (_, one) =
+        call(&app, Some(&t), "GET", &format!("/api/v1/tasks/{id}"), None).await;
+    assert_eq!(one["title"], "Stretch");
+    // A read-only token reads, and changes nothing.
+    let read = token(&app, &a, false).await;
+    let (status, _) = call(
+        &app,
+        Some(&read),
+        "POST",
+        "/api/v1/tasks",
+        Some(json!({ "title": "x", "schedule": { "after_days": 2 } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}

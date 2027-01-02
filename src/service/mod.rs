@@ -154,6 +154,7 @@ mod settings;
 mod stats;
 mod study;
 mod tag;
+mod task;
 
 pub use card::*;
 pub use doc::*;
@@ -164,6 +165,7 @@ pub use settings::*;
 pub use stats::*;
 pub use study::*;
 pub use tag::*;
+pub use task::*;
 
 /// Show learning cards up to this many seconds early when nothing else is due.
 const LEARN_AHEAD_SECS: i64 = 20 * 60;

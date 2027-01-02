@@ -28,6 +28,7 @@ mod media;
 mod num;
 mod oauth;
 mod outlook;
+mod recur;
 mod scheduler;
 mod security;
 mod service;

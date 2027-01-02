@@ -64,6 +64,7 @@ mod pages {
     pub mod stats;
     pub mod study;
     pub mod tags;
+    pub mod tasks;
     pub mod tokens;
 }
 #[allow(
@@ -73,7 +74,7 @@ mod pages {
 use pages::{
     admin::*, auth::*, cards::*, coach::*, docs::*, find::*, home::*,
     import::*, invites::*, library::*, media::*, settings::*, sharing::*,
-    stats::*, study::*, tags::*, tokens::*,
+    stats::*, study::*, tags::*, tasks::*, tokens::*,
 };
 // The consent page for OAuth clients asks for permissions the same way.
 pub(crate) use pages::tokens::permission_fields;
@@ -98,6 +99,7 @@ const FONT_SERIF: &[u8] = include_bytes!("../static/fonts/newsreader.woff2");
 const MARK_QUESTION: &[u8] = include_bytes!("../static/marks/question.svg");
 const MARK_OPEN: &[u8] = include_bytes!("../static/marks/open-question.svg");
 const MARK_DOC: &[u8] = include_bytes!("../static/marks/doc.svg");
+const MARK_TASK: &[u8] = include_bytes!("../static/marks/task.svg");
 const MARK_FLAME: &[u8] = include_bytes!("../static/marks/flame.svg");
 const FAVICON_PNG: &[u8] = include_bytes!("../static/favicon-32.png");
 const TOUCH_ICON_PNG: &[u8] = include_bytes!("../static/apple-touch-icon.png");
@@ -242,6 +244,12 @@ pub fn router(app: AppState) -> Router {
         // The page used to be called Tokens.
         .route("/tokens", get(|| async { Redirect::permanent("/access") }))
         .route("/stats", get(stats_page))
+        .route("/tasks", get(tasks_page))
+        .route("/tasks/new", get(task_new_page).post(task_create))
+        .route("/tasks/run", get(tasks_run))
+        .route("/tasks/preview", post(task_preview))
+        .route("/tasks/{id}", get(task_page).post(task_update))
+        .route("/tasks/{id}/{action}", post(task_finish))
         .route("/media/{id}", get(media_file))
         .layer(small)
         .route("/cards/preview", post(card_preview_json))
@@ -339,6 +347,10 @@ pub fn router(app: AppState) -> Router {
         .route(
             "/marks/doc.svg",
             get(|| async { static_file("image/svg+xml", MARK_DOC, false) }),
+        )
+        .route(
+            "/marks/task.svg",
+            get(|| async { static_file("image/svg+xml", MARK_TASK, false) }),
         )
         .route(
             "/marks/flame.svg",
@@ -674,6 +686,7 @@ pub enum Nav {
     Study,
     Add,
     Library,
+    Tasks,
     Stats,
     Settings,
 }
@@ -746,7 +759,7 @@ fn page(
 /// Every key, in one place, instead of key caps on the controls. A popover:
 /// the ? hint opens it without JavaScript, the ? key with it (parts.js).
 fn key_sheet() -> Markup {
-    const KEYS: [(&str, &[(&str, &str)]); 6] = [
+    const KEYS: [(&str, &[(&str, &str)]); 7] = [
         (
             "Studying",
             &[
@@ -777,6 +790,7 @@ fn key_sheet() -> Markup {
             ],
         ),
         ("After a miss", &[("Space", "Continue"), ("E", "Fix it in the doc")]),
+        ("Tasks", &[("Space  Enter", "Completed")]),
         (
             "In a doc",
             &[
@@ -814,6 +828,7 @@ fn main_nav(nav: Option<Nav>) -> Markup {
             a href="/" data-label="Today" aria-current=[current(Nav::Today)] { "Today" }
             a href="/cards/new" data-label="Add" aria-current=[current(Nav::Add)] { "Add" }
             a href="/library" data-label="Library" aria-current=[current(Nav::Library)] { "Library" }
+            a href="/tasks" data-label="Tasks" aria-current=[current(Nav::Tasks)] { "Tasks" }
             a href="/stats" data-label="Stats" aria-current=[current(Nav::Stats)] { "Stats" }
             a href="/settings" data-label="Settings" aria-current=[current(Nav::Settings)] { "Settings" }
             a.find-key href="/find" aria-label="Find" title="Find (/)" { kbd { "/" } }

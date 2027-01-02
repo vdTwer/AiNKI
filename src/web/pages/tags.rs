@@ -66,7 +66,7 @@ fn tag_menu(tag: &str, rest: Option<&str>, due: i64) -> Markup {
             } @else {
                 form.inline method="post" action="/tag/pause" {
                     input type="hidden" name="tag" value=(tag);
-                    button.link type="submit" title="Its questions wait, with their progress, until you resume it." { "Pause" }
+                    button.link type="submit" title="Its questions and tasks wait, questions with their progress, until you resume it." { "Pause" }
                 }
                 @if due > 0 {
                     a.btn.primary href=(format!("/study?tag={}", urlenc(tag))) { "Study " span.num { (format::number(due)) } }

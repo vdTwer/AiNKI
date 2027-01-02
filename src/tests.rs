@@ -27,6 +27,7 @@ mod questions;
 mod settings;
 mod stats;
 mod tag_notes;
+mod tasks;
 mod upgrade;
 
 async fn app() -> Arc<App> {
@@ -1061,6 +1062,7 @@ mod http {
     mod perf;
     mod question_settings;
     mod tags;
+    mod tasks;
 
     use super::*;
     use axum::{
