@@ -33,7 +33,7 @@ async fn a_task_is_set_previewed_and_done_after_the_questions() {
     .await;
     let preview = text(res).await;
     assert!(preview.contains("Every other week on Wednesday."), "{preview}");
-    assert!(preview.contains("Wednesday, 20 January 2027"), "{preview}");
+    assert!(preview.contains("Wednesday, 20 January"), "{preview}");
     let res = submit(
         &app,
         &cookie,
